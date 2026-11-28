@@ -11,6 +11,7 @@ export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update'
 
 export type UiActions = {
   play(room: string): void
+  timeAttack(): void
   /** Open or close the in-match menu. The race keeps running on the server either way. */
   menu(open: boolean): void
   leave(): void
@@ -19,6 +20,7 @@ export type UiActions = {
 }
 
 export type HudView = {
+  mode: 'online' | 'time-attack'
   room: string
   role: Role
   status: NetStatus
@@ -30,6 +32,7 @@ export type HudView = {
   laps: number
   place: number
   timeMs: number
+  bestLapMs: number
 }
 
 const ICON = {
@@ -145,10 +148,13 @@ export class Ui {
     const { role, state } = view
     const t = (key: string, vars?: Record<string, string | number>) => this.i18n.t(key, vars)
     const name = (seat: Seat) => t(seat === role ? 'hud.you' : `hud.${seat}`)
-    this.set('room', t('hud.room', { room: view.room }))
+    const timeAttack = view.mode === 'time-attack'
+    this.q<HTMLElement>('.screen-hud').dataset.mode = view.mode
+    this.set('room', timeAttack ? t('hud.timeAttack') : t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
-    this.set('lap', t('hud.lap', { lap: view.lap, laps: view.laps }))
+    this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
+    this.set('best', timeAttack ? t('hud.best', { time: view.bestLapMs > 0 ? formatTime(view.bestLapMs) : t('hud.noBest') }) : '')
     this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
     this.set('speed', String(Math.round(view.speed)))
     this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${Math.min(1, view.speed / 180)})`
@@ -161,11 +167,14 @@ export class Ui {
       row.classList.toggle('is-away', !!value && !value.connected)
       row.classList.toggle('is-finished', !!value && value.finished)
     }
-    this.q('.hud-status').dataset.status = view.status === 'online' ? (state?.phase ?? 'waiting') : 'offline'
+    this.q('.hud-status').dataset.status = timeAttack ? 'live' : view.status === 'online' ? (state?.phase ?? 'waiting') : 'offline'
 
     let banner = ''
     let sub = ''
-    if (view.status !== 'online') banner = t(`status.${view.status}`)
+    if (timeAttack && view.phaseSeconds > 0) banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
+    else if (timeAttack && performance.now() < this.goUntil) banner = t('status.go')
+    else if (timeAttack) banner = ''
+    else if (view.status !== 'online') banner = t(`status.${view.status}`)
     else if (!state) banner = t('status.connecting')
     else if (state.phase === 'waiting') {
       banner = t(role === 'spectator' ? 'status.watching' : 'status.waiting')
@@ -180,7 +189,7 @@ export class Ui {
     this.set('banner', banner)
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '')
-    const showHint = role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown')
+    const showHint = timeAttack || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.q('.hint').classList.toggle('is-active', showHint)
   }
 
@@ -233,6 +242,7 @@ export class Ui {
     }
     switch (target.dataset.action) {
       case 'play': this.play(); break
+      case 'time-attack': this.actions.timeAttack(); break
       case 'menu': this.actions.menu(true); break
       case 'close-menu': this.actions.menu(false); break
       case 'leave': this.actions.leave(); break
@@ -406,6 +416,7 @@ export class Ui {
     </label>
     <nav class="menu">
       <button data-nav class="btn btn-primary" data-action="play"><span data-i18n="menu.play"></span></button>
+      <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
       <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
     </nav>
     <p class="title-note" data-i18n="menu.note"></p>
@@ -421,6 +432,7 @@ export class Ui {
   <div class="hud-top-center">
     <div class="hud-lap" data-slot="lap"></div>
     <div class="hud-time" data-slot="time"></div>
+    <div class="hud-best" data-slot="best"></div>
   </div>
   <div class="hud-top-right">
     <div class="hud-place" data-slot="place"></div>

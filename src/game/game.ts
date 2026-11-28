@@ -10,12 +10,15 @@ import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { RemoteCar } from './remoteCar'
 import { DEFAULT_TRACK, Track } from './track'
 import { World } from './world'
+import rulesJson from '../../shared/rules.json'
 
-export type Mode = 'attract' | 'online'
+export type Mode = 'attract' | 'online' | 'time-attack'
 export type GameHooks = {
   /** A new server event (race start, lap, finish, race end) for the HUD. */
   event(kind: EventKind, state: RoomState): void
   contact(round: number): void
+  timeAttackStart(): void
+  timeAttackLap(lapMs: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
 export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; urgent: boolean }
@@ -25,6 +28,13 @@ const GRID_OFFSETS = [-24, -31]
 const GRID_LANES = [3.6, -3.6]
 /** A checkpoint counts when the car passes this close to its centre. */
 const CHECKPOINT_REACH = 14
+const TIME_ATTACK_RULES: Rules = {
+  track: {
+    id: DEFAULT_TRACK.id, name: DEFAULT_TRACK.name, width: DEFAULT_TRACK.width,
+    laps: DEFAULT_TRACK.laps, checkpoints: DEFAULT_TRACK.checkpoints, points: DEFAULT_TRACK.points,
+  },
+  ...(rulesJson as Omit<Rules, 'track'>),
+}
 
 export function gridFor(track: Track): Record<Seat, GridPoint> {
   return {
@@ -65,6 +75,11 @@ export class Game {
   private wallCooldown = 0
   private contactCooldown = 0
   private time = 0
+  private timeAttackCountdownMs = 0
+  private timeAttackElapsedMs = 0
+  private timeAttackLapStartedMs = 0
+  private timeAttackBestMs = 0
+  private timeAttackPaused = false
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks) {
     this.track = new Track(DEFAULT_TRACK)
@@ -88,6 +103,7 @@ export class Game {
 
   /** Displayed lap: 1..laps while racing, `laps` once finished. */
   get lapNumber(): number {
+    if (this.mode === 'time-attack') return Math.max(1, this.progress.lap)
     return Math.min(this.track.laps, Math.max(1, this.progress.lap))
   }
 
@@ -96,6 +112,7 @@ export class Game {
   }
 
   get raceTimeMs(): number {
+    if (this.mode === 'time-attack') return Math.max(0, this.timeAttackElapsedMs - this.timeAttackLapStartedMs)
     if (this.finalTime > 0) return this.finalTime
     if (this.state?.phase === 'live' && this.raceStartedAt > 0) return performance.now() - this.raceStartedAt
     return this.raceElapsed
@@ -115,8 +132,32 @@ export class Game {
 
   /** Seconds left in the current timed phase (countdown). */
   phaseSeconds(nowMs = performance.now()): number {
+    if (this.mode === 'time-attack') return Math.max(0, this.timeAttackCountdownMs / 1000)
     return Math.max(0, (this.phaseEndsAt - nowMs) / 1000)
   }
+
+  get timeAttackBestLapMs(): number { return this.timeAttackBestMs }
+
+  startTimeAttack(bestLapMs: number): void {
+    this.mode = 'time-attack'
+    this.role = 'p1'
+    this.state = null
+    this.rules = TIME_ATTACK_RULES
+    this.round = 0
+    this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
+    this.timeAttackCountdownMs = TIME_ATTACK_RULES.countdown_ms
+    this.timeAttackElapsedMs = 0
+    this.timeAttackLapStartedMs = 0
+    this.timeAttackBestMs = bestLapMs
+    this.timeAttackPaused = false
+    this.finalTime = 0
+    this.placeAll()
+    this.cam.snapTo(this.grid.p1)
+  }
+
+  setTimeAttackBestLap(bestLapMs: number): void { this.timeAttackBestMs = bestLapMs }
+
+  setTimeAttackPaused(paused: boolean): void { this.timeAttackPaused = paused }
 
   welcome(message: Welcome): void {
     this.mode = 'online'
@@ -186,7 +227,7 @@ export class Game {
 
   /** The own car to publish, or null when it is not racing. */
   ownPose(): OwnPose | null {
-    if (!this.ownsLiveCar()) return null
+    if (!this.state || !this.ownsLiveCar()) return null
     const { x, z, vx, vz, yaw } = this.own
     return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, urgent: this.urgent }
   }
@@ -200,6 +241,9 @@ export class Game {
     this.mode = 'attract'
     this.role = 'spectator'
     this.state = null
+    this.rules = null
+    this.timeAttackPaused = false
+    this.timeAttackCountdownMs = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.finalTime = 0
     this.raceStartedAt = 0
@@ -225,6 +269,10 @@ export class Game {
   }
 
   step(seconds: number): void {
+    if (this.mode === 'time-attack') {
+      this.stepTimeAttack(seconds)
+      return
+    }
     this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
     this.contactCooldown = Math.max(0, this.contactCooldown - seconds)
     const racing = this.ownsLiveCar()
@@ -253,7 +301,8 @@ export class Game {
   render(frameSeconds: number): void {
     this.time += frameSeconds
     const state = this.state
-    if (this.mode === 'attract' || !state) {
+    const timeAttack = this.mode === 'time-attack'
+    if (this.mode === 'attract' || (!timeAttack && !state)) {
       // Orbit the grid rather than the gantry, so the title logo sits over the track, not a beam.
       this.cam.orbit(frameSeconds, this.track.pointAt(-40, 0))
       for (const seat of SEATS) {
@@ -266,8 +315,8 @@ export class Game {
     } else {
       const now = performance.now() / 1000
       for (const seat of SEATS) {
-        const seatState = state.seats[seat]
-        const shown = seatState.playing || (state.phase === 'countdown' && seatState.connected)
+        const seatState = state?.seats[seat]
+        const shown = timeAttack ? seat === 'p1' : !!seatState && (seatState.playing || (state!.phase === 'countdown' && seatState.connected))
         this.views[seat].setVisible(shown)
         if (!shown) continue
         if (seat === this.role) {
@@ -282,7 +331,7 @@ export class Game {
       this.cam.follow({ x: focus.x, z: focus.z, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion)
       this.world.updateSun(this.own.x, this.own.z)
       this.audio.setEngine(this.speedRatio(), this.input.throttle)
-      this.countdownBeep(state)
+      if (state) this.countdownBeep(state)
     }
     this.renderer.render(this.world.scene, this.cam.camera)
   }
@@ -293,6 +342,7 @@ export class Game {
   }
 
   private ownsLiveCar(): boolean {
+    if (this.mode === 'time-attack') return this.timeAttackCountdownMs <= 0 && !this.timeAttackPaused
     const state = this.state
     if (!state || this.role === 'spectator' || state.phase !== 'live') return false
     const seat = state.seats[this.role]
@@ -314,6 +364,44 @@ export class Game {
     } else {
       this.audio.play('lap')
     }
+  }
+
+  private stepTimeAttack(seconds: number): void {
+    if (this.timeAttackPaused) return
+    if (this.timeAttackCountdownMs > 0) {
+      this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
+      if (this.timeAttackCountdownMs === 0) {
+        this.audio.startEngine()
+        this.hooks.timeAttackStart()
+      }
+      return
+    }
+    const wall = this.own.step(seconds, this.input, this.track, this.rules!.car)
+    this.steerVisual += (this.input.steer - this.steerVisual) * Math.min(1, seconds * 12)
+    if (wall > 2.5 && this.wallCooldown <= 0) {
+      this.wallCooldown = 0.25
+      this.audio.play('wall')
+      this.cam.addShake(Math.min(0.9, wall * CONFIG.look.wallShake))
+    }
+    this.timeAttackElapsedMs += seconds * 1000
+    this.updateTimeAttackProgress()
+  }
+
+  private updateTimeAttackProgress(): void {
+    const next = (this.progress.cp + 1) % this.track.checkpoints
+    if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
+    this.progress.cp = next
+    this.urgent = true
+    if (next !== 0) return
+    if (this.progress.lap > 0) {
+      const lapMs = this.timeAttackElapsedMs - this.timeAttackLapStartedMs
+      if (lapMs > 0) {
+        this.hooks.timeAttackLap(lapMs)
+        this.audio.play('lap')
+      }
+    }
+    this.progress.lap += 1
+    this.timeAttackLapStartedMs = this.timeAttackElapsedMs
   }
 
   private rank(seat: Seat): number {

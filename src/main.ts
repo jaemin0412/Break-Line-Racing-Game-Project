@@ -10,6 +10,8 @@ import { bootstrapUrl, Connection } from './net/connection'
 import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
 import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
 import { Ui, type NetStatus } from './ui/ui'
+import { DEFAULT_TRACK } from './game/track'
+import { readBestLap, recordBestLap } from './game/timeAttackRecord'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
 const POSE_INTERVAL_MS = 33
@@ -146,6 +148,18 @@ async function boot(): Promise<void> {
 
   const ui = new Ui(i18n, save, audio, input, {
     play,
+    timeAttack: () => {
+      if (!game) return
+      connection.stop()
+      welcomed = false
+      active = true
+      room = 'TIME ATTACK'
+      status = 'online'
+      audio.unlock()
+      audio.startMusic()
+      game.startTimeAttack(readBestLap(DEFAULT_TRACK.id))
+      ui.show('hud')
+    },
     menu: open => {
       if (!active) return
       ui.show(open ? 'menu' : 'hud')
@@ -196,6 +210,8 @@ async function boot(): Promise<void> {
       if (kind === 'race' && active && state.phase === 'finished') ui.show('hud')
     },
     contact: round => { connection.send(JSON.stringify({ type: 'contact', round })) },
+    timeAttackStart: () => ui.go(),
+    timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(DEFAULT_TRACK.id, lapMs)),
   })
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {
@@ -220,6 +236,7 @@ async function boot(): Promise<void> {
   const loop = new GameLoop({
     step: dt => {
       if (input.consume('reset')) g.resetCar()
+      g.setTimeAttackPaused(active && ui.screen !== 'hud')
       g.setInput(driving())
       g.step(dt)
     },
@@ -233,6 +250,7 @@ async function boot(): Promise<void> {
       publish(performance.now())
       if (active) {
         ui.updateHud({
+          mode: g.mode === 'time-attack' ? 'time-attack' : 'online',
           room,
           role: g.role,
           status,
@@ -243,6 +261,7 @@ async function boot(): Promise<void> {
           laps: g.totalLaps,
           place: g.place,
           timeMs: g.raceTimeMs,
+          bestLapMs: g.timeAttackBestLapMs,
         })
       }
       input.endFrame()

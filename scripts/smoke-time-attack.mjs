@@ -1,0 +1,80 @@
+import { createServer } from 'node:http'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname, resolve, sep } from 'node:path'
+import { chromium } from 'playwright'
+
+const root = resolve('dist')
+if (!existsSync(resolve(root, 'index.html'))) throw new Error('time-attack smoke: run `pnpm build` first')
+const mime = {
+  '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8', '.ico': 'image/x-icon',
+  '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2',
+}
+const server = createServer((request, response) => {
+  const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname)
+  const candidate = resolve(root, `.${pathname}`)
+  if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) {
+    response.writeHead(400).end('Bad path')
+    return
+  }
+  let file = candidate
+  try {
+    if (statSync(file).isDirectory()) file = resolve(file, 'index.html')
+  } catch {
+    file = resolve(root, 'index.html')
+  }
+  if (!existsSync(file)) {
+    response.writeHead(404).end('Not found')
+    return
+  }
+  if (pathname === '/multiplayer/bootstrap.json') {
+    response.writeHead(200, { 'content-type': mime['.json'], 'cache-control': 'no-store' }).end(JSON.stringify({ version: 1, build: 'brakeline-v2', signalingUrl: '' }))
+    return
+  }
+  response.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' })
+  response.end(readFileSync(file))
+})
+
+let browser
+try {
+  await new Promise((resolveListen, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolveListen)
+  })
+  const { port } = server.address()
+  const origin = `http://127.0.0.1:${port}`
+  browser = await chromium.launch({ args: ['--ignore-gpu-blocklist'] })
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+  const errors = []
+  const sockets = []
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('websocket', socket => sockets.push(socket.url()))
+  await page.goto(origin)
+  await page.waitForSelector('.screen-title.is-active', { timeout: 30_000 })
+  await page.click('[data-action="time-attack"]')
+  await page.waitForFunction("window.__game?.game?.mode === 'time-attack'")
+  await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 6_000 })
+  const start = await page.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
+  await page.keyboard.down('KeyW')
+  await new Promise(resolveSleep => setTimeout(resolveSleep, 1300))
+  await page.keyboard.up('KeyW')
+  const result = await page.evaluate(`({
+    x: window.__game.game.own.x,
+    z: window.__game.game.own.z,
+    speed: window.__game.game.speedKmh,
+    mode: window.__game.game.mode,
+    connection: window.__game.connection.state,
+    best: document.querySelector('[data-slot="best"]').textContent,
+    hudMode: document.querySelector('.screen-hud').dataset.mode,
+  })`)
+  if (result.mode !== 'time-attack' || result.hudMode !== 'time-attack') throw new Error(`solo mode did not enter: ${JSON.stringify(result)}`)
+  if (result.connection !== 'stopped' || sockets.length !== 0) throw new Error(`time attack opened a network connection: ${JSON.stringify({ result, sockets })}`)
+  if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 3) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
+  if (!result.best) throw new Error('time-attack best-lap HUD is missing')
+  if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
+  console.log('time-attack smoke: OK — solo race started, car moved, lap HUD rendered, and no network connection was opened')
+} finally {
+  await browser?.close().catch(() => {})
+  await new Promise(resolveClose => server.close(() => resolveClose()))
+}

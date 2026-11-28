@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:server": "pnpm --dir server test",
     "smoke": "node scripts/smoke.mjs",
+    "smoke:time-attack": "node scripts/smoke-time-attack.mjs",
     "test:e2e": "node server/e2e_clients.mjs"
   },
   "dependencies": {

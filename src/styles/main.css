@@ -288,11 +288,14 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .hud-panel > * { transform: skewX(8deg); }
 .hud-room b { font: 800 16px var(--display); letter-spacing: 0.08em; }
 .hud-status { width: 12px; height: 12px; border-radius: 50%; background: var(--red); box-shadow: 0 0 10px currentColor; }
+.screen-hud[data-mode='time-attack'] .hud-status { display: none; }
+.screen-hud[data-mode='time-attack'] :is(.hud-invite, .hud-place, .hud-standings) { display: none; }
 .hud-status[data-status='waiting'] { background: var(--gold); }
 .hud-status:is([data-status='countdown'], [data-status='live'], [data-status='finished']) { background: #4cc46f; }
 .hud-invite { padding: 8px 16px; font-size: 13px; }
 .hud-lap { font: 800 clamp(18px, 2.4vw, 26px) var(--display); letter-spacing: 0.1em; text-transform: uppercase; text-shadow: 0 3px 0 var(--ink); opacity: 0.92; }
 .hud-time { font: 800 clamp(26px, 3.8vw, 42px) var(--display); letter-spacing: 0.03em; color: var(--gold); text-shadow: 0 3px 0 var(--ink); }
+.hud-best { min-height: 1.2em; font: 800 14px var(--display); letter-spacing: 0.08em; color: var(--cyan); text-shadow: 0 2px 0 var(--ink); }
 .hud-place { min-width: 76px; padding: 6px 18px; border-radius: 12px; background: rgba(27, 24, 56, 0.72); border: 3px solid rgba(255, 247, 232, 0.15); font: 800 22px var(--display); letter-spacing: 0.06em; text-align: center; }
 .hud-place:empty { display: none; }
 .hud-pause { width: 48px; height: 48px; display: grid; place-items: center; padding: 11px; border-radius: 12px; border: 3px solid rgba(255, 247, 232, 0.15); background: rgba(27, 24, 56, 0.72); cursor: pointer; }
