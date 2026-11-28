@@ -2,34 +2,40 @@ import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { SEATS, type EventKind, type Hit, type Point, type Pose, type Role, type RoomState, type Rules, type Seat, type Welcome } from '../net/protocol'
-import { Arena } from './arena'
-import { BallView, RemoteTrack, SEAT_COLORS } from './balls'
-import { ArenaCamera, cameraSide } from './camera'
+import { SEATS, type EventKind, type GridPoint, type Pose, type Role, type RoomState, type Rules, type Seat, type Welcome } from '../net/protocol'
+import { ChaseCamera } from './camera'
+import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
-import { Effects } from './fx'
-import { OwnBall, type Motion } from './localBall'
+import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
+import { RemoteCar } from './remoteCar'
+import { DEFAULT_TRACK, Track } from './track'
+import { World } from './world'
 
 export type Mode = 'attract' | 'online'
-
 export type GameHooks = {
-  /** A new server event (round start, ring-out, point, match end) for the HUD. */
+  /** A new server event (race start, lap, finish, race end) for the HUD. */
   event(kind: EventKind, state: RoomState): void
 }
+/** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
+export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; urgent: boolean }
 
-/** The own ball as `main.ts` publishes it. `urgent` asks for a pose now (after a bump or the edge). */
-export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; urgent: boolean }
-/** The half of a contact that the owner of seat `to` must apply, as `main.ts` sends it. */
-export type OutgoingHit = { to: Seat; round: number; jx: number; jz: number }
+/** Grid slots are this far behind the start line, so the first crossing is never instant. */
+const GRID_OFFSETS = [-24, -31]
+const GRID_LANES = [3.6, -3.6]
+/** A checkpoint counts when the car passes this close to its centre. */
+const CHECKPOINT_REACH = 14
 
-/** Closing speed, in metres per second, from which a contact plays sound, particles and shake. */
-const BUMP_EFFECT_SPEED = 1.5
-const BUMP_EFFECT_COOLDOWN = 0.12
+export function gridFor(track: Track): Record<Seat, GridPoint> {
+  return {
+    p1: track.pointAt(GRID_OFFSETS[0], GRID_LANES[0]),
+    p2: track.pointAt(GRID_OFFSETS[1], GRID_LANES[1]),
+  }
+}
 
 /**
- * One online match on this client. It simulates the own ball (`OwnBall`), draws every other ball
- * in present time (`RemoteTrack`), and renders camera, particles and sound locally. The server
- * sends phases, ring-outs and scores in `room` messages. `main.ts` owns the connection.
+ * One race on this client. It simulates the own car (`OwnCar`), draws the other car in present time
+ * (`RemoteCar`), tracks checkpoint progress for its own car and renders camera, world and sound.
+ * The server owns phases, the race clock, validated laps and the finishing order.
  */
 export class Game {
   mode: Mode = 'attract'
@@ -37,43 +43,75 @@ export class Game {
   state: RoomState | null = null
   reducedMotion = false
   private rules: Rules | null = null
-  private spawn: Record<Seat, Point> = { p1: { x: 0, z: 4 }, p2: { x: 0, z: -4 }, p3: { x: 4, z: 0 }, p4: { x: -4, z: 0 } }
-  private readonly arena: Arena
-  private readonly cam = new ArenaCamera()
-  private readonly fx = new Effects()
-  private readonly own = new OwnBall()
-  private readonly balls = {} as Record<Seat, BallView>
-  private readonly remote = {} as Record<Seat, RemoteTrack>
+  private track: Track
+  private world: World
+  private readonly cam = new ChaseCamera()
+  private readonly own = new OwnCar()
+  private readonly remote = {} as Record<Seat, RemoteCar>
+  private readonly views = {} as Record<Seat, CarView>
+  private grid: Record<Seat, GridPoint>
+  private progress = { lap: 0, cp: 0 }
+  private input: CarInput = { ...IDLE_INPUT }
+  private steerVisual = 0
   private lastEventSeq = -1
   private round = -1
   private phaseEndsAt = 0
-  private lastCount = 0
-  private time = 0
+  private raceStartedAt = 0
+  private raceElapsed = 0
+  private finalTime = 0
   private urgent = false
-  private hits: OutgoingHit[] = []
-  private ownFell = false
-  private bumpCooldown = 0
+  private lastCount = 0
+  private wallCooldown = 0
+  private time = 0
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks) {
-    this.arena = new Arena(renderer.shadowMapSize)
+    this.track = new Track(DEFAULT_TRACK)
+    this.world = new World(this.track, renderer.shadowMapSize)
+    this.grid = gridFor(this.track)
     for (const seat of SEATS) {
-      this.balls[seat] = new BallView(SEAT_COLORS[seat])
-      this.remote[seat] = new RemoteTrack()
-      this.arena.scene.add(this.balls[seat].root)
+      this.remote[seat] = new RemoteCar()
+      this.views[seat] = new CarView(SEAT_COLORS[seat])
+      this.world.scene.add(this.views[seat].root)
     }
-    this.arena.scene.add(this.fx.mesh)
+    this.placeAll()
   }
 
   get camera(): THREE.PerspectiveCamera {
     return this.cam.camera
   }
 
-  /** World direction from the arena centre to this player's camera; screen-up points away from it. */
-  get side(): Point {
-    return this.cam.side
+  get totalLaps(): number {
+    return this.track.laps
   }
 
-  /** Seconds left in the current timed phase (countdown, point, ended). */
+  /** Displayed lap: 1..laps while racing, `laps` once finished. */
+  get lapNumber(): number {
+    return Math.min(this.track.laps, Math.max(1, this.progress.lap))
+  }
+
+  get speedKmh(): number {
+    return Math.hypot(this.own.vx, this.own.vz) * 3.6
+  }
+
+  get raceTimeMs(): number {
+    if (this.finalTime > 0) return this.finalTime
+    if (this.state?.phase === 'live' && this.raceStartedAt > 0) return performance.now() - this.raceStartedAt
+    return this.raceElapsed
+  }
+
+  /** 1 or 2, from validated lap/checkpoint progress of both cars. */
+  get place(): number {
+    if (this.role === 'spectator' || !this.state) return 0
+    const mine = this.rank(this.role)
+    let ahead = 0
+    for (const seat of SEATS) {
+      if (seat === this.role || !this.state.seats[seat].playing) continue
+      if (this.rank(seat) > mine) ahead += 1
+    }
+    return ahead + 1
+  }
+
+  /** Seconds left in the current timed phase (countdown). */
   phaseSeconds(nowMs = performance.now()): number {
     return Math.max(0, (this.phaseEndsAt - nowMs) / 1000)
   }
@@ -82,18 +120,16 @@ export class Game {
     this.mode = 'online'
     this.role = message.role
     this.state = null
+    this.rules = message.rules
     this.lastEventSeq = -1
     this.round = -1
-    this.rules = message.rules
-    this.spawn = message.spawn
-    this.cam.setSide(cameraSide(message.role, message.spawn))
-    this.arena.setRadius(message.rules.arena_radius)
-    this.own.configure(message.rules)
-    for (const seat of SEATS) {
-      this.balls[seat].setRadius(message.rules.ball_radius)
-      this.balls[seat].setOwn(seat === message.role)
-    }
+    this.finalTime = 0
+    // A reconnect keeps the laps the server already validated for this seat.
+    this.progress = { lap: message.progress.lap, cp: message.progress.cp }
+    if (message.rules.track.id !== this.track.id) this.rebuild(message.rules)
+    this.grid = message.grid
     this.placeAll()
+    this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
   }
 
   /** A validated `room` message. */
@@ -101,9 +137,26 @@ export class Game {
     this.phaseEndsAt = nowMs + state.phase_ends_in_ms
     const previous = this.state
     this.state = state
-    // Each round starts from the spawns, and so does the wait after a void round.
-    if (state.round !== this.round || (state.phase === 'waiting' && previous?.phase !== 'waiting')) this.placeAll()
-    this.round = state.round
+    if (state.round !== this.round) {
+      // A new race: everyone returns to the grid.
+      this.round = state.round
+      this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
+      this.raceStartedAt = 0
+      this.raceElapsed = 0
+      this.finalTime = 0
+      this.placeAll()
+      this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
+    }
+    if (state.phase === 'live' && previous?.phase !== 'live') {
+      this.raceStartedAt = nowMs
+      this.raceElapsed = 0
+      this.lastCount = 0
+    }
+    // The server owns the race clock; keep the local one in step after a reconnect or a stall.
+    if (state.phase === 'live') {
+      const local = this.raceStartedAt > 0 ? nowMs - this.raceStartedAt : 0
+      if (Math.abs(local - state.race_elapsed_ms) > 1000) this.raceStartedAt = nowMs - state.race_elapsed_ms
+    }
     if (this.lastEventSeq < 0 || !previous) {
       this.lastEventSeq = state.event.seq
       return
@@ -114,39 +167,21 @@ export class Game {
     }
   }
 
-  /** A validated pose of a ball this client does not own. `latency` is this client's one-way latency in seconds. */
+  /** A validated pose of the other car. `latency` is this client's one-way latency in seconds. */
   pose(pose: Pose, latency: number, nowMs: number): void {
     if (!this.state || pose.round !== this.state.round || pose.seat === this.role) return
     this.remote[pose.seat].push(pose, latency, nowMs / 1000)
-    this.own.setPeerDelay(pose.seat, latency + pose.lat / 1000)
   }
 
-  /** The own ball to publish, or null when this client has no ball in the live round. */
+  /** The own car to publish, or null when it is not racing. */
   ownPose(): OwnPose | null {
-    if (!this.ownsLiveBall()) return null
-    const { x, z, vx, vz } = this.own
-    return { round: this.state!.round, x, z, vx, vz, urgent: this.urgent }
+    if (!this.ownsLiveCar()) return null
+    const { x, z, vx, vz, yaw } = this.own
+    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, urgent: this.urgent }
   }
 
   posted(): void {
     this.urgent = false
-  }
-
-  /** Contacts this client resolved since the last call; send each one before the next pose. */
-  takeHits(): OutgoingHit[] {
-    const hits = this.hits
-    this.hits = []
-    return hits
-  }
-
-  /** A validated `hit`: another owner resolved a contact with the own ball and sent its half. */
-  hit(message: Hit): void {
-    if (!this.ownsLiveBall() || message.round !== this.state!.round) return
-    if (!this.own.receiveHit(message.seat, message.jx, message.jz)) return
-    this.urgent = true
-    // The impulse is half of the shared one, (1 + restitution) * closing / 2.
-    const closing = (2 * Math.hypot(message.jx, message.jz)) / (1 + (this.rules?.restitution ?? 1))
-    if (closing >= BUMP_EFFECT_SPEED) this.bumpEffects(this.remote[message.seat])
   }
 
   /** Back to the title orbit; the connection is already closed by the caller. */
@@ -154,109 +189,142 @@ export class Game {
     this.mode = 'attract'
     this.role = 'spectator'
     this.state = null
-    for (const seat of SEATS) this.balls[seat].setOwn(false)
+    this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
+    this.finalTime = 0
+    this.raceStartedAt = 0
+    this.audio.stopEngine()
     this.placeAll()
-    this.fx.clear()
   }
 
-  /** The world direction the player is pushing (length at most 1). */
-  setInput(x: number, z: number): void {
-    this.own.setInput(x, z)
+  setInput(input: CarInput): void {
+    this.input = input
+  }
+
+  /** Puts the own car back on the racing line when it is stuck against a wall. */
+  resetCar(): void {
+    if (!this.ownsLiveCar()) return
+    this.own.reset(this.track)
+    this.urgent = true
+    this.cam.snapTo(this.own)
   }
 
   setQuality(quality: Quality): void {
     this.renderer.applyQuality(quality)
-    const size = this.renderer.shadowMapSize
-    const shadow = this.arena.sun.shadow
-    shadow.map?.dispose()
-    shadow.map = null
-    shadow.mapSize.set(size, size)
-    // Shadow support is compiled into shaders: recompile after toggling shadows at runtime.
-    this.arena.scene.traverse(obj => {
-      const material = (obj as THREE.Mesh).material
-      for (const m of Array.isArray(material) ? material : material ? [material] : []) m.needsUpdate = true
-    })
+    this.world.setQuality(this.renderer.shadowMapSize)
   }
 
-  step(dt: number): void {
-    this.bumpCooldown = Math.max(0, this.bumpCooldown - dt)
-    if (this.mode !== 'online' || !this.ownsLiveBall()) return
-    const others = SEATS.filter(seat => seat !== this.role && this.inPlay(seat)).map(seat => ({ seat, ball: this.remote[seat] }))
-    const wasOut = this.own.out
-    const round = this.state!.round
-    for (const contact of this.own.step(dt, others)) {
-      this.urgent = true
-      this.hits.push({ to: contact.seat, round, jx: contact.jx, jz: contact.jz })
-      if (contact.closing >= BUMP_EFFECT_SPEED) this.bumpEffects(this.remote[contact.seat])
+  step(seconds: number): void {
+    this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
+    const racing = this.ownsLiveCar()
+    const coasting = this.state?.phase === 'live' && this.role !== 'spectator' && this.state.seats[this.role].finished
+    if (!racing && !coasting) return
+    const input = racing ? this.input : IDLE_INPUT
+    const wall = this.own.step(seconds, input, this.track, this.rules!.car)
+    this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
+    if (wall > 2.5 && this.wallCooldown <= 0) {
+      this.wallCooldown = 0.25
+      this.audio.play('wall')
+      this.cam.addShake(Math.min(0.9, wall * CONFIG.look.wallShake))
     }
-    if (this.own.out && !wasOut) {
-      // Optimistic: fall at once; the server's ring-out event confirms it and scores the round.
-      this.urgent = true
-      this.ownFell = true
-      this.audio.play('fall')
-      this.fx.burst(new THREE.Vector3(this.own.x, 0.5, this.own.z), SEAT_COLORS[this.role as Seat], 30, 7)
-    }
+    if (racing) this.updateProgress()
   }
 
   render(frameSeconds: number): void {
     this.time += frameSeconds
     const state = this.state
     if (this.mode === 'attract' || !state) {
-      this.cam.orbit(frameSeconds)
+      this.cam.orbit(frameSeconds, this.world.start)
       for (const seat of SEATS) {
-        this.balls[seat].root.visible = seat === 'p1' || seat === 'p2'
-        this.balls[seat].update(this.spawn[seat].x, this.spawn[seat].z, 0, 0, false, frameSeconds, this.time)
+        const point = this.grid[seat]
+        this.views[seat].setVisible(true)
+        this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, frameSeconds)
       }
+      this.world.updateSun(this.world.start.x, this.world.start.z)
+      this.audio.setEngine(0, 0)
     } else {
       const now = performance.now() / 1000
-      const radius = this.rules?.arena_radius ?? 10
-      let own: Point | null = null
       for (const seat of SEATS) {
         const seatState = state.seats[seat]
-        const shown = state.phase === 'waiting' || state.phase === 'countdown' ? seatState.connected : seatState.playing
-        this.balls[seat].root.visible = shown
+        const shown = seatState.playing || (state.phase === 'countdown' && seatState.connected)
+        this.views[seat].setVisible(shown)
         if (!shown) continue
-        const mine = seat === this.role
-        if (!mine) this.remote[seat].update(now, frameSeconds)
-        const ball: Motion = mine ? this.own : this.remote[seat]
-        // Fall as soon as the owner's report crosses the edge; the server confirms with `out`.
-        const out = seatState.out || (mine ? this.own.out : this.remote[seat].reportedOutside(radius))
-        this.balls[seat].update(ball.x, ball.z, ball.vx, ball.vz, out, frameSeconds, this.time)
-        if (mine && seatState.playing) own = ball
+        if (seat === this.role) {
+          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds)
+        } else {
+          this.remote[seat].update(now, frameSeconds)
+          const car = this.remote[seat]
+          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, 0, frameSeconds)
+        }
       }
-      this.cam.update(own, frameSeconds, this.reducedMotion)
+      const focus = this.role === 'spectator' ? this.remote.p1 : this.own
+      this.cam.follow({ x: focus.x, z: focus.z, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion)
+      this.world.updateSun(this.own.x, this.own.z)
+      this.audio.setEngine(this.speedRatio(), this.input.throttle)
       this.countdownBeep(state)
     }
-    this.fx.update(frameSeconds)
-    this.renderer.render(this.arena.scene, this.cam.camera)
+    this.renderer.render(this.world.scene, this.cam.camera)
   }
 
-  private ownsLiveBall(): boolean {
+  private speedRatio(): number {
+    const max = this.rules?.car.maxSpeed ?? 46
+    return Math.min(1, Math.abs(this.own.forward) / max)
+  }
+
+  private ownsLiveCar(): boolean {
     const state = this.state
     if (!state || this.role === 'spectator' || state.phase !== 'live') return false
     const seat = state.seats[this.role]
-    return seat.playing && !seat.out
+    return seat.playing && !seat.finished
   }
 
-  private inPlay(seat: Seat): boolean {
-    const value = this.state?.seats[seat]
-    return !!value && value.playing && !value.out
+  private updateProgress(): void {
+    if (this.progress.lap > this.track.laps) return
+    const next = (this.progress.cp + 1) % this.track.checkpoints
+    if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
+    this.progress.cp = next
+    this.urgent = true
+    if (next !== 0) return
+    this.progress.lap += 1
+    if (this.progress.lap > this.track.laps) {
+      this.audio.play('finish')
+      this.audio.stopEngine()
+      this.finalTime = this.raceTimeMs
+    } else {
+      this.audio.play('lap')
+    }
+  }
+
+  private rank(seat: Seat): number {
+    if (seat === this.role) {
+      const next = (this.progress.cp + 1) % this.track.checkpoints
+      const gap = this.track.distanceToCheckpoint(this.own.x, this.own.z, next)
+      return this.progress.lap * 1000 + this.progress.cp * 10 - Math.min(9.9, gap / 20)
+    }
+    const seatState = this.state?.seats[seat]
+    const car = this.remote[seat]
+    const lap = seatState?.lap ?? 0
+    const cp = seatState?.cp ?? 0
+    const next = (cp + 1) % this.track.checkpoints
+    const gap = this.track.distanceToCheckpoint(car.x, car.z, next)
+    return lap * 1000 + cp * 10 - Math.min(9.9, gap / 20)
   }
 
   private placeAll(): void {
-    for (const seat of SEATS) this.remote[seat].place(this.spawn[seat].x, this.spawn[seat].z)
-    if (this.role !== 'spectator') this.own.place(this.spawn[this.role].x, this.spawn[this.role].z)
+    for (const seat of SEATS) {
+      const point = this.grid[seat]
+      this.remote[seat].place(point.x, point.z, point.yaw)
+      if (seat === this.role) this.own.place(point.x, point.z, point.yaw)
+      this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, 0)
+    }
     this.urgent = false
-    this.hits = []
-    this.ownFell = false
+    this.steerVisual = 0
   }
 
-  private bumpEffects(other: Motion): void {
-    if (this.bumpCooldown > 0) return
-    this.bumpCooldown = BUMP_EFFECT_COOLDOWN
-    this.audio.play('bump')
-    this.fx.burst(new THREE.Vector3((this.own.x + other.x) / 2, 0.8, (this.own.z + other.z) / 2), '#ffffff', 16, 5)
-    this.cam.addShake(CONFIG.look.bumpShake)
+  private rebuild(rules: Rules): void {
+    this.track = new Track({ ...rules.track, version: 1 })
+    this.world = new World(this.track, this.renderer.shadowMapSize)
+    for (const seat of SEATS) this.world.scene.add(this.views[seat].root)
+    this.grid = gridFor(this.track)
   }
 
   private countdownBeep(state: RoomState): void {
@@ -267,18 +335,17 @@ export class Game {
 
   private onEvent(state: RoomState): void {
     const { kind, seat } = state.event
-    if (kind === 'round') {
+    if (kind === 'start') {
       this.audio.play('go')
-    } else if (kind === 'ringout' && seat && seat !== this.role) {
-      const ball = this.remote[seat]
-      this.audio.play('fall')
-      this.fx.burst(new THREE.Vector3(ball.x, 0.5, ball.z), SEAT_COLORS[seat], 30, 7)
-    } else if (kind === 'ringout' && seat === this.role && !this.ownFell) {
-      // The server saw the own ball cross before this client did (for example after a reconnect).
-      this.audio.play('fall')
-    } else if (kind === 'match') {
-      this.audio.play(this.role === 'spectator' || state.winner === this.role ? 'win' : 'lose')
-      if (state.winner) this.fx.burst(new THREE.Vector3(0, 1, 0), SEAT_COLORS[state.winner], 60, 10)
+      this.audio.startEngine()
+      this.cam.snapTo(this.own)
+    } else if (kind === 'lap' && seat === this.role) {
+      this.audio.play('lap')
+    } else if (kind === 'finish') {
+      if (seat === this.role) this.audio.play('win')
+    } else if (kind === 'race') {
+      this.audio.stopEngine()
+      if (this.role !== 'spectator') this.audio.play(state.winner === this.role ? 'win' : 'lose')
     }
     this.hooks.event(kind, state)
   }

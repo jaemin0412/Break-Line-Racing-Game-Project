@@ -1,8 +1,8 @@
 import type { Audio } from '../engine/audio'
 import type { I18n } from '../engine/i18n'
 import type { Input } from '../engine/input'
-import type { Locale, Quality, SaveData, SaveStore } from '../engine/save'
-import { SEAT_COLORS } from '../game/balls'
+import type { Quality, SaveData, SaveStore } from '../engine/save'
+import { SEAT_COLORS } from '../game/carView'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 
 export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings'
@@ -11,17 +11,29 @@ export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update'
 
 export type UiActions = {
   play(room: string): void
-  /** Open or close the in-match menu. The match keeps running on the server either way. */
+  /** Open or close the in-match menu. The race keeps running on the server either way. */
   menu(open: boolean): void
   leave(): void
   invite(): void
   settings(patch: Partial<SaveData>): void
 }
 
-export type HudView = { room: string; role: Role; status: NetStatus; state: RoomState | null; phaseSeconds: number }
+export type HudView = {
+  room: string
+  role: Role
+  status: NetStatus
+  state: RoomState | null
+  phaseSeconds: number
+  /** km/h. */
+  speed: number
+  lap: number
+  laps: number
+  place: number
+  timeMs: number
+}
 
 const ICON = {
-  ring: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="9" cy="12" r="3" fill="currentColor"/><circle cx="16" cy="11" r="2.2" fill="#fff" opacity=".8"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 4h11l-1.6 3.5L16 11H5z" fill="currentColor"/><path d="M5 12h9l-1.4 3.2L14 18H5z" fill="currentColor" opacity=".55"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="16" width="16" height="3" rx="1.5" fill="currentColor"/></svg>',
 }
 
@@ -31,10 +43,17 @@ const GLYPH = {
   gamepad: { keys: '<kbd class="round">L</kbd>', select: '<kbd class="round a">A</kbd>', back: '<kbd class="round b">B</kbd>' },
 }
 
+const formatTime = (ms: number): string => {
+  const total = Math.max(0, ms)
+  const minutes = Math.floor(total / 60000)
+  const seconds = Math.floor((total % 60000) / 1000)
+  const hundredths = Math.floor((total % 1000) / 10)
+  return `${minutes}:${String(seconds).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`
+}
+
 /**
- * DOM game UI: title with room code, HUD, in-match menu and settings as HTML/CSS layered over the
- * canvas. Every screen is keyboard-, gamepad- and touch-navigable; text comes from i18n keys and
- * re-renders on language change.
+ * DOM game UI: title with room code, race HUD, in-match menu and settings as HTML/CSS layered over
+ * the canvas. Every screen is keyboard-, gamepad- and touch-navigable; text comes from i18n keys.
  */
 export class Ui {
   screen: Screen = 'boot'
@@ -111,9 +130,9 @@ export class Ui {
     this.q<HTMLInputElement>('.room-input').value = room
   }
 
-  /** A short "GO!" after each round starts. */
+  /** A short "GO!" after the race starts. */
   go(): void {
-    this.goUntil = performance.now() + 700
+    this.goUntil = performance.now() + 800
   }
 
   copied(): void {
@@ -128,15 +147,19 @@ export class Ui {
     const name = (seat: Seat) => t(seat === role ? 'hud.you' : `hud.${seat}`)
     this.set('room', t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
+    this.set('lap', t('hud.lap', { lap: view.lap, laps: view.laps }))
+    this.set('time', formatTime(view.timeMs))
+    this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
+    this.set('speed', String(Math.round(view.speed)))
+    this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${Math.min(1, view.speed / 180)})`
+
     for (const seat of SEATS) {
       this.set(`name-${seat}`, name(seat))
       const value = state?.seats[seat]
-      this.set(`score-${seat}`, String(value?.score ?? 0))
-      const side = this.q(`.hud-side-${seat}`)
-      // P1 and P2 always show; P3 and P4 show once they join or score.
-      side.hidden = (seat === 'p3' || seat === 'p4') && !(value && (value.connected || value.score > 0))
-      side.classList.toggle('is-away', !!value && !value.connected)
-      side.classList.toggle('is-out', !!value && value.out && state?.phase === 'live')
+      this.set(`lap-${seat}`, value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
+      const row = this.q(`.hud-driver-${seat}`)
+      row.classList.toggle('is-away', !!value && !value.connected)
+      row.classList.toggle('is-finished', !!value && value.finished)
     }
     this.q('.hud-status').dataset.status = view.status === 'online' ? (state?.phase ?? 'waiting') : 'offline'
 
@@ -149,15 +172,10 @@ export class Ui {
       if (role !== 'spectator') sub = t('status.waiting.sub')
     } else if (state.phase === 'countdown') banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
     else if (state.phase === 'live' && performance.now() < this.goUntil) banner = t('status.go')
-    else if (state.phase === 'live' && role !== 'spectator' && state.seats[role].playing && state.seats[role].out) banner = t('status.out')
-    else if (state.phase === 'point') {
-      const scorer = state.event.kind === 'point' ? state.event.seat : ''
-      banner = t('status.ringout')
-      sub = scorer === '' ? t('status.draw') : scorer === role ? t('status.point.you') : t('status.point', { player: name(scorer) })
-    }
-    else if (state.phase === 'ended' && state.winner) {
-      banner = role === 'spectator' ? t('status.wins', { player: name(state.winner) }) : t(state.winner === role ? 'status.won' : 'status.lost')
-      sub = t('status.rematch', { s: Math.ceil(view.phaseSeconds) })
+    else if (state.phase === 'live' && role !== 'spectator' && state.seats[role].finished) banner = t('status.finish')
+    else if (state.phase === 'finished') {
+      banner = role === 'spectator' ? t('status.raceover') : state.winner === role ? t('status.won') : t('status.lost')
+      sub = t('status.next', { s: Math.ceil(view.phaseSeconds) })
     }
     this.set('banner', banner)
     this.set('banner-sub', sub)
@@ -169,7 +187,7 @@ export class Ui {
   private renderHint(): void {
     const method = this.input.method
     const glyph = method === 'gamepad' ? GLYPH.gamepad : GLYPH.keyboard
-    this.q('.hint span').innerHTML = this.i18n.t(method === 'touch' ? 'hint.move.touch' : 'hint.move', { keys: glyph.keys })
+    this.q('.hint span').innerHTML = this.i18n.t('hint.move', { keys: glyph.keys })
   }
 
   // ─── settings ───────────────────────────────────────────────────────────
@@ -185,8 +203,8 @@ export class Ui {
       t.querySelector('span')!.setAttribute('data-i18n', on ? 'settings.on' : 'settings.off')
     }
     for (const b of this.qa<HTMLButtonElement>('.seg button')) {
-      const key = b.parentElement!.dataset.setting as 'quality' | 'locale'
-      const current = key === 'locale' ? this.i18n.locale : d.quality
+      const key = b.parentElement!.dataset.setting as 'quality'
+      const current = key === 'quality' ? d.quality : ''
       b.setAttribute('aria-pressed', String(b.dataset.value === current))
     }
     for (const r of this.qa<HTMLInputElement>('input[type="range"]')) r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
@@ -209,7 +227,6 @@ export class Ui {
     if (target.matches('.seg button')) {
       const key = target.parentElement!.dataset.setting
       if (key === 'quality') this.actions.settings({ quality: target.dataset.value as Quality })
-      if (key === 'locale') this.actions.settings({ locale: target.dataset.value as Locale })
       this.refreshSettings()
       this.audio.play('ui')
       return
@@ -350,7 +367,8 @@ export class Ui {
   private set(slot: string, text: string): void {
     if (this.hudCache.get(slot) === text) return
     this.hudCache.set(slot, text)
-    this.q(`[data-slot="${slot}"]`).textContent = text
+    const el = this.q(`[data-slot="${slot}"]`)
+    if (el) el.textContent = text
   }
 
   private q<T extends HTMLElement = HTMLElement>(sel: string): T {
@@ -366,8 +384,8 @@ export class Ui {
       `<label class="row"><span data-i18n="${label}"></span><input data-nav type="range" name="${name}" min="${min}" max="${max}" step="${step}"></label>`
     const toggle = (setting: string, label: string) =>
       `<div class="row"><span data-i18n="${label}"></span><button data-nav class="toggle" data-setting="${setting}" aria-pressed="false"><i></i><span></span></button></div>`
-    const side = (seat: Seat) =>
-      `<div class="hud-side hud-side-${seat}" style="--seat:${SEAT_COLORS[seat]}"><i></i><span data-slot="name-${seat}"></span><b data-slot="score-${seat}"></b></div>`
+    const driver = (seat: Seat) =>
+      `<div class="hud-driver hud-driver-${seat}" style="--seat:${SEAT_COLORS[seat]}"><i></i><span data-slot="name-${seat}"></span><b data-slot="lap-${seat}"></b></div>`
     return /* html */ `
 <section class="screen screen-boot is-active" data-screen="boot">
   <div class="boot-logo" data-i18n="game.title"></div>
@@ -379,7 +397,7 @@ export class Ui {
   <div class="title-vignette"></div>
   <div class="title-block">
     <div class="logo">
-      <span class="logo-gem">${ICON.ring}</span>
+      <span class="logo-gem">${ICON.flag}</span>
       <h1 class="logo-text" data-i18n="game.title"></h1>
     </div>
     <p class="tagline" data-i18n="game.tagline"></p>
@@ -401,16 +419,17 @@ export class Ui {
     <button class="btn btn-small hud-invite" data-action="invite"><span data-slot="invite"></span></button>
   </div>
   <div class="hud-top-center">
-    <div class="hud-score">${SEATS.map(side).join('')}</div>
+    <div class="hud-lap" data-slot="lap"></div>
+    <div class="hud-time" data-slot="time"></div>
   </div>
   <div class="hud-top-right">
+    <div class="hud-place" data-slot="place"></div>
     <button class="hud-pause" data-action="menu" data-i18n-label="menu.title">${ICON.menu}</button>
   </div>
+  <div class="hud-standings">${SEATS.map(driver).join('')}</div>
+  <div class="hud-speed"><b data-slot="speed">0</b><span data-i18n="hud.speed"></span><div class="speed-bar"><i class="speed-fill"></i></div></div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
   <div class="hint"><span></span></div>
-  <div class="touch">
-    <div class="touch-stick"><i></i></div>
-  </div>
 </section>
 
 <section class="screen screen-menu screen-modal" data-screen="menu">
@@ -440,9 +459,6 @@ export class Ui {
           <button data-nav data-value="low" data-i18n="settings.quality.low"></button><button data-nav data-value="medium" data-i18n="settings.quality.medium"></button><button data-nav data-value="high" data-i18n="settings.quality.high"></button>
         </div></div>
         ${toggle('reducedMotion', 'settings.reducedMotion')}
-        <div class="row"><span data-i18n="settings.language"></span><div class="seg" data-setting="locale">
-          <button data-nav data-value="en" lang="en">English</button><button data-nav data-value="zh-CN" lang="zh-CN">简体中文</button>
-        </div></div>
       </fieldset>
     </div>
     <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>

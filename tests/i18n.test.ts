@@ -1,27 +1,63 @@
-import { describe, expect, it } from 'vitest'
-import en from '../src/i18n/en.json'
-import zh from '../src/i18n/zh-CN.json'
-import { detectLocale, resolveLocale } from '../src/engine/i18n'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ko from '../src/i18n/ko.json'
+import { DICTIONARY_KEYS, I18n } from '../src/engine/i18n'
 
-describe('i18n', () => {
-  it('detects Chinese browsers and defaults to English', () => {
-    expect(detectLocale(['zh-CN', 'en'])).toBe('zh-CN')
-    expect(detectLocale(['zh-TW'])).toBe('zh-CN')
-    expect(detectLocale(['ZH'])).toBe('zh-CN')
-    expect(detectLocale(['en-US', 'zh-CN'])).toBe('en')
-    expect(detectLocale([])).toBe('en')
-    expect(detectLocale(undefined)).toBe('en')
+const read = (path: string) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), 'utf8')
+
+beforeEach(() => {
+  vi.stubGlobal('document', { documentElement: { lang: '' } })
+})
+
+describe('dictionary', () => {
+  it('has only non-empty Korean strings', () => {
+    expect(DICTIONARY_KEYS.length).toBeGreaterThan(30)
+    for (const key of DICTIONARY_KEYS) {
+      const value = (ko as Record<string, string>)[key]
+      expect(value.trim().length, key).toBeGreaterThan(0)
+      expect(value, key).not.toContain('undefined')
+      expect(value, key).not.toContain('TODO')
+    }
   })
 
-  it('lets a saved choice win over detection', () => {
-    expect(resolveLocale('en', ['zh-CN'])).toBe('en')
-    expect(resolveLocale('zh-CN', ['en-US'])).toBe('zh-CN')
-    expect(resolveLocale('', ['zh-CN'])).toBe('zh-CN')
+  it('covers every key the UI and the game reference', () => {
+    const sources = ['src/ui/ui.ts', 'src/main.ts', 'src/game/game.ts'].map(read).join('\n')
+    const referenced = new Set<string>()
+    for (const match of sources.matchAll(/data-i18n(?:-label|-placeholder)?="([^"]+)"/g)) referenced.add(match[1])
+    for (const match of sources.matchAll(/\bt\('([^']+)'/g)) referenced.add(match[1])
+    const missing = [...referenced].filter(key => !key.includes('${') && !(key in ko))
+    expect(missing).toEqual([])
+  })
+})
+
+describe('lookup', () => {
+  it('fixes the document language to Korean', () => {
+    const i18n = new I18n()
+    expect(i18n.locale).toBe('ko')
+    expect(document.documentElement.lang).toBe('ko')
   })
 
-  it('has the same keys and placeholders in every language', () => {
-    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort())
-    const vars = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort()
-    for (const [key, value] of Object.entries(en)) expect(vars((zh as Record<string, string>)[key]), key).toEqual(vars(value))
+  it('interpolates placeholders and leaves unknown ones visible', () => {
+    const i18n = new I18n()
+    expect(i18n.t('hud.room', { room: 'ABC123' })).toContain('ABC123')
+    expect(i18n.t('hud.lap', { lap: 2, laps: 3 })).toContain('2')
+    expect(i18n.t('hud.room', {})).toContain('{room}')
+  })
+
+  it('renders the key itself when a translation is missing', () => {
+    const i18n = new I18n()
+    expect(i18n.t('nope.missing')).toBe('nope.missing')
+  })
+
+  it('notifies listeners and unsubscribes', () => {
+    const i18n = new I18n()
+    const listener = vi.fn()
+    const off = i18n.onChange(listener)
+    i18n.refresh()
+    expect(listener).toHaveBeenCalledTimes(1)
+    off()
+    i18n.refresh()
+    expect(listener).toHaveBeenCalledTimes(1)
   })
 })

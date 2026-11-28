@@ -1,79 +1,92 @@
-# Ring Out relay and referee service
+# 브레이크라인 심판 서버
 
-This directory owns Ring Out's protocol and executable service. It is deployed separately from the
-static client; installing this template does not provision a computer or start the service. Hosting
-and acceptance are owned by the Game Skill's shared multiplayer guide (`game-multiplayer.md`).
+이 디렉터리는 브레이크라인의 `brakeline-v1` 프로토콜과 방·순위 판정을 맡는 Node 서비스다. 클라이언트
+정적 파일과 별도로 배포되며, 이 저장소를 설치한다고 컴퓨터가 생기거나 서버가 자동으로 뜨지는 않는다.
 
-- Node 22+, pinned pnpm dependencies: `pnpm install --frozen-lockfile --prod`.
-- Run `HOST=127.0.0.1 PORT=8787 node authoritative_server.mjs` after verifying the chosen port.
-  `PORT=0` picks a free port; the first stdout line is JSON with the bound `port`.
-- `ALLOWED_ORIGINS` is a comma-separated list of exact browser origins permitted in addition to the
-  same-origin deployment. Origin checks are not account authentication.
-- Optional `STATIC_ROOT` serves a complete built client (default `../dist`). Server source and private
-  configuration must never be placed in the static root.
-- `GET /healthz` reports process availability. `/ws?room=ABCD` connects a client. Room codes are 4–8
-  ASCII letters/digits and public invitations; this reference does not implement private rooms.
+서버는 물리 연산을 하지 않는다. 각 클라이언트가 자기 차를 시뮬레이션해 30Hz로 위치를 보고하고, 서버는
+그 보고가 트랙 위에 있는지, 체크포인트를 순서대로 지났는지, 랩타임이 말이 되는지를 검사해 순위를 정한다.
 
-## Protocol: ring-out-v2
+## 실행
 
-This service does no physics. Each client simulates its own ball and publishes it. The service
-relays poses and contacts, and it alone decides rounds, ring-outs, points and the match winner.
+Node 22 이상, `pnpm install --frozen-lockfile --prod`로 의존성(`ws`)을 설치한다.
 
-`welcome` contains `marker`, `room`, `role` (`p1` to `p4`, or `spectator`), a private
-`resume_token`, `rules` (`arena_radius`, `ball_radius`, `accel`, `damping`, `max_speed`,
-`restitution`, `win_score`) and `spawn` (`p1` to `p4`, each `x`, `z`). Every client moves its ball
-with these numbers. Reconnect adds the token as `resume` to the same endpoint and room. Do not log
-request queries or share this token. A resumed seat closes the previous socket with code `4001`.
+```bash
+HOST=127.0.0.1 PORT=8787 node authoritative_server.mjs
+```
 
-`pose` from a client has `seq`, `round`, `x`, `z`, `vx`, `vz` and `lat` (the sender's one-way
-latency in ms). The service accepts it only from the seat's current socket, during `live`, for the
-current `round`, from a seat that is still in play, with a strictly increasing safe-integer `seq`,
-finite values, `|x, z|` at most arena radius + 4, `|vx, vz|` at most 2 × max speed and `lat` from 0
-to 1000. It relays a valid pose at once, with `seat`, to every other player and spectator, and it
-keeps the latest pose per seat for late joiners. Invalid poses are dropped without a reply.
+`PORT=0`이면 빈 포트를 잡고, 첫 stdout 줄에 실제로 바인딩한 포트가 JSON으로 찍힌다. 테스트가 이 줄을 읽는다.
 
-`hit` from a client has `to` (a seat), `round`, `jx` and `jz`: the impulse that the owner of `to`
-must apply after a contact. The service relays it, with the sender as `seat`, only to that owner,
-when both seats are in play, the round matches and `|jx, jz|` is at most 2 × max speed. The two
-balls' last poses must also be within reach: at most two ball radii plus 1 m apart, plus the
-distance each ball can move at its reported speed since its pose. The service relays at most one
-hit per pair every 150 ms. It does not simulate the contact.
+| 환경변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | 바인딩 주소 |
+| `PORT` | `8787` | HTTP/WebSocket 포트 |
+| `ALLOWED_ORIGINS` | 없음 | 같은 오리진 외에 허용할 브라우저 오리진을 쉼표로 구분해 지정한다. 예: `http://127.0.0.1:3000,http://localhost:3000` |
+| `STATIC_ROOT` | `../dist` | 빌드된 클라이언트를 함께 서빙할 디렉터리. 서버 소스나 비밀 값이 들어가면 안 된다 |
+| `COUNTDOWN_MS` | `3000` | 테스트용 카운트다운 단축 |
+| `MIN_LAP_MS` | `6000` | 테스트용 최소 랩타임 단축 |
+| `FINISHED_MS` | `9000` | 테스트용 경기 종료 후 대기 단축 |
+| `RACE_TIMEOUT_MS` | `45000` | 테스트용 완주 제한 시간 단축 |
 
-`ping` with a numeric `t` gets `pong` with the same `t`, so clients measure latency without clock
-synchronization.
+`GET /healthz`는 `{"ok":true,...}`로 프로세스 생존을 알린다. `/ws?room=ABCD`가 게임 연결이며 방 코드는
+4~8자 `A-Z0-9`이다. 같은 오리진에서 서빙하면 오리진 검사는 자동으로 통과한다. 오리진 검사는 계정 인증이
+아니라 브라우저 페이지 출처만 보는 장치다.
 
-`room` is sent when something changes. It contains a monotonically increasing `seq`, `round`,
-`phase` (`waiting`, `countdown`, `live`, `point`, `ended`), `phase_ends_in_ms`, `seats.p1` to `p4`
-(`connected`, `playing`, `out`, `score`), `winner` and `event` (`seq`, `kind`, `seat`). Event kinds
-are `round`, `ringout`, `point` and `match`. `error` carries the same marker and room with the
-stable code `invalid_message`.
+## 프로토콜 `brakeline-v1`
 
-## Referee rules
+모든 메시지는 `type`, `marker`(`brakeline-v1`), `room`을 포함한다. 4KB를 넘거나 형태가 틀리면 조용히 버린다.
 
-A round needs two connected players and starts after a 3 s countdown. Players who join during a
-round play from the next round. The first valid pose of a ball with its centre beyond the arena
-radius (10 m) puts that ball out (`ringout`). A player who disconnects, or resumes the seat from a
-new page, during a round is out of that round. A playing seat that sends no pose for 3 s is also out
-of the round, without a `ringout` event; a hidden browser tab stops sending. When at most one ball
-is left, that ball's seat scores 0.25 s later (`point`), unless that ball also goes out first. If
-no ball is left, nobody scores. The next round starts 1.5 s after a point. A seat that reaches 3 points wins (`match`), and a
-new match starts 5 s later. When fewer than two players stay connected, the round is void and the
-room waits.
+**welcome** — 접속 직후 한 번. `role`(`p1`, `p2`, `spectator`), `resume_token`, `rules`, `grid`, `progress`가 온다.
+`rules.track`은 `shared/track.json` 전체(제어점·폭·랩·체크포인트), `rules.car`는 `shared/rules.json`의 차량
+수치다. 클라이언트는 이 값으로 주행하므로 서버와 클라이언트의 물리 수치가 자동으로 맞는다. `progress`는
+재접속한 좌석의 검증된 `lap`/`cp`라서 경주 중 새로고침해도 랩이 초기화되지 않는다. 좌석이 가득 차면
+`role`이 `spectator`가 된다.
 
-Trust model: the referee trusts each client's report of its own ball within the bounds above. A
-modified client can move its ball anywhere within 14 m of the centre from one pose to the next,
-refuse to fall, or push a ball within reach harder than the rules allow. This is acceptable for a
-casual game, not for ranked play.
+**room** — 상태가 바뀔 때만 브로드캐스트한다. `seq`, `round`, `phase`, `phase_ends_in_ms`, `race_elapsed_ms`,
+`seats`, `winner`, `event`가 들어 있다. `phase`는 `waiting` → `countdown` → `live` → `finished` 순서이고,
+`seats.p1`/`seats.p2`는 `connected`, `playing`, `finished`, `lap`, `cp`, `place`, `time_ms`를 담는다.
+`event.kind`는 `start`, `lap`, `finish`, `race`이며 `event.seq`로 중복 재생을 막는다.
 
-Disconnected seats are reserved for 60 seconds. Empty rooms expire after ten minutes. Process
-restart loses rooms and scores. Capacity is bounded to 128 rooms, 256 connections and eight
-spectators per room (close code `1013` when full). Messages have a 4096-byte limit and a
-90-message/s ceiling. Slow clients and missed heartbeats are disconnected. This is a bounded MVP,
-not internet-scale matchmaking, persistent identity, ranked play or DDoS protection.
+**pose** — 클라이언트가 자기 차를 보고한다. `seq`(단조 증가), `round`, `x`, `z`, `vx`, `vz`, `yaw`, `lap`, `cp`, `lat`.
+서버는 다음을 모두 만족할 때만 받아들이고, 아니면 응답 없이 버린다.
 
-## Checks
+- `phase`가 `live`이고 해당 좌석이 아직 달리고 있으며 `round`가 현재 경주와 같다.
+- `seq`가 이전보다 크고, 모든 수치가 유한하다.
+- 위치가 트랙 중심선에서 폭/2 + 10m 이내다.
+- 속도가 `maxSpeed × 1.6` 이하, `yaw` 절댓값 20 이하, `lat` 0~1000ms.
+- `lap` 0~4, `cp` 0~11.
 
-`pnpm test` starts an isolated process on port 0 and verifies four seats, spectators, room
-isolation, pose and hit validation and relay, the referee, reconnection and the Origin allowlist.
-`pnpm test:e2e -- wss://VERIFIED_HOST/ws` targets an explicitly chosen service, creates a temporary
-room, and checks that a pose past the edge from p2 gives p1 the point on both clients.
+유효한 pose는 즉시 상대 좌석과 관전자에게 `seat`를 붙여 중계하고, 최신값을 저장해 늦게 들어온 관전자에게
+보낸다. 진행 판정은 별도로 한다. 다음 체크포인트를 주장하고(`cp === (이전 cp + 1) % 12`) 그 지점 14m 안에
+있을 때만 인정한다. 결승선(`cp 0`)을 지나면 랩이 오르고, 4랩째에 완주로 기록된다. 첫 결승선 통과는 랩 1의
+시작일 뿐 시간에 넣지 않는다. 같은 랩을 6초 안에 다시 통과하면 무시한다(루프 절단 방지).
+
+**ping/pong** — `ping`의 `t`를 그대로 돌려준다. 시계 동기화 없이 왕복 지연을 잰다.
+
+**error** — `code`는 `invalid_message` 하나다. 방 코드가 잘못됐거나 메시지가 한도를 넘을 때 온다.
+
+## 심판 규칙
+
+두 좌석이 모두 연결되면 3초 카운트다운 뒤 경주가 시작된다. 그리드는 `shared/track.json` 기준 p1이
+s=-24 / +3.6m, p2가 s=-31 / -3.6m이고, 클라이언트도 같은 값을 쓴다. 세 번째 접속부터는 관전자(최대 8명)다.
+
+완주 순서는 결승선을 먼저 통과한 순서다. 1위가 나온 뒤 45초가 지나면 아직 달리는 차는 랩·체크포인트
+진행 순으로 뒤에 배치하고 경주를 끝낸다. 종료 후 9초 뒤 새 경주가 시작된다. 경주 중 접속이 끊긴 좌석은
+60초 동안 자리를 비워 두고, 같은 `resume_token`으로 돌아오면 랩과 체크포인트를 이어받는다. 두 좌석이 모두
+끊기면 그 경주는 무효가 되고 방은 `waiting`으로 돌아간다. 한 명만 남으면 그 차는 계속 달릴 수 있다.
+
+방은 마지막 활동 후 10분이 지나면 사라진다. 프로세스를 재시작하면 방과 기록도 사라진다. 동시 방 128개,
+연결 256개, 방당 관전자 8명으로 제한하며 초과 시 close code `1013`을 보낸다. 메시지는 4KB, 초당 90개까지다.
+느린 클라이언트와 하트비트를 놓친 소켓은 끊는다.
+
+신뢰 모델: 서버는 클라이언트가 보고한 자기 차의 위치를 위 범위 안에서 믿는다. 조작된 클라이언트는 한
+pose에서 10m 옆으로 순간이동하거나, 벽을 통과하거나, 트랙을 가로질러 체크포인트를 건너뛸 수 있다. 친선
+경주에는 충분하지만 랭크전·상금전에는 부족하다. 차량끼리의 충돌은 원래부터 없다(고스트 차).
+
+## 검사
+
+`pnpm test`는 빈 포트에 서버를 띄워 좌석 배정, 관전자, 방 격리, pose 검증과 중계, 체크포인트·랩 판정,
+완주 순위, 재접속, 오리진 허용 목록을 확인한다.
+
+`pnpm test:e2e -- ws://127.0.0.1:8787/ws`는 이미 떠 있는 서버에 봇 두 개를 붙여 실제로 3랩을 달린다. 봇은
+트랙 중심선을 따라 30Hz로 pose를 보내고 체크포인트를 순서대로 통과하며, 서버가 두 번째 완주와 순위를
+제대로 확정하는지 확인한다. 인자와 `BRAKELINE_WS_URL`을 모두 생략하면 `ws://127.0.0.1:8787/ws`를 쓴다.

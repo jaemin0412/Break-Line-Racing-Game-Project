@@ -5,7 +5,7 @@
  * The starter ships no audio files: SFX are synthesized and the music is a generative ambient
  * pad. To use recorded assets, `load(url)` an AudioBuffer and `playBuffer()` it on either bus.
  */
-export type Sfx = 'bump' | 'fall' | 'count' | 'go' | 'join' | 'ui' | 'win' | 'lose'
+export type Sfx = 'wall' | 'count' | 'go' | 'lap' | 'finish' | 'join' | 'ui' | 'win' | 'lose'
 
 export class Audio {
   readonly ctx: AudioContext
@@ -15,6 +15,7 @@ export class Audio {
   private musicTimer = 0
   private musicOn = false
   private buffers = new Map<string, AudioBuffer>()
+  private engine: { osc: OscillatorNode; sub: OscillatorNode; gain: GainNode } | null = null
 
   constructor() {
     this.ctx = new AudioContext()
@@ -72,15 +73,66 @@ export class Audio {
       o.stop(t + delay + dur + 0.05)
     }
     switch (name) {
-      case 'bump': tone(140, 60, 0.16, 'sine', 0.45); tone(420, 180, 0.08, 'square', 0.08); break
-      case 'fall': tone(520, 70, 0.7, 'sawtooth', 0.16); break
+      case 'wall': tone(96, 38, 0.22, 'square', 0.34); tone(260, 70, 0.12, 'sawtooth', 0.14); break
       case 'count': tone(520, 520, 0.12, 'triangle', 0.25); break
       case 'go': tone(780, 1040, 0.22, 'triangle', 0.3); break
+      case 'lap': tone(880, 880, 0.09, 'triangle', 0.2); tone(1174, 1174, 0.13, 'triangle', 0.18, 0.09); break
+      case 'finish': [659, 784, 988, 1319].forEach((f, i) => tone(f, f * 1.01, 0.26, 'triangle', 0.24, i * 0.1)); break
       case 'join': tone(660, 990, 0.14, 'sine', 0.25); tone(990, 1320, 0.16, 'sine', 0.2, 0.08); break
       case 'ui': tone(660, 700, 0.06, 'triangle', 0.18); break
       case 'win': [523, 659, 784, 1047].forEach((f, i) => tone(f, f * 1.01, 0.3, 'triangle', 0.25, i * 0.11)); break
       case 'lose': [392, 330, 262].forEach((f, i) => tone(f, f * 0.98, 0.38, 'sine', 0.25, i * 0.16)); break
     }
+  }
+
+  /**
+   * A synthesized engine: a saw and a square an octave below, through a low-pass, pitched by
+   * speed. Started when a race goes live and faded out when it ends.
+   */
+  startEngine(): void {
+    if (this.engine || this.ctx.state !== 'running') return
+    const t = this.ctx.currentTime
+    const osc = this.ctx.createOscillator()
+    osc.type = 'sawtooth'
+    osc.frequency.value = 58
+    const sub = this.ctx.createOscillator()
+    sub.type = 'square'
+    sub.frequency.value = 29
+    const filter = this.ctx.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.value = 540
+    filter.Q.value = 1.3
+    const gain = this.ctx.createGain()
+    gain.gain.value = 0
+    osc.connect(filter)
+    sub.connect(filter)
+    filter.connect(gain).connect(this.sfx)
+    osc.start(t)
+    sub.start(t)
+    gain.gain.setTargetAtTime(0.045, t, 0.12)
+    this.engine = { osc, sub, gain }
+  }
+
+  /** `ratio` is 0..1 of top speed; `throttle` is 0..1. No-op before `startEngine()`. */
+  setEngine(ratio: number, throttle: number): void {
+    const engine = this.engine
+    if (!engine) return
+    const t = this.ctx.currentTime
+    const r = Math.min(1, Math.max(0, ratio))
+    engine.osc.frequency.setTargetAtTime(58 + r * 150, t, 0.07)
+    engine.sub.frequency.setTargetAtTime(29 + r * 75, t, 0.07)
+    const target = this.ctx.state === 'running' ? 0.03 + r * 0.045 + Math.min(1, Math.max(0, throttle)) * 0.012 : 0
+    engine.gain.gain.setTargetAtTime(target, t, 0.09)
+  }
+
+  stopEngine(): void {
+    const engine = this.engine
+    if (!engine) return
+    this.engine = null
+    const t = this.ctx.currentTime
+    engine.gain.gain.setTargetAtTime(0, t, 0.08)
+    engine.osc.stop(t + 0.6)
+    engine.sub.stop(t + 0.6)
   }
 
   /** Generative ambient pad: slow chord changes on a pentatonic set, scheduled ahead of time. */

@@ -1,18 +1,17 @@
 import './styles/main.css'
 import { Audio } from './engine/audio'
-import { I18n, resolveLocale } from './engine/i18n'
+import { I18n } from './engine/i18n'
 import { Input } from './engine/input'
 import { GameLoop } from './engine/loop'
 import { SAVE_KEY, SaveStore, type SaveData } from './engine/save'
-import { stickToWorld } from './game/camera'
 import type { Game } from './game/game'
+import type { CarInput } from './game/localCar'
 import { bootstrapUrl, Connection } from './net/connection'
 import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
 import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
-import { TouchControls } from './ui/touch'
 import { Ui, type NetStatus } from './ui/ui'
 
-/** The own ball is published at 30 Hz, and at most every 16 ms right after a bump or the edge. */
+/** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
 const POSE_INTERVAL_MS = 33
 const POSE_URGENT_MS = 16
 /** A ping per second measures latency and keeps a quiet room's connection active. */
@@ -24,8 +23,8 @@ async function boot(): Promise<void> {
   const firstRun = safeGet(SAVE_KEY) === null
   const save = new SaveStore()
 
-  const i18n = new I18n(resolveLocale(save.data.locale, navigator.languages))
-  const input = new Input(canvas)
+  const i18n = new I18n()
+  const input = new Input()
   const audio = new Audio()
   let game: Game | undefined
   let room = resolveRoom()
@@ -107,8 +106,6 @@ async function boot(): Promise<void> {
       g.room(message, performance.now())
     } else if (message.type === 'pose') {
       g.pose(message, Math.max(latency, 0), performance.now())
-    } else if (message.type === 'hit') {
-      g.hit(message)
     } else if (message.type === 'pong') {
       const sample = (performance.now() - message.t) / 2000
       if (sample >= 0 && sample <= MAX_LATENCY_MS / 1000) latency = latency < 0 ? sample : latency + (sample - latency) * 0.2
@@ -119,14 +116,12 @@ async function boot(): Promise<void> {
     const g = game
     if (!g || !welcomed) return
     if (nowMs - lastPingAt >= PING_INTERVAL_MS && connection.send(JSON.stringify({ type: 'ping', t: Math.floor(nowMs) }))) lastPingAt = nowMs
-    // A contact goes out at once: the other owner applies its half when this arrives.
-    for (const hit of g.takeHits()) connection.send(JSON.stringify({ type: 'hit', ...hit }))
     const pose = g.ownPose()
     if (!pose || nowMs - lastPoseAt < (pose.urgent ? POSE_URGENT_MS : POSE_INTERVAL_MS)) return
     const seq = poseSeq + 1
     const lat = Math.min(Math.round(Math.max(latency, 0) * 1000), MAX_LATENCY_MS)
-    const { round, x, z, vx, vz } = pose
-    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, lat }))) return
+    const { round, x, z, vx, vz, yaw, lap, cp } = pose
+    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, yaw, lap, cp, lat }))) return
     poseSeq = seq
     lastPoseAt = nowMs
     g.posted()
@@ -158,6 +153,7 @@ async function boot(): Promise<void> {
       active = false
       welcomed = false
       game?.leave()
+      audio.stopEngine()
       ui.show('title')
     },
     invite: () => {
@@ -169,7 +165,6 @@ async function boot(): Promise<void> {
       const qualityChanged = patch.quality !== undefined && patch.quality !== save.data.quality
       save.update(patch)
       applySettings(save.data)
-      if (patch.locale) i18n.set(patch.locale)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
   })
@@ -178,7 +173,7 @@ async function boot(): Promise<void> {
   applySettings(save.data)
 
   // Boot: the UI above is already on screen; three.js and the game load as a separate chunk
-  // behind the progress bar. Preload models/textures here too (engine/assets.ts).
+  // behind the progress bar.
   let loaded = 0
   const track = <T>(p: Promise<T>): Promise<T> => p.then(v => (ui.setBootProgress(0.1 + (++loaded / 3) * 0.9), v))
   ui.setBootProgress(0.1)
@@ -194,8 +189,9 @@ async function boot(): Promise<void> {
 
   const renderer = new Renderer(canvas, save.data.quality)
   game = new Game(renderer, audio, {
-    event: kind => {
-      if (kind === 'round') ui.go()
+    event: (kind, state) => {
+      if (kind === 'start') ui.go()
+      if (kind === 'race' && active && state.phase === 'finished') ui.show('hud')
     },
   })
   game.reducedMotion = save.data.reducedMotion
@@ -207,29 +203,52 @@ async function boot(): Promise<void> {
   }
   const g = game
 
+  const driving = (): CarInput => {
+    if (ui.screen !== 'hud') return { throttle: 0, brake: 0, steer: 0, handbrake: false }
+    const y = input.move.y
+    return {
+      throttle: Math.max(0, y),
+      brake: Math.max(0, -y),
+      steer: input.move.x,
+      handbrake: input.held('handbrake'),
+    }
+  }
+
   const loop = new GameLoop({
-    step: dt => g.step(dt),
+    step: dt => {
+      if (input.consume('reset')) g.resetCar()
+      g.setInput(driving())
+      g.step(dt)
+    },
     render: (_alpha, frameSeconds) => {
       input.update()
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
       connection.poll(frameSeconds)
-      // The menu does not pause the match, but it releases the stick.
-      const stick = ui.screen === 'hud' ? stickToWorld(g.side, input.move.x, input.move.y) : { x: 0, z: 0 }
-      g.setInput(stick.x, stick.z)
-      publish(performance.now())
       g.render(frameSeconds)
-      if (active) ui.updateHud({ room, role: g.role, status, state: g.state, phaseSeconds: g.phaseSeconds() })
+      publish(performance.now())
+      if (active) {
+        ui.updateHud({
+          room,
+          role: g.role,
+          status,
+          state: g.state,
+          phaseSeconds: g.phaseSeconds(),
+          speed: g.speedKmh,
+          lap: g.lapNumber,
+          laps: g.totalLaps,
+          place: g.place,
+          timeMs: g.raceTimeMs,
+        })
+      }
       input.endFrame()
     },
   })
   loop.start()
 
-  new TouchControls(document.getElementById('ui')!, input, () => active && ui.screen === 'hud')
-
   window.setTimeout(() => ui.show('title'), 250)
-  // Debug/test hook (read-only use): smoke tests inspect match state through it.
+  // Debug/test hook (read-only use): smoke tests inspect race state through it.
   ;(window as unknown as { __game: unknown }).__game = { game: g, ui, input, save, connection }
 }
 

@@ -1,173 +1,130 @@
-# game-3d-multiplayer starter (three.js + relay and referee WebSocket server)
+# 브레이크라인 (Brakeline)
 
-A complete, small online 3D game: **Ring Out**. Two to four players roll balls on a round arena and
-try to push each other off the edge. The last ball on the arena takes the point. First to 3 points
-wins, and a rematch starts 5 seconds later. Visitors after the fourth watch. It exists to be
-*changed*: the engine and network layers are fixed scaffolding, and the game layer and the referee
-rules are the parts you rewrite.
-
-Each browser owns its own ball. It applies input, moves the ball, resolves its side of every
-contact and draws the scene at once, then publishes the result as a `pose`. The server
-`server/authoritative_server.mjs` does no physics. It relays poses and contacts, and it alone
-decides the outcome from those reports: rounds, ring-outs, points, the match winner and the rules.
+방 코드로 만나 3랩을 겨루는 3D 아케이드 레이싱. 두 대의 차가 하나의 해안 서킷을 달리고, 결승선을
+먼저 통과한 쪽이 이깁니다. 서버는 방·좌석·단계·타이머·체크포인트 순서·완주 순위만 판정하고, 각
+브라우저는 자기 차를 직접 시뮬레이션합니다.
 
 ```bash
 pnpm install
-pnpm --dir server install   # once: the server has its own lockfile
-pnpm dev:server             # relay and referee on ws://127.0.0.1:8787/ws (PORT overrides 8787)
-pnpm dev                    # client; set GAME_MULTIPLAYER_SIGNALING_URL first (see below)
-pnpm build                  # typecheck + production build + JS/font budgets
-pnpm test                   # client unit tests (protocol, own ball, remote balls, save, i18n, tuning)
-pnpm test:server            # server protocol tests on an isolated port
-pnpm smoke                  # after build: headless players in one room; p1 pushes p2 out, then p3 joins
+pnpm --dir server install   # 서버는 자체 lockfile을 씁니다
+pnpm dev:server             # 심판 서버 ws://127.0.0.1:8787/ws (PORT로 변경)
+pnpm dev                    # 클라이언트 (GAME_MULTIPLAYER_SIGNALING_URL 필요)
+pnpm build                  # 타입 검사 + 프로덕션 빌드 + 용량 예산
+pnpm test                   # 클라이언트 단위 테스트 (트랙·차량·프로토콜·저장·i18n·튜닝)
+pnpm test:server            # 서버 프로토콜 테스트 (임의 포트에서 격리 실행)
+pnpm test:e2e               # 이미 켜 둔 서버에 봇 2대를 붙여 실제 3랩 완주·순위 확인
+pnpm smoke                  # 빌드 후: 헤드리스 브라우저 2대로 같은 방에서 실제 주행
 ```
 
-## Run players locally
+## 로컬에서 2인 플레이
 
-1. Start the server with the Vite page origin allowed (default port 3000):
-   `ALLOWED_ORIGINS=http://127.0.0.1:3000,http://localhost:3000 pnpm dev:server`. It prints one JSON
-   line with the bound port. Without that variable the server accepts only same-origin pages, so
-   it rejects the Vite page and the client keeps reconnecting.
-2. Put `GAME_MULTIPLAYER_SIGNALING_URL=ws://127.0.0.1:8787/ws` in `.env.local` (not committed), then
-   start or restart `pnpm dev`. The Vite dev server serves that endpoint as
-   `/multiplayer/bootstrap.json`. Builds never include it.
-3. Open the game, press **Play Online**, then **Copy invite link**. Open the link in a second window
-   or browser, side by side: a hidden tab stops sending its ball, and the server puts a seat that is
-   silent for 3 s out of the round. The first four visitors are P1 to P4, later visitors watch. A round starts when two
-   players are connected; a player who joins during a round plays from the next round.
+1. Vite 페이지 오리진을 허용해 서버를 켭니다.
+   `ALLOWED_ORIGINS=http://127.0.0.1:3000,http://localhost:3000 pnpm dev:server`
+   서버는 바인딩한 포트를 JSON 한 줄로 출력합니다.
+2. `.env.local`(커밋 금지)에 `GAME_MULTIPLAYER_SIGNALING_URL=ws://127.0.0.1:8787/ws`를 넣고
+   `pnpm dev`를 켭니다. Vite가 이 값을 `/multiplayer/bootstrap.json`으로 서빙하며, 빌드 산출물에는
+   절대 포함되지 않습니다.
+3. 게임을 열고 **경주 시작**을 누른 뒤 **초대 링크 복사**로 나온 주소를 다른 창에서 엽니다.
+   두 창을 나란히 두세요. 가려진 탭은 브라우저가 렌더링을 늦추므로 주행이 뚝뚝 끊깁니다.
+4. 두 번째 접속이 들어오면 3초 카운트다운 뒤 경주가 시작됩니다. 세 번째부터는 관전자가 되고,
+   좌석이 비면 다음 경주부터 탑승합니다. 경주가 끝나면 9초 뒤 새 경주가 시작됩니다.
 
-Without a configured endpoint the title screen still works and **Play Online** reports that online
-play is not configured. A Manus cloud Preview cannot reach a loopback server: test cloud sessions
-against a deployed `wss://` server whose `ALLOWED_ORIGINS` includes the Preview origin.
+온라인 서버 주소가 비어 있으면 타이틀은 그대로 동작하고 **경주 시작**을 누르면 "온라인 서버가
+설정되지 않았습니다"라고 알려 줍니다. Manus 클라우드 Preview는 루프백 서버에 닿을 수 없으므로,
+배포된 `wss://` 서버가 필요합니다.
 
-## Deploy
+## 배포 (후속)
 
-Deploy only `server/` (source, `package.json`, `pnpm-lock.yaml`) as a separate Node 22+ service behind
-a public `wss://<host>/ws` endpoint. `server/README.md` owns its environment and limits; the Game
-Skill's shared multiplayer guide (`game-multiplayer.md`) owns hosting and acceptance. Then:
+`server/`(소스, `package.json`, `pnpm-lock.yaml`)와 `shared/`(트랙·룰 JSON)를 함께 Node 22+ 서비스로
+올리고, `public/multiplayer/bootstrap.json`의 `signalingUrl`에 `wss://<host>/ws`를 적습니다. 클라이언트와
+서버 오리진이 다르면 서버의 `ALLOWED_ORIGINS`에 그 오리진을 추가합니다. `build`(bootstrap),
+`BUILD`(`src/net/protocol.ts`), `MARKER`(서버)는 모두 `brakeline-v1`이며 함께 바꿉니다.
 
-1. Write the endpoint into `public/multiplayer/bootstrap.json` as `signalingUrl`. Published clients
-   accept only `wss://` URLs with the path `/ws`.
-2. If the client is published on a different origin than the server, add that exact origin to the
-   server's `ALLOWED_ORIGINS`.
-3. Build and publish the client, then test with two browsers on the published URL.
+## 구조
 
-`build` in `bootstrap.json` and `BUILD` in `src/net/protocol.ts` must equal the server's `MARKER`
-(`ring-out-v2`). Change all three together when the protocol changes, and deploy the matching
-server and client together.
+| 경로 | 역할 |
+| --- | --- |
+| `server/authoritative_server.mjs` | 방·좌석·단계·타이머, pose 중계, 체크포인트/랩 판정, 완주 순위 |
+| `server/track.mjs` | 클라이언트와 같은 Catmull-Rom 샘플링 (심판용) |
+| `shared/track.json` | 트랙 제어점·폭·랩·체크포인트 수 (클라이언트 번들 + 서버 읽기) |
+| `shared/rules.json` | 차량 수치·카운트다운·경주 제한 시간 |
+| `src/net/protocol.ts` | `brakeline-v1` 메시지 타입과 엄격한 디코더 |
+| `src/net/connection.ts` | bootstrap 조회, 소켓 수명, 재시도 |
+| `src/net/session.ts` | 방 코드, `?room=` 초대 링크, 탭별 재접속 토큰 |
+| `src/game/track.ts` | 아크길이 샘플링, 체크포인트, 최근접/거리 질의 |
+| `src/game/localCar.ts` | 자기 차량 아케이드 물리, 벽 충돌, 리셋 |
+| `src/game/remoteCar.ts` | 상대 차량 지연 투영·오프셋 페이드·요 스무딩 |
+| `src/game/carView.ts`, `world.ts` | 절차적 차량, 도로·가드레일·출발 게이트·환경 |
+| `src/game/camera.ts` | 추적 카메라, 타이틀 궤도, 충돌 흔들림 |
+| `src/game/game.ts` | 단계·진행·순위·이벤트, HUD 게터 |
+| `src/main.ts` | 부트, 입력 매핑, 30Hz pose 발행, 1Hz ping |
+| `src/engine/*` | 루프, 렌더러, 입력, 오디오, 저장, i18n |
+| `src/ui/ui.ts`, `src/styles/main.css` | 타이틀·HUD·메뉴·설정 (HTML/CSS) |
+| `src/i18n/ko.json` | 모든 한국어 문자열 |
 
-## Layout
+## 프로토콜 `brakeline-v1`
 
-| Path | Role | Change it? |
+| 메시지 | 방향 | 필드 |
 | --- | --- | --- |
-| `server/authoritative_server.mjs` | Rooms, seats, pose and hit relay, referee, rules | Yes: outcome rules live here |
-| `src/net/protocol.ts` | `ring-out-v2` message types and strict decoding | When the protocol changes |
-| `src/net/connection.ts` | Bootstrap fetch, socket lifecycle, retry | Rarely |
-| `src/net/session.ts` | Room code, `?room=` invite link, per-tab resume token | Rarely |
-| `src/game/localBall.ts` | `OwnBall`: input, movement and contacts of the own ball | Yes: movement lives here |
-| `src/game/balls.ts` | `RemoteTrack` (other balls in present time), ball meshes, rolling, fall | Yes |
-| `src/game/game.ts` | Own-ball steps, contacts, server events → effects, sound and HUD | Yes |
-| `src/game/arena.ts`, `fx.ts` | Arena, particles | Yes |
-| `src/game/camera.ts` | Camera behind each seat, screen → arena input mapping, shake | Yes |
-| `src/game/config.ts`, `tuning.ts` | Presentation and smoothing values, cosmetic Tweak controls | Yes |
-| `src/main.ts` | Boot, connection wiring, 30 Hz pose sending, hits, 1 Hz ping | When adding messages |
-| `src/engine/*` | Loop, renderer, input, audio, save, i18n, assets | Rarely |
-| `src/ui/`, `src/styles/main.css` | HTML/CSS title, HUD, in-match menu, settings, touch stick | Yes |
-| `src/i18n/*.json` | All player-facing text (both files, same keys) | Yes |
-| `public/multiplayer/bootstrap.json` | Public server endpoint for published builds | On deploy |
+| `welcome` | 서버 → 클라이언트 | `marker`, `room`, `role`(`p1`/`p2`/`spectator`), `resume_token`, `rules`, `grid`, `progress` |
+| `room` | 서버 → 클라이언트, 상태 변화 시 | `seq`, `round`, `phase`, `phase_ends_in_ms`, `race_elapsed_ms`, `seats`, `winner`, `event` |
+| `pose` | 클라이언트 → 서버, 30Hz | `seq`, `round`, `x`, `z`, `vx`, `vz`, `yaw`, `lap`, `cp`, `lat` |
+| `pose` | 서버 → 다른 클라이언트 | 같은 필드 + `seat`, 서버가 검증한 `lap`/`cp` |
+| `ping`/`pong` | 클라이언트 ↔ 서버, 1Hz | `t` (왕복으로 지연 측정) |
+| `error` | 서버 → 클라이언트 | `code: "invalid_message"` |
 
-## Protocol `ring-out-v2`
+`phase`는 `waiting` → `countdown`(3초) → `live` → `finished`(9초) 순이며, 이후 새 경주가 시작됩니다.
+`lap`은 출발 전 0, 결승선을 처음 통과하면 1, 4가 되면 완주입니다. `cp`는 마지막으로 통과한
+체크포인트(0 = 결승선)입니다. 좌석 재접속은 60초 유예되며, 같은 좌석을 다른 탭에서 이어받으면
+이전 소켓을 `4001`로 닫습니다. 관전자가 8명을 넘으면 `1013`으로 거절합니다.
 
-| Message | Direction | Fields |
-| --- | --- | --- |
-| `welcome` | server → client | `marker`, `room`, `role` (`p1` to `p4`, or `spectator`), private `resume_token`, `rules`, `spawn` |
-| `room` | server → client, when something changes | `seq`, `round`, `phase`, `phase_ends_in_ms`, `seats.p1`…`p4` (`connected`, `playing`, `out`, `score`), `winner`, `event` (`seq`, `kind`, `seat`) |
-| `pose` | client → server at 30 Hz during `live`, and at once after a contact or the edge | `seq` (increasing), `round`, `x`, `z`, `vx`, `vz`, `lat` (own one-way latency, ms) |
-| `pose` | server → other clients, at once | the same fields plus `seat` |
-| `hit` | client → server → the hit ball's owner | `to` (sent) or `seat` (received), `round`, `jx`, `jz` (impulse for that ball) |
-| `ping` / `pong` | client ↔ server, 1 Hz | `t`; the client measures its latency from the round trip |
-| `error` | server → client | `marker`, `room`, `code: "invalid_message"` |
+## 판정과 신뢰 모델
 
-Phases: `waiting` (fewer than two players) → `countdown` (3 s) → `live` → `point` (1.5 s) after the
-round, or `ended` (5 s) after a win, then a fresh match. Event kinds: `round`, `ringout` (a ball left
-the arena), `point` (the last ball standing scores; empty `seat` means nobody), `match`. Coordinates
-are metres on the arena plane: centre (0, 0), radius 10, ball radius 0.8. Spawns: P1 at z = +4, P2 at
-z = −4, P3 at x = +4, P4 at x = −4. Close code `4001` means another tab resumed the same seat. Close
-code `1013` means the room already has eight spectators. The client stops retrying after either code.
+- **차량은 각자 시뮬레이션.** 입력은 즉시 반영되고 30Hz로 `pose`를 보냅니다. 서버는 물리를 돌리지
+  않고, 보고된 위치가 트랙 폭 + 10m 안인지, 속도·각도·랩·체크포인트가 범위 안인지, `seq`가
+  증가하는지만 확인합니다.
+- **랩은 서버가 센다.** 체크포인트는 반드시 순서대로, 중심 14m 이내에서 통과해야 인정됩니다.
+  결승선 통과는 최소 랩타임 6초를 지켜야 하며, 3랩을 마치면 서버가 완주 순위와 기록을 확정합니다.
+  첫 완주 후 45초가 지나면 남은 차를 진행 순서대로 뒤에 배치하고 경주를 끝냅니다.
+- **차량끼리 충돌 없음.** 두 차는 서로를 통과합니다(고스트). 접촉 판정을 넣으려면 양쪽 클라이언트가
+  같은 충돌을 계산해야 하므로 1차 범위에서 제외했습니다.
+- **조작된 클라이언트의 한계.** 트랙 위 임의 지점으로 순간이동하거나 체크포인트를 건너뛰는 것은
+  막지만, 정상 범위 안에서 서행하거나 벽에 붙어 있는 것은 막지 않습니다. 캐주얼 플레이 기준입니다.
 
-## How movement stays smooth
+## 주행 감각
 
-- **Own ball, no wait.** `OwnBall` runs at 60 Hz in the fixed-step loop. Input moves it at once; no
-  server round trip sits between a key press and the ball.
-- **Other balls in present time.** `RemoteTrack` projects the last relayed pose forward by its age
-  (sender latency + own latency + time since receipt, at most `net.maxLead`). A new pose moves the
-  estimate at once, and the drawn ball fades the jump out over `net.smoothTime`. The jump is measured
-  between the old and new estimate at the same instant, so normal movement is never treated as error.
-  A jump longer than `net.snapDistance` (one ball diameter) is applied at once instead of faded, so a
-  large error does not slide the ball across the arena.
-  Balls are drawn where they are now, not 100 ms in the past. Only a round's spawn moves them without a fade.
-- **One contact, applied once.** The client that detects a contact first applies its own half of
-  the impulse and sends the other half as a `hit` to the owner of the other ball. That owner applies
-  it. If both owners detect the same contact, each applies only its own half and ignores the other's
-  `hit`. The window per pair is at least `HIT_WINDOW` (0.25 s) and grows to the measured
-  client-to-client round trip.
-- **Optimistic fall, server verdict.** A ball that crosses the edge holds that pose and starts
-  falling at once on its owner's screen and, from its pose, on every other screen. The server's `ringout`, `point` and
-  `match` events are the only source of score and winner.
+`OwnCar`는 월드 속도를 유지한 채 차체를 돌리고, 타이어가 옆방향 속도를 줄이는 방식입니다. 그래서
+코너에서 뒷부분이 미끄러지고, Space(핸드브레이크)를 누르면 횡그립이 7.5에서 1.8로 떨어져 드리프트가
+됩니다. 조향 권한은 정지 상태에서 0, 9m/s 이상에서 최대이며 최고속에서는 34% 줄어 코너마다
+브레이크가 필요합니다. 최고 속도는 서버가 보낸 `rules.car.maxSpeed`로 하드 클램프됩니다.
 
-## Trust model
+상대 차량은 마지막 pose를 지연만큼 앞으로 투영해 현재 시각에 그립니다(최대 0.2초). 새 pose가
+도착하면 추정치는 즉시 갱신하고, 화면의 차는 차이를 오프셋으로 들고 있다가 0.06초에 걸쳐 흡수합니다.
+3.2m를 넘는 오차는 즉시 적용해 차가 트랙을 가로질러 미끄러지는 일을 막습니다.
 
-The referee trusts each client's report of its own ball within bounds: position at most arena
-radius + 4, speed and hit impulse at most 2 × max speed, increasing `seq`, the current `round`, and
-at most 90 messages per second. It relays a `hit` only between balls whose last poses are within
-reach, at most once per pair every 150 ms. A modified client can still move its ball anywhere within
-14 m of the centre from one pose to the next, refuse to fall, or push a nearby ball harder than the
-rules allow. If it stops sending poses, the server puts it out after 3 s. This is acceptable for a
-casual game. For competitive play, move movement and contacts
-to the server and accept the input round trip.
+## 조작
 
-## Rules for changes
+키보드: W 가속, S 브레이크/후진, A·D 조향, Space 핸드브레이크(드리프트), R 트랙으로 리셋,
+Esc 메뉴. 게임패드: 왼쪽 스틱 조향·스로틀, A/X 핸드브레이크, Y 리셋, Start 메뉴.
 
-- **Outcome rules go in the server.** Round, point and win rules live in `checkRoundEnd()` and
-  `pose()` in `server/authoritative_server.mjs`. Never score or end a round on the client.
-- **Movement rules go in `welcome.rules`.** Acceleration, damping, speed cap, ball and arena radius
-  and restitution are defined once in the server and sent in `welcome.rules`. Every client runs the
-  same `integrate()` and `touch()` in `src/game/localBall.ts` with those numbers. Add a new rule to
-  both the server constants and `validRules()` in `src/net/protocol.ts`.
-- **New actions** (for example a dash): apply them to `OwnBall` and set `urgent` in `game.ts`, so
-  the next `pose` goes out at once. If an action affects another ball, send it like `hit`, and add a strict
-  validator and a relay to the server.
-- **Every visible string is an i18n key** in both `en.json` and `zh-CN.json` (a test enforces
-  matching keys and placeholders). English and Chinese use the bundled Manus CC0 fonts.
-- **UI is HTML/CSS**, not canvas. Menus stay keyboard/gamepad navigable (`data-nav`). Opening the
-  menu never pauses the match, because the other players keep playing.
-- Keep `pnpm build` within the JS/font budgets, and keep `pnpm test`, `pnpm test:server` and
-  `pnpm smoke` green.
+모바일 터치 주행은 아직 없습니다. 터치 기기에서는 타이틀과 설정만 동작합니다.
 
-## Controls
+## 규칙
 
-Keyboard: WASD or arrow keys roll, Esc opens the menu. Gamepad: left stick rolls, Start opens the
-menu. Touch: drag anywhere on the screen. "Up" always rolls toward the arena centre, because each
-player's camera sits behind their own spawn.
+- **결과 규칙은 서버에.** 랩·완주·순위는 `Room.progress()`와 `checkRaceEnd()`가 유일한 출처입니다.
+- **차량 수치는 `shared/rules.json` 한 곳.** 서버가 읽어 `welcome.rules`로 보내고, 클라이언트와
+  테스트는 같은 파일을 씁니다. 값을 바꾸면 서버를 재시작해야 합니다.
+- **모든 문구는 i18n 키.** `src/i18n/ko.json`에만 한국어를 두고, 테스트가 UI/게임이 참조하는 키를
+  모두 검사합니다.
+- **UI는 HTML/CSS.** 메뉴를 열어도 경주는 계속되며, 서버 타이머는 멈추지 않습니다.
+- `pnpm build`, `pnpm test`, `pnpm test:server`, `pnpm smoke`를 초록으로 유지합니다.
 
-## Credits
+## 크레딧
 
-Fonts: ManusCC0 (regular, medium, bold) and ManusCC0 Sans CJK SC — CC0 1.0. See
-`public/fonts/ManusCC0-LICENSE.txt`. Libraries: three.js (MIT), ws (MIT).
+폰트 ManusCC0 (CC0 1.0, `public/fonts/ManusCC0-LICENSE.txt`). 라이브러리 three.js(MIT), ws(MIT).
 
 ## Preview Tweak
 
-`src/game/tuning.ts` is this game's parameter manager. The server owns every movement and outcome
-rule and sends it in `welcome.rules`, so the catalog exposes only `LIVE` `COSMETIC` camera controls.
-Do not add gameplay controls to the client: a value on one client would make its ball follow
-different rules from the others. Register through
-`scripts/manus-tuning/adapter.js` only under `import.meta.env.DEV`, and keep the Vite plugin and
-`scripts/__manus__/` helpers intact; production builds exclude the browser adapter.
-
-Apply changes preview state only. Do not mutate the source defaults or persist Apply to
-localStorage. Save with Manus checks the snapshot against the current catalog and edits
-`DEFAULT_CONFIG`, then uses the normal Three.js Web build/checkpoint workflow.
-
-The preview plugin reads the ignored `.manus-webdev/preview-identity.json` v1 projection written by
-the Runtime when initializing, attaching or restoring this project. Missing identity disables the
-bridge.
+`src/game/tuning.ts`는 카메라 프레젠테이션 값만 노출합니다(`LIVE`, `COSMETIC`). 차량·트랙·랩 규칙은
+서버 소유이므로 클라이언트 튜닝에 넣지 않습니다. `scripts/manus-tuning/adapter.js`는
+`import.meta.env.DEV`에서만 등록되고 프로덕션 번들에는 포함되지 않습니다.

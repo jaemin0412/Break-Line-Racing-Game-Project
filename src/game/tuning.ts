@@ -19,9 +19,9 @@ function number<S extends keyof typeof CONFIG>(section: S, key: keyof typeof CON
     read: () => values[key], write: value => { values[key] = value } })
 }
 number('camera', 'fov', 'Field of view', 30, 90, 1, '°')
-number('camera', 'height', 'Camera height', 6, 30, 0.5, 'm')
-number('camera', 'distance', 'Camera distance', 6, 30, 0.5, 'm')
-number('camera', 'follow', 'Follow own ball', 0, 1, 0.05, '')
+number('camera', 'height', 'Camera height', 2, 20, 0.1, 'm')
+number('camera', 'distance', 'Camera distance', 4, 30, 0.1, 'm')
+number('camera', 'follow', 'Follow rate', 1, 15, 0.1, '/s')
 
 const byId = new Map(bindings.map(binding => [binding.control.id, binding]))
 let requested = Object.fromEntries(bindings.map(({ control }) => [control.id, control.default]))

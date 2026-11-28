@@ -4,7 +4,7 @@ import { generateRoom, sanitizeRoom, validRoom } from './protocol'
  * Room codes are public invitations carried in `?room=`. The resume token is private: it lives in
  * this tab's sessionStorage only, bound to the endpoint that issued it, and is never logged.
  */
-const resumeKey = (room: string) => `ring_out_resume_${room}`
+const resumeKey = (room: string) => `brakeline_resume_${room}`
 
 /** The room in `?room=`, or a new code written back to the address bar so it can be shared. */
 export function resolveRoom(): string {

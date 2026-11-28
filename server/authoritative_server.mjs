@@ -1,59 +1,57 @@
 #!/usr/bin/env node
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { stat, realpath } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { checkpointPoints, sampleTrack } from './track.mjs';
 
-const MARKER = 'ring-out-v2';
+const MARKER = 'brakeline-v1';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
 const STATIC_ROOT = resolve(process.env.STATIC_ROOT || join(dirname(fileURLToPath(import.meta.url)), '../dist'));
-// Phase deadlines and seat expiry only. There is no physics tick: each client moves its own ball.
+const TRACK_FILE = process.env.TRACK_FILE || join(dirname(fileURLToPath(import.meta.url)), '../shared/track.json');
+const RULES_FILE = process.env.RULES_FILE || join(dirname(fileURLToPath(import.meta.url)), '../shared/rules.json');
+// Phase deadlines and seat expiry only. There is no physics tick: each client drives its own car.
 const HOUSEKEEPING_HZ = 20;
 const RECONNECT_GRACE_MS = 60_000;
 const ROOM_IDLE_MS = 10 * 60_000;
-
-// Gameplay rules. The server owns these numbers and sends them in `welcome.rules`; every client
-// runs the same movement and contact code with them (src/game/localBall.ts).
-const ARENA_RADIUS = 10;
-const BALL_RADIUS = 0.8;
-const ACCEL = 16;
-const DAMPING = 1.1;
-const MAX_SPEED = 9;
-const RESTITUTION = 0.95;
-const SPAWN_DISTANCE = 4;
-const WIN_SCORE = 3;
-const COUNTDOWN_MS = 3000;
-const POINT_MS = 1500;
-const ENDED_MS = 5000;
 const MIN_PLAYERS = 2;
-const SEATS = ['p1', 'p2', 'p3', 'p4'];
-// Opposite pairs first: two players face each other, four sit on a cross.
-const SPAWN = {
-  p1: { x: 0, z: SPAWN_DISTANCE }, p2: { x: 0, z: -SPAWN_DISTANCE },
-  p3: { x: SPAWN_DISTANCE, z: 0 }, p4: { x: -SPAWN_DISTANCE, z: 0 },
-};
-// Relay bounds: loose enough for a full-speed bump and a ball leaving the edge, tight enough to
-// drop garbage. They are not a cheat check; clients report their own ball (README: trust model).
-const POSE_POSITION_LIMIT = ARENA_RADIUS + 4;
-const POSE_SPEED_LIMIT = MAX_SPEED * 2;
-// A contact impulse is at most (1 + RESTITUTION) * closing / 2 with closing up to 2 * MAX_SPEED.
-const HIT_IMPULSE_LIMIT = MAX_SPEED * 2;
+const FINISHED_MS = timing('FINISHED_MS', 9000, 0, 60_000);
+const MIN_LAP_MS = timing('MIN_LAP_MS', 6000, 0, 60_000);
+const SEATS = ['p1', 'p2'];
+// Grid slots are behind the start line so the first crossing is never instant.
+const GRID_OFFSETS = [-24, -31];
+const GRID_LANES = [3.6, -3.6];
+const CHECKPOINT_REACH = 14;
+const TRACK_MARGIN = 10;
 const MAX_LATENCY_MS = 1000;
 const MAX_MESSAGES_PER_SECOND = 90;
-// A playing seat that sends no pose for this long is out of the round (a hidden tab stops sending
-// but keeps its socket), so a round always ends.
-const SILENT_MS = 3000;
-// When at most one ball is left, wait this long before scoring: a near-simultaneous fall is no point.
-const RING_OUT_GRACE_MS = 250;
-// A hit is relayed only when the two balls' last poses are within reach of each other, and at most
-// once per pair in this interval (clients send one per pair per `HIT_WINDOW`, at least 250 ms).
-const HIT_REACH_SLACK = 1;
-const HIT_MIN_INTERVAL_MS = 150;
+const SILENT_MS = 4000;
+const POSE_POSITION_LIMIT = 500;
+
+// Shared with the client tests so the docs, the tests and the wire all use the same numbers.
+const rulesData = JSON.parse(readFileSync(RULES_FILE, 'utf8'));
+const CAR_KEYS = ['accel', 'brake', 'reverseAccel', 'maxSpeed', 'maxReverse', 'drag', 'rolling', 'grip', 'driftGrip', 'turnRate', 'driftTurn', 'carRadius'];
+for (const key of CAR_KEYS) {
+  const value = rulesData.car?.[key];
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`Invalid car rule: ${key}`);
+}
+const CAR = Object.fromEntries(CAR_KEYS.map(key => [key, rulesData.car[key]]));
+/** Timing from shared/rules.json; the env overrides exist only so the tests can run fast. */
+function timing(name, fallback, min, max) {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Invalid ${name}`);
+  return value;
+}
+const COUNTDOWN_MS = timing('COUNTDOWN_MS', Number(rulesData.countdown_ms), 0, 10_000);
+const RACE_TIMEOUT_MS = timing('RACE_TIMEOUT_MS', Number(rulesData.race_timeout_ms), 100, 300_000);
 
 const MIME = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -81,6 +79,45 @@ const MAX_BUFFERED_BYTES = 64 * 1024;
 const allowedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('Invalid PORT');
 
+const trackData = JSON.parse(readFileSync(TRACK_FILE, 'utf8'));
+const sampled = sampleTrack(trackData);
+const TRACK = {
+  id: trackData.id,
+  name: trackData.name,
+  width: trackData.width,
+  laps: trackData.laps,
+  checkpoints: trackData.checkpoints,
+  points: trackData.points,
+};
+const CHECKPOINTS = checkpointPoints(sampled, TRACK.checkpoints);
+const GRID = {};
+for (let i = 0; i < SEATS.length; i += 1) {
+  const index = Math.min(sampled.samples.length - 1, Math.floor((((GRID_OFFSETS[i] % sampled.length) + sampled.length) % sampled.length) / sampled.length * sampled.samples.length));
+  const sample = sampled.samples[index];
+  GRID[SEATS[i]] = {
+    x: sample.x + sample.rx * GRID_LANES[i],
+    z: sample.z + sample.rz * GRID_LANES[i],
+    yaw: Math.atan2(sample.tx, sample.tz),
+  };
+}
+
+/** Distance from a position to the nearest centreline sample, in metres. */
+function distanceToCenter(x, z) {
+  let best = Infinity;
+  for (const sample of sampled.samples) {
+    const dx = x - sample.x;
+    const dz = z - sample.z;
+    const d = dx * dx + dz * dz;
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+}
+
+function distanceToCheckpoint(x, z, index) {
+  const point = CHECKPOINTS[index];
+  return Math.hypot(x - point.x, z - point.z);
+}
+
 function cleanRoomCode(value) {
   const code = String(value || '').toUpperCase();
   return /^[A-Z0-9]{4,8}$/.test(code) ? code : '';
@@ -100,16 +137,14 @@ function send(ws, payload) {
 }
 
 function emptySeat() {
-  // `playing`: took part when the current round went live. `out`: left the arena or the room this round.
-  // `poseAt`: when the last pose arrived (or the round went live). `hitAt`: last relayed hit per target.
-  return { token: '', socket: null, disconnectedAt: 0, score: 0, playing: false, out: false, poseSeq: 0, pose: null, poseAt: 0, hitAt: {} };
+  return { token: '', socket: null, disconnectedAt: 0, playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 };
 }
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 
 /**
- * One room: seats, phases, scores and the ring-out referee. Clients simulate and draw their own
- * balls; the room forwards each owner's pose to everyone else at once and only decides outcomes.
+ * One room: two seats, phases, the race clock and the lap referee. Clients drive and publish their
+ * own cars; the room relays each pose and only validates progress and decides the finishing order.
  */
 class Room {
   constructor(code) {
@@ -121,8 +156,9 @@ class Room {
     this.winner = '';
     this.phase = 'waiting';
     this.phaseEndsAt = 0;
-    // While live: when the last ball standing scores, unless it also falls first.
-    this.settleAt = 0;
+    this.raceStartedAt = 0;
+    this.finishCount = 0;
+    this.firstFinishAt = 0;
     this.seats = Object.fromEntries(SEATS.map(side => [side, emptySeat()]));
     this.observers = new Set();
   }
@@ -135,8 +171,8 @@ class Room {
     return SEATS.filter(side => this.connected(side));
   }
 
-  alive() {
-    return SEATS.filter(side => this.seats[side].playing && !this.seats[side].out && this.connected(side));
+  playingSeats() {
+    return SEATS.filter(side => this.seats[side].playing && !this.seats[side].finished && this.connected(side));
   }
 
   attach(ws, side) {
@@ -146,21 +182,16 @@ class Room {
   claim(ws, resumeToken) {
     this.lastActivity = Date.now();
     let role = 'spectator';
-    let resumedMidRound = false;
     for (const side of SEATS) {
       const seat = this.seats[side];
       if (resumeToken && seat.token === resumeToken && (!seat.disconnectedAt || Date.now() - seat.disconnectedAt <= RECONNECT_GRACE_MS)) {
         if (seat.socket && seat.socket !== ws && seat.socket.readyState === WebSocket.OPEN) {
           seat.socket.close(4001, 'seat resumed elsewhere');
         }
-        // A seat that comes back mid-round is out of it, like one that left: the new page cannot
-        // restore its ball, and a spawn pose would move it.
-        if (this.phase === 'live' && seat.playing && !seat.out) {
-          seat.out = true;
-          resumedMidRound = true;
-        }
         role = side;
         this.attach(ws, side);
+        // A car that reconnects mid-race keeps racing; a finished seat stays finished.
+        if (this.phase === 'live' && !seat.finished) Object.assign(seat, { playing: true, poseAt: Date.now() });
         break;
       }
     }
@@ -168,8 +199,7 @@ class Room {
       for (const side of SEATS) {
         if (!this.seats[side].token) {
           role = side;
-          // A new player starts at 0 and joins at the next round that goes live.
-          Object.assign(this.seats[side], { token: token(), score: 0, playing: false, out: false, pose: null });
+          Object.assign(this.seats[side], { token: token(), playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, pose: null });
           this.attach(ws, side);
           break;
         }
@@ -182,16 +212,18 @@ class Room {
     ws.room = this;
     ws.role = role;
     const resume = role === 'spectator' ? '' : this.seats[role].token;
-    send(ws, { type: 'welcome', marker: MARKER, room: this.code, role, resume_token: resume,
-      rules: { arena_radius: ARENA_RADIUS, ball_radius: BALL_RADIUS, accel: ACCEL, damping: DAMPING, max_speed: MAX_SPEED, restitution: RESTITUTION, win_score: WIN_SCORE },
-      spawn: SPAWN });
-    if (resumedMidRound) this.checkRoundEnd(Date.now());
+    const progress = role === 'spectator' ? { lap: 0, cp: TRACK.checkpoints - 1 } : { lap: this.seats[role].lap, cp: this.seats[role].cp };
+    send(ws, {
+      type: 'welcome', marker: MARKER, room: this.code, role, resume_token: resume,
+      rules: { track: TRACK, car: CAR, countdown_ms: COUNTDOWN_MS, race_timeout_ms: RACE_TIMEOUT_MS },
+      grid: GRID, progress,
+    });
     this.tryStart(Date.now());
     this.broadcast();
-    // A late joiner sees every ball still in play at once instead of waiting for its next pose.
+    // A late joiner sees the other car at once instead of waiting for its next pose.
     for (const side of SEATS) {
       const pose = this.seats[side].pose;
-      if (pose && side !== role && this.seats[side].playing && !this.seats[side].out) send(ws, this.poseMessage(side, pose));
+      if (pose && side !== role && this.seats[side].playing && !this.seats[side].finished) send(ws, this.poseMessage(side, pose));
     }
   }
 
@@ -201,14 +233,8 @@ class Room {
       const seat = this.seats[ws.role];
       if (seat.socket === ws) {
         Object.assign(seat, { socket: null, disconnectedAt: Date.now() });
-        if (this.phase !== 'waiting' && this.connectedSeats().length < MIN_PLAYERS) {
-          // Not enough players left: the round is void and nobody scores.
-          this.setPhase('waiting', 0);
-        } else if (this.phase === 'live' && seat.playing && !seat.out) {
-          // A player who leaves mid-round is out of it, without a ring-out event.
-          seat.out = true;
-          this.checkRoundEnd(Date.now());
-        }
+        // The seat keeps its laps for the reconnect grace. Only an empty room voids the race.
+        if (this.phase !== 'waiting' && this.connectedSeats().length === 0) this.setPhase('waiting', 0);
       }
     } else {
       this.observers.delete(ws);
@@ -216,16 +242,30 @@ class Room {
     this.broadcast();
   }
 
-  /** Relays an owner's pose and referees it. Returns nothing; invalid or stale poses are dropped. */
+  /** Relays an owner's pose and referees its lap progress. Invalid or stale poses are dropped. */
+  poseMessage(side, pose) {
+    return {
+      type: 'pose', marker: MARKER, room: this.code, seat: side, round: this.round, seq: pose.seq,
+      x: pose.x, z: pose.z, vx: pose.vx, vz: pose.vz, yaw: pose.yaw,
+      // The relayed lap and checkpoint are the validated ones, never the sender's claim.
+      lap: this.seats[side].lap, cp: this.seats[side].cp, lat: pose.lat,
+    };
+  }
+
   pose(side, message) {
     const seat = this.seats[side];
-    if (this.phase !== 'live' || !seat.playing || seat.out || message.round !== this.round) return;
+    if (this.phase !== 'live' || !seat.playing || seat.finished || message.round !== this.round) return;
     if (!Number.isSafeInteger(message.seq) || message.seq <= seat.poseSeq) return;
-    const { x, z, vx, vz, lat } = message;
-    if (![x, z, vx, vz].every(finite) || Math.hypot(x, z) > POSE_POSITION_LIMIT || Math.hypot(vx, vz) > POSE_SPEED_LIMIT) return;
+    const { x, z, vx, vz, yaw, lap, cp, lat } = message;
+    if (![x, z, vx, vz, yaw].every(finite) || Math.abs(x) > POSE_POSITION_LIMIT || Math.abs(z) > POSE_POSITION_LIMIT) return;
+    if (Math.hypot(vx, vz) > CAR.maxSpeed * 1.6 || Math.abs(yaw) > 20) return;
+    if (!Number.isSafeInteger(lap) || lap < 0 || lap > TRACK.laps + 1) return;
+    if (!Number.isSafeInteger(cp) || cp < 0 || cp >= TRACK.checkpoints) return;
     if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS) return;
+    // A car that reports a position far off the circuit is not racing; drop the report.
+    if (distanceToCenter(x, z) > TRACK.width / 2 + TRACK_MARGIN) return;
     seat.poseSeq = message.seq;
-    seat.pose = { seq: message.seq, x, z, vx, vz, lat };
+    seat.pose = { seq: message.seq, x, z, vx, vz, yaw, lat };
     seat.poseAt = Date.now();
     this.lastActivity = seat.poseAt;
     const text = JSON.stringify(this.poseMessage(side, seat.pose));
@@ -233,134 +273,107 @@ class Room {
       if (other !== side && this.connected(other)) sendText(this.seats[other].socket, text);
     }
     for (const socket of this.observers) sendText(socket, text);
-    // Referee: the first reported pose outside the arena puts that ball out of the round.
-    if (Math.hypot(x, z) > ARENA_RADIUS) {
-      seat.out = true;
-      this.emit('ringout', side);
-      this.checkRoundEnd(Date.now());
-    }
+    this.progress(side, seat, lap, cp, x, z);
   }
 
-  /**
-   * Relays one contact to the owner of the ball that was hit: the client that detected the contact
-   * applied its own half and sends the other half here. The server does not simulate it; it only
-   * drops hits between balls that are out of reach of each other, and repeats within an interval.
-   */
-  hit(side, message) {
-    const seat = this.seats[side];
-    const target = message.to;
-    if (this.phase !== 'live' || !seat.playing || seat.out || message.round !== this.round) return;
-    if (!SEATS.includes(target) || target === side || !this.connected(target)) return;
-    if (!this.seats[target].playing || this.seats[target].out) return;
-    const { jx, jz } = message;
-    if (![jx, jz].every(finite) || Math.hypot(jx, jz) > HIT_IMPULSE_LIMIT) return;
+  /** Validates one checkpoint step and the lap line, then finishes or announces the lap. */
+  progress(side, seat, lap, cp, x, z) {
+    const next = (seat.cp + 1) % TRACK.checkpoints;
+    const advanced = cp === next && lap >= seat.lap;
+    if (!advanced) return;
+    if (distanceToCheckpoint(x, z, cp) > CHECKPOINT_REACH) return;
     const now = Date.now();
-    if (!this.withinReach(side, target, now) || now - (seat.hitAt[target] || 0) < HIT_MIN_INTERVAL_MS) return;
-    seat.hitAt[target] = now;
-    send(this.seats[target].socket, { type: 'hit', marker: MARKER, room: this.code, seat: side, round: this.round, jx, jz });
-  }
-
-  /**
-   * Whether two balls can touch now: their last poses (spawn before the first one) are at most two
-   * radii apart, plus a slack and the distance each ball may have moved since its pose was taken.
-   */
-  withinReach(a, b, now) {
-    const ball = side => {
-      const seat = this.seats[side];
-      const pose = seat.pose || { ...SPAWN[side], vx: 0, vz: 0, lat: 0 };
-      const age = (Math.min(now - seat.poseAt, MAX_LATENCY_MS) + pose.lat) / 1000;
-      return { ...pose, travel: Math.hypot(pose.vx, pose.vz) * age };
-    };
-    const from = ball(a), to = ball(b);
-    return Math.hypot(from.x - to.x, from.z - to.z) <= 2 * BALL_RADIUS + HIT_REACH_SLACK + from.travel + to.travel;
-  }
-
-  poseMessage(side, pose) {
-    return { type: 'pose', marker: MARKER, room: this.code, seat: side, round: this.round, ...pose };
+    seat.cp = cp;
+    if (cp !== 0) return;
+    // Crossing the start/finish line. The first crossing starts lap 1 and is not timed.
+    if (seat.lap > 0 && now - seat.lapAt < MIN_LAP_MS) return;
+    seat.lap += 1;
+    seat.lapAt = now;
+    if (seat.lap > TRACK.laps) {
+      seat.finished = true;
+      seat.timeMs = now - this.raceStartedAt;
+      this.finishCount += 1;
+      seat.place = this.finishCount;
+      if (!this.firstFinishAt) this.firstFinishAt = now;
+      if (seat.place === 1) this.winner = side;
+      this.emit('finish', side);
+      this.checkRaceEnd(now);
+    } else {
+      this.emit('lap', side);
+    }
   }
 
   setPhase(phase, durationMs, now = Date.now()) {
     this.phase = phase;
     this.phaseEndsAt = durationMs > 0 ? now + durationMs : 0;
-    this.settleAt = 0;
-    if (phase === 'waiting') {
-      for (const side of SEATS) Object.assign(this.seats[side], { playing: false, out: false, pose: null });
-    }
   }
 
   tryStart(now) {
     if (this.phase !== 'waiting' || this.connectedSeats().length < MIN_PLAYERS) return;
-    if (this.winner) this.resetMatch();
-    this.startRound(now);
+    this.startRace(now);
   }
 
-  resetMatch() {
-    this.winner = '';
-    for (const side of SEATS) this.seats[side].score = 0;
-  }
-
-  startRound(now) {
+  startRace(now) {
     this.round += 1;
-    for (const side of SEATS) Object.assign(this.seats[side], { playing: false, out: false, pose: null, poseAt: 0, hitAt: {} });
+    this.winner = '';
+    this.finishCount = 0;
+    this.firstFinishAt = 0;
+    this.raceStartedAt = 0;
+    for (const side of SEATS) {
+      Object.assign(this.seats[side], { playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, pose: null, poseAt: 0 });
+    }
     this.setPhase('countdown', COUNTDOWN_MS, now);
   }
 
-  /**
-   * Ends the round once at most one ball is left. The last ball standing takes the point after
-   * `RING_OUT_GRACE_MS`; if it also goes out within that time, nobody scores.
-   */
-  checkRoundEnd(now) {
+  checkRaceEnd(now) {
     if (this.phase !== 'live') return;
-    const alive = this.alive();
-    if (alive.length > 1) return;
-    if (alive.length === 1) {
-      if (!this.settleAt) this.settleAt = now + RING_OUT_GRACE_MS;
-      if (now < this.settleAt) return;
+    const playing = SEATS.filter(side => this.seats[side].playing);
+    const allFinished = playing.every(side => this.seats[side].finished);
+    const timedOut = this.firstFinishAt > 0 && now - this.firstFinishAt > RACE_TIMEOUT_MS;
+    if (!allFinished && !timedOut) return;
+    // Cars that never finished are placed behind the finishers, by lap progress.
+    const rest = playing.filter(side => !this.seats[side].finished).sort((a, b) => this.seats[b].lap - this.seats[a].lap || this.seats[b].cp - this.seats[a].cp);
+    for (const side of rest) {
+      this.finishCount += 1;
+      this.seats[side].place = this.finishCount;
+      this.seats[side].finished = true;
+      this.seats[side].timeMs = 0;
     }
-    const winner = alive[0] || '';
-    if (winner) this.seats[winner].score += 1;
-    if (winner && this.seats[winner].score >= WIN_SCORE) {
-      this.winner = winner;
-      this.setPhase('ended', ENDED_MS, now);
-      this.emit('match', winner);
-    } else {
-      this.setPhase('point', POINT_MS, now);
-      this.emit('point', winner);
+    if (!this.winner) {
+      const first = SEATS.find(side => this.seats[side].place === 1);
+      if (first) this.winner = first;
     }
+    this.setPhase('finished', FINISHED_MS, now);
+    this.emit('race', this.winner);
   }
 
   tick(now) {
     for (const side of SEATS) {
       const seat = this.seats[side];
       if (seat.token && seat.disconnectedAt && now - seat.disconnectedAt > RECONNECT_GRACE_MS) {
-        seat.token = '';
-        seat.disconnectedAt = 0;
-        seat.score = 0;
+        Object.assign(seat, { token: '', disconnectedAt: 0, playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, pose: null });
       }
     }
-    if (this.phase !== 'waiting' && this.connectedSeats().length < MIN_PLAYERS) {
+    if (this.phase !== 'waiting' && this.connectedSeats().length === 0) {
       this.setPhase('waiting', 0, now);
       this.broadcast();
       return;
     }
     if (this.phase === 'live') {
-      // A silent seat is out without a ring-out event, like one that left.
-      const silent = this.alive().filter(side => now - this.seats[side].poseAt > SILENT_MS);
-      for (const side of silent) this.seats[side].out = true;
-      this.checkRoundEnd(now);
-      if (silent.length && this.phase === 'live') this.broadcast();
+      // A silent seat keeps its place but stops being a finisher; the race can still time out.
+      this.checkRaceEnd(now);
       return;
     }
     if (!this.phaseEndsAt || now < this.phaseEndsAt) return;
     if (this.phase === 'countdown') {
-      // Everyone seated when the round goes live plays it; later arrivals wait for the next one.
-      for (const side of this.connectedSeats()) Object.assign(this.seats[side], { playing: true, poseAt: now });
+      this.raceStartedAt = now;
+      for (const side of this.connectedSeats()) Object.assign(this.seats[side], { playing: true, poseAt: now, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, lapAt: 0 });
       this.setPhase('live', 0, now);
-      this.emit('round', '');
+      this.emit('start', '');
     } else {
-      if (this.phase === 'ended') this.resetMatch();
-      this.startRound(now);
+      this.setPhase('waiting', 0, now);
       this.broadcast();
+      this.tryStart(now);
     }
   }
 
@@ -374,12 +387,21 @@ class Room {
     const seats = {};
     for (const side of SEATS) {
       const seat = this.seats[side];
-      seats[side] = { connected: this.connected(side), playing: seat.playing, out: seat.out, score: seat.score };
+      seats[side] = {
+        connected: this.connected(side),
+        playing: seat.playing,
+        lap: seat.lap,
+        cp: seat.cp,
+        finished: seat.finished,
+        place: seat.place,
+        time_ms: seat.timeMs,
+      };
     }
     return {
       type: 'room', marker: MARKER, room: this.code, seq: this.seq, round: this.round,
       phase: this.phase,
       phase_ends_in_ms: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - Date.now()) : 0,
+      race_elapsed_ms: this.phase === 'live' && this.raceStartedAt ? Math.max(0, Date.now() - this.raceStartedAt) : 0,
       seats,
       winner: this.winner,
       event: { ...this.event },
@@ -439,6 +461,11 @@ const httpServer = createServer(async (request, response) => {
 });
 
 const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+/** Refuses an upgrade with a readable status instead of a silent hang-up. */
+function deny(socket, status = 403) {
+  socket.write(`HTTP/1.1 ${status} Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.destroy();
+}
 httpServer.on('upgrade', (request, socket, head) => {
   let url;
   try { url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`); }
@@ -446,21 +473,20 @@ httpServer.on('upgrade', (request, socket, head) => {
   const origin = request.headers.origin;
   let sameOrigin = false;
   try { sameOrigin = Boolean(origin) && ['http:', 'https:'].includes(new URL(origin).protocol) && new URL(origin).host === request.headers.host; } catch {}
-  if (websocketServer.clients.size >= MAX_CLIENTS || (origin && !sameOrigin && !allowedOrigins.has(origin))) { socket.destroy(); return; }
+  if (websocketServer.clients.size >= MAX_CLIENTS || (origin && !sameOrigin && !allowedOrigins.has(origin))) { deny(socket); return; }
   if (url.pathname !== '/ws') {
-    socket.destroy();
+    deny(socket, 404);
     return;
   }
   const roomCode = cleanRoomCode(url.searchParams.get('room'));
   if (!roomCode || (!rooms.has(roomCode) && rooms.size >= MAX_ROOMS)) {
-    socket.destroy();
+    deny(socket);
     return;
   }
   websocketServer.handleUpgrade(request, socket, head, ws => {
     websocketServer.emit('connection', ws, request, roomCode, url.searchParams.get('resume') || '');
   });
 });
-
 
 websocketServer.on('connection', (ws, _request, roomCode, resumeToken) => {
   const room = roomFor(roomCode);
@@ -475,7 +501,6 @@ websocketServer.on('connection', (ws, _request, roomCode, resumeToken) => {
       if (++messageCount > MAX_MESSAGES_PER_SECOND) { ws.close(1008, 'message rate exceeded'); return; }
       const message = JSON.parse(data.toString());
       if (message?.type === 'pose' && room.seats[ws.role]?.socket === ws) room.pose(ws.role, message);
-      else if (message?.type === 'hit' && room.seats[ws.role]?.socket === ws) room.hit(ws.role, message);
       // Clients measure their latency with this echo; it also keeps their idle timer fed.
       else if (message?.type === 'ping' && Number.isSafeInteger(message.t) && message.t >= 0) send(ws, { type: 'pong', marker: MARKER, room: room.code, t: message.t });
     } catch {
@@ -504,7 +529,7 @@ setInterval(() => {
 }, 1000 / HOUSEKEEPING_HZ).unref();
 
 httpServer.listen(PORT, HOST, () => {
-  console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, staticRoot: STATIC_ROOT }));
+  console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, track: TRACK.id, staticRoot: STATIC_ROOT }));
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

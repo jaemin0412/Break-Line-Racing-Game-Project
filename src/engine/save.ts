@@ -1,15 +1,12 @@
 /**
  * Versioned local save. Everything the player keeps between sessions lives in one JSON record so
  * it is easy to migrate. Corrupt or foreign data falls back to defaults instead of crashing.
- * Match results are not saved: the server owns the score of an online match.
+ * Race results are not saved: the server owns the outcome of an online race.
  */
-export type Locale = 'en' | 'zh-CN'
 export type Quality = 'low' | 'medium' | 'high'
 
 export type SaveData = {
   version: 1
-  /** '' = never chosen; the game follows the browser language until the player picks one. */
-  locale: Locale | ''
   musicVolume: number
   sfxVolume: number
   muted: boolean
@@ -17,12 +14,11 @@ export type SaveData = {
   reducedMotion: boolean
 }
 
-export const SAVE_KEY = 'game3dmp.save'
+export const SAVE_KEY = 'brakeline.save'
 
 export function defaultSave(): SaveData {
   return {
     version: 1,
-    locale: '',
     musicVolume: 0.7,
     sfxVolume: 0.8,
     muted: false,
@@ -48,7 +44,6 @@ export function parseSave(raw: string | null): SaveData {
   if (data.version !== 1) return base
   return {
     version: 1,
-    locale: data.locale === 'en' || data.locale === 'zh-CN' ? data.locale : '',
     musicVolume: clamp01(data.musicVolume, base.musicVolume),
     sfxVolume: clamp01(data.sfxVolume, base.sfxVolume),
     muted: data.muted === true,

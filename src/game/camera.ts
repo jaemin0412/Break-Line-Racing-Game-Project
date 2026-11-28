@@ -1,81 +1,87 @@
 import * as THREE from 'three'
-import type { Point, Role, Seat } from '../net/protocol'
 import { CONFIG } from './config'
 
 const C = CONFIG.camera
 
 /**
- * World direction from the arena centre to the camera: behind the own spawn, so screen-up points
- * at the arena centre. Spectators look from a corner.
+ * Chase camera behind the own car. It follows the chassis with a short lag, leans into a slide and
+ * opens the field of view with speed. The title screen uses `orbit()` instead.
  */
-export function cameraSide(role: Role, spawn: Record<Seat, Point>): Point {
-  if (role === 'spectator') return { x: Math.SQRT1_2, z: Math.SQRT1_2 }
-  const { x, z } = spawn[role]
-  const length = Math.hypot(x, z)
-  return length > 1e-6 ? { x: x / length, z: z / length } : { x: 0, z: 1 }
-}
-
-/** Converts stick input (x right, y up/forward) to a world direction for a camera on `side`. */
-export function stickToWorld(side: Point, x: number, y: number): Point {
-  // Forward is -side; right is forward rotated 90° clockwise seen from above.
-  const fx = -side.x, fz = -side.z
-  const rx = -fz, rz = fx
-  const wx = rx * x + fx * y
-  const wz = rz * x + fz * y
-  const length = Math.hypot(wx, wz)
-  return length > 1 ? { x: wx / length, z: wz / length } : { x: wx, z: wz }
-}
-
-/**
- * Fixed, elevated camera behind the player's own spawn (`side`). It drifts slightly toward the own ball
- * (`camera.follow`) and adds shake on bumps.
- */
-export class ArenaCamera {
-  readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.1, 400)
-  side: Point = { x: 0, z: 1 }
-  private readonly focus = new THREE.Vector3()
+export class ChaseCamera {
+  readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.1, 700)
+  private readonly position = new THREE.Vector3()
+  private readonly look = new THREE.Vector3()
   private shake = 0
   private time = 0
+  private fov = C.fov
+  private placed = false
 
-  setSide(side: Point): void {
-    this.side = side
+  /** Title screen: a slow orbit around `center`. */
+  orbit(seconds: number, center: { x: number; z: number }, radius = C.orbitRadius, height = C.orbitHeight): void {
+    this.time += seconds
+    const angle = this.time * 0.12
+    this.camera.position.set(center.x + Math.sin(angle) * radius, height + Math.sin(this.time * 0.35) * 1.5, center.z + Math.cos(angle) * radius)
+    this.camera.lookAt(center.x, 0.6, center.z)
+    this.setFov(C.fov)
+    this.placed = false
+  }
+
+  /** Jumps straight behind the car, e.g. after a reset or a new race. */
+  snapTo(car: { x: number; z: number; yaw: number }): void {
+    const fx = Math.sin(car.yaw)
+    const fz = Math.cos(car.yaw)
+    this.position.set(car.x - fx * C.distance, C.height, car.z - fz * C.distance)
+    this.look.set(car.x + fx * C.lookAhead, C.lookHeight, car.z + fz * C.lookAhead)
+    this.camera.position.copy(this.position)
+    this.camera.lookAt(this.look)
+    this.placed = true
   }
 
   addShake(amount: number): void {
-    this.shake = Math.min(1, this.shake + amount)
+    this.shake = Math.min(CONFIG.look.maxShake, this.shake + amount)
   }
 
-  /** Title screen: a slow orbit around the arena. */
-  orbit(seconds: number): void {
+  /**
+   * Follows the car. `speedRatio` is 0..1 of top speed and `lateral` is the car's sideways speed,
+   * used to lean the camera away from the slide.
+   */
+  follow(car: { x: number; z: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean): void {
     this.time += seconds
-    const t = this.time * 0.08
-    this.camera.position.set(Math.sin(t) * 24, 11 + Math.sin(this.time * 0.3), Math.cos(t) * 24)
-    this.camera.lookAt(0, -1, 0)
-    this.applyFov()
-  }
+    if (!this.placed) {
+      this.snapTo(car)
+      return
+    }
+    const fx = Math.sin(car.yaw)
+    const fz = Math.cos(car.yaw)
+    const rx = Math.cos(car.yaw)
+    const rz = -Math.sin(car.yaw)
+    const lean = reducedMotion ? 0 : Math.max(-1.4, Math.min(1.4, car.lateral * C.driftLean))
+    const targetX = car.x - fx * C.distance + rx * lean
+    const targetZ = car.z - fz * C.distance + rz * lean
+    const k = 1 - Math.exp(-Math.max(0, seconds) * C.follow)
+    this.position.x += (targetX - this.position.x) * k
+    this.position.z += (targetZ - this.position.z) * k
+    this.position.y += (C.height - this.position.y) * k
+    this.look.x += (car.x + fx * C.lookAhead - this.look.x) * k
+    this.look.z += (car.z + fz * C.lookAhead - this.look.z) * k
+    this.look.y += (C.lookHeight - this.look.y) * k
 
-  update(own: { x: number; z: number } | null, seconds: number, reducedMotion: boolean): void {
-    this.time += seconds
-    const side = this.side
-    const target = own ? { x: own.x * C.follow, z: own.z * C.follow } : { x: 0, z: 0 }
-    const k = 1 - Math.exp(-seconds * 4)
-    this.focus.x += (target.x - this.focus.x) * k
-    this.focus.z += (target.z - this.focus.z) * k
-    this.camera.position.set(this.focus.x + side.x * C.distance, C.height, this.focus.z + side.z * C.distance)
-    this.camera.lookAt(this.focus.x - side.x * 1.5, 0, this.focus.z - side.z * 1.5)
+    this.camera.position.copy(this.position)
     if (this.shake > 0 && !reducedMotion) {
-      const s = this.shake * this.shake * 0.35
-      this.camera.position.x += Math.sin(this.time * 61) * s
-      this.camera.position.y += Math.sin(this.time * 47 + 1) * s
+      const amount = this.shake * this.shake * 0.42
+      this.camera.position.x += Math.sin(this.time * 71) * amount
+      this.camera.position.y += Math.sin(this.time * 53 + 1.3) * amount * 0.7
+      this.camera.position.z += Math.cos(this.time * 61) * amount * 0.5
     }
-    this.shake = Math.max(0, this.shake - seconds * 2.5)
-    this.applyFov()
+    this.shake = Math.max(0, this.shake - Math.max(0, seconds) * 2.2)
+    this.camera.lookAt(this.look.x, this.look.y, this.look.z)
+    this.setFov(C.fov + C.fovKick * Math.min(1, Math.max(0, speedRatio)))
   }
 
-  private applyFov(): void {
-    if (this.camera.fov !== C.fov) {
-      this.camera.fov = C.fov
-      this.camera.updateProjectionMatrix()
-    }
+  private setFov(value: number): void {
+    if (Math.abs(this.fov - value) < 0.01) return
+    this.fov = value
+    this.camera.fov = value
+    this.camera.updateProjectionMatrix()
   }
 }

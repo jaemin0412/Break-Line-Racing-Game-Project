@@ -1,0 +1,130 @@
+import type { CarRules } from '../net/protocol'
+import type { Track } from './track'
+
+/** A car pose on the track plane. Yaw 0 points toward +Z. */
+export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
+
+export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean }
+export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false }
+
+/** Longest step the own car takes at once, so a resumed tab does not jump. */
+const MAX_STEP = 0.05
+
+/**
+ * The player's own car. This client owns its movement: input acts immediately, the car slides on
+ * its own tyres, and the result is published as a `pose`. Every client runs the same maths with the
+ * numbers in `welcome.rules.car`, so both cars follow one set of rules.
+ *
+ * The model keeps velocity in world space. Steering turns the chassis; the velocity keeps its
+ * direction until the tyres pull it back in line, which is where the drift comes from. The
+ * handbrake lowers that grip.
+ */
+export class OwnCar implements Motion {
+  x = 0
+  z = 0
+  yaw = 0
+  vx = 0
+  vz = 0
+  /** Forward speed in m/s (negative in reverse). */
+  forward = 0
+  /** Lateral speed in m/s, for the HUD and the tyre smoke. */
+  lateral = 0
+  /** Distance driven since the race started, in metres. */
+  distance = 0
+
+  place(x: number, z: number, yaw: number): void {
+    Object.assign(this, { x, z, yaw, vx: 0, vz: 0, forward: 0, lateral: 0 })
+  }
+
+  /** Puts the car back on the centreline at the nearest point, facing along the track. */
+  reset(track: Track): void {
+    const near = track.nearest(this.x, this.z)
+    const sample = track.samples[near.index]
+    this.place(sample.x, sample.z, Math.atan2(sample.tx, sample.tz))
+  }
+
+  /**
+   * Advances one fixed step. Returns the outward speed lost to a wall (0 when there was no hit),
+   * so the caller can shake the camera and play a scrape.
+   */
+  step(seconds: number, input: CarInput, track: Track, rules: CarRules): number {
+    const dt = Math.min(Math.max(seconds, 0), MAX_STEP)
+    if (dt <= 0) return 0
+
+    const sin = Math.sin(this.yaw)
+    const cos = Math.cos(this.yaw)
+    let vf = this.vx * sin + this.vz * cos
+    let vr = this.vx * cos - this.vz * sin
+
+    if (input.throttle > 0) {
+      // Power tapers off as the car approaches its top speed.
+      const headroom = Math.max(0, 1 - Math.max(0, vf) / rules.maxSpeed)
+      vf += rules.accel * input.throttle * (0.25 + 0.75 * headroom) * dt
+    }
+    if (input.brake > 0) {
+      if (vf > 0.2) vf = Math.max(0, vf - rules.brake * input.brake * dt)
+      else vf = Math.max(-rules.maxReverse, vf - rules.reverseAccel * input.brake * dt)
+    }
+    vf -= vf * rules.drag * dt
+    if (input.throttle <= 0 && input.brake <= 0) {
+      const drop = rules.rolling * dt
+      vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
+    }
+    // The rules are a hard ceiling: drag alone would let the car creep past maxSpeed.
+    vf = Math.min(rules.maxSpeed, Math.max(-rules.maxReverse, vf))
+
+    // Back to world velocity, then steer the chassis.
+    this.vx = sin * vf + cos * vr
+    this.vz = cos * vf - sin * vr
+
+    const speed = Math.abs(vf)
+    // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
+    const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
+    const turn = rules.turnRate * (input.handbrake ? rules.driftTurn : 1)
+    this.yaw += input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
+
+    // New heading: keep the world velocity, then let the tyres remove the sideways part.
+    const nsin = Math.sin(this.yaw)
+    const ncos = Math.cos(this.yaw)
+    vf = this.vx * nsin + this.vz * ncos
+    vr = this.vx * ncos - this.vz * nsin
+    const grip = input.handbrake ? rules.driftGrip : rules.grip
+    vr *= Math.exp(-grip * dt)
+    this.vx = nsin * vf + ncos * vr
+    this.vz = ncos * vf - nsin * vr
+    this.forward = vf
+    this.lateral = vr
+
+    this.x += this.vx * dt
+    this.z += this.vz * dt
+    this.distance += Math.hypot(this.vx, this.vz) * dt
+
+    return this.collide(track, rules)
+  }
+
+  /** Keeps the car inside the track walls; returns the outward speed that was removed. */
+  private collide(track: Track, rules: CarRules): number {
+    const near = track.nearest(this.x, this.z)
+    const limit = Math.max(0.5, track.halfWidth - rules.carRadius)
+    const overshoot = Math.abs(near.lateral) - limit
+    if (overshoot <= 0) return 0
+    const sample = track.samples[near.index]
+    const side = Math.sign(near.lateral) || 1
+    this.x -= sample.rx * side * overshoot
+    this.z -= sample.rz * side * overshoot
+    const outward = (this.vx * sample.rx + this.vz * sample.rz) * side
+    if (outward > 0) {
+      // Remove the outward component, add a small bounce, and scrub speed along the wall.
+      this.vx -= sample.rx * side * outward * 1.25
+      this.vz -= sample.rz * side * outward * 1.25
+      this.vx *= 0.94
+      this.vz *= 0.94
+    }
+    return Math.max(0, outward)
+  }
+}
+
+/** Speed in km/h from a velocity vector. */
+export function speedKmh(vx: number, vz: number): number {
+  return Math.hypot(vx, vz) * 3.6
+}

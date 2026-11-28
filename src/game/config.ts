@@ -1,29 +1,39 @@
 /**
- * Client presentation values in one place. Gameplay rules (speed, arena size, bounce, score to
- * win) are owned by the server and arrive in `welcome.rules`; change them in
+ * Client presentation values in one place. Gameplay rules (car acceleration, grip, top speed,
+ * track, laps, countdown) are owned by the server and arrive in `welcome.rules`; change them in
  * `server/authoritative_server.mjs`, and every client runs the new numbers.
  */
 export const DEFAULT_CONFIG = {
   camera: {
-    fov: 50,
-    /** Camera position behind the player's own spawn, in metres. */
-    height: 15,
-    distance: 17,
-    /** 0 keeps the camera fixed; 1 makes it follow the own ball fully. */
-    follow: 0.25,
+    fov: 62,
+    /** Extra field of view at top speed. */
+    fovKick: 15,
+    height: 3.8,
+    distance: 8.2,
+    lookAhead: 6.6,
+    lookHeight: 1.15,
+    /** Exponential follow rate, per second. */
+    follow: 6.2,
+    /** Camera leans away from the direction of a slide, in metres per m/s of lateral speed. */
+    driftLean: 0.055,
+    /** Title-screen orbit radius and height around the start line. */
+    orbitRadius: 30,
+    orbitHeight: 13,
   },
   net: {
-    /** Other balls are projected forward by their pose age (latency + time since receipt), at most this many seconds. */
+    /** Other cars are projected forward by their pose age, at most this many seconds. */
     maxLead: 0.2,
-    /** Time constant, in seconds, over which a correction from a new pose of another ball fades out. */
+    /** Time constant over which a position correction from a new pose fades out. */
     smoothTime: 0.06,
-    /** A correction longer than this, in metres (one ball diameter), jumps at once instead of fading. */
-    snapDistance: 1.6,
+    /** Time constant for turning another car's body toward its reported heading. */
+    yawSmoothTime: 0.07,
+    /** A correction longer than this, in metres (about one car length), snaps instead of fading. */
+    snapDistance: 3.2,
   },
   look: {
-    /** Fall animation after a ring out (cosmetic; the server referees the score). */
-    fallGravity: 24,
-    bumpShake: 0.5,
+    /** Camera shake from a wall hit, per m/s of outward speed. */
+    wallShake: 0.055,
+    maxShake: 1,
   },
 } as const
 
