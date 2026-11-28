@@ -36,6 +36,13 @@ export class OwnCar implements Motion {
     Object.assign(this, { x, z, yaw, vx: 0, vz: 0, forward: 0, lateral: 0 })
   }
 
+  /** Applies a server-approved position correction and collision impulse. */
+  applyImpact(delta: { dx: number; dz: number; dvx: number; dvz: number }): void {
+    this.x += delta.dx; this.z += delta.dz; this.vx += delta.dvx; this.vz += delta.dvz;
+    this.forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw);
+    this.lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw);
+  }
+
   /** Puts the car back on the centreline at the nearest point, facing along the track. */
   reset(track: Track): void {
     const near = track.nearest(this.x, this.z)

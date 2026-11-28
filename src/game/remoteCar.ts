@@ -36,6 +36,11 @@ export class RemoteCar implements Motion {
     this.last = null
   }
 
+  applyImpact(delta: { dx: number; dz: number; dvx: number; dvz: number }): void {
+    this.x += delta.dx; this.z += delta.dz; this.vx += delta.dvx; this.vz += delta.dvz;
+    if (this.last) { this.last.x += delta.dx; this.last.z += delta.dz; this.last.vx += delta.dvx; this.last.vz += delta.dvz; }
+  }
+
   /** Accepts a pose in order. `latency` is this client's one-way latency in seconds; `now` in seconds. */
   push(pose: Pose, latency: number, now: number): void {
     const previous = this.last

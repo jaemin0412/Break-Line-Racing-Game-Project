@@ -65,7 +65,7 @@ async function until(page, script, label, timeout = 15000) {
 try {
   const port = await serverPort()
   const origin = `http://127.0.0.1:${port}`
-  writeFileSync(join(site, 'multiplayer/bootstrap.json'), JSON.stringify({ version: 1, build: 'brakeline-v1', signalingUrl: `ws://127.0.0.1:${port}/ws` }))
+  writeFileSync(join(site, 'multiplayer/bootstrap.json'), JSON.stringify({ version: 1, build: 'brakeline-v2', signalingUrl: `ws://127.0.0.1:${port}/ws` }))
 
   browser = await chromium.launch({ args: ['--ignore-gpu-blocklist'] })
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })

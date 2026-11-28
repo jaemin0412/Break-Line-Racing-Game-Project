@@ -28,7 +28,7 @@ const ROOM = 'ABC123'
 
 const welcome = (overrides: Record<string, unknown> = {}): string => JSON.stringify({
   type: 'welcome', marker: BUILD, room: ROOM, role: 'p1', resume_token: 'x'.repeat(24),
-  rules: { track: TRACK, car: CAR, countdown_ms: 3000, race_timeout_ms: 45000 },
+  rules: { track: TRACK, car: CAR, collision: { restitution: 0.28, max_impulse: 12, cooldown_ms: 250, pose_grace_ms: 180 }, countdown_ms: 3000, race_timeout_ms: 45000 },
   grid: { p1: { x: 1, z: 2, yaw: 0.5 }, p2: { x: -1, z: -2, yaw: 0.5 } },
   progress: { lap: 0, cp: 11 },
   ...overrides,
@@ -97,6 +97,12 @@ describe('welcome', () => {
     expect(decode(welcome({ resume_token: 'short' }), ROOM, -1)).toBeNull()
     expect(decode(welcome({ role: 'spectator', resume_token: '' }), ROOM, -1)).not.toBeNull()
     expect(decode(welcome({ role: 'p3' }), ROOM, -1)).toBeNull()
+  })
+
+  it('decodes bounded shared impacts and rejects malformed corrections', () => {
+    const impact = JSON.stringify({ type: 'impact', marker: BUILD, room: ROOM, round: 1, id: 1, cars: { p1: { dx: -0.5, dz: 0, dvx: -4, dvz: 0 }, p2: { dx: 0.5, dz: 0, dvx: 4, dvz: 0 } } })
+    expect(decode(impact, ROOM, -1)?.type).toBe('impact')
+    expect(decode(impact.replace('dvx\":-4', 'dvx\":400'), ROOM, -1)).toBeNull()
   })
 
   it('rejects rules that cannot describe this game', () => {

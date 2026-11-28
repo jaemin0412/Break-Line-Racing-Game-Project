@@ -38,17 +38,17 @@ pnpm smoke                  # 빌드 후: 헤드리스 브라우저 2대로 같�
 `server/`(소스, `package.json`, `pnpm-lock.yaml`)와 `shared/`(트랙·룰 JSON)를 함께 Node 22+ 서비스로
 올리고, `public/multiplayer/bootstrap.json`의 `signalingUrl`에 `wss://<host>/ws`를 적습니다. 클라이언트와
 서버 오리진이 다르면 서버의 `ALLOWED_ORIGINS`에 그 오리진을 추가합니다. `build`(bootstrap),
-`BUILD`(`src/net/protocol.ts`), `MARKER`(서버)는 모두 `brakeline-v1`이며 함께 바꿉니다.
+`BUILD`(`src/net/protocol.ts`), `MARKER`(서버)는 모두 `brakeline-v2`이며 함께 바꿉니다.
 
 ## 구조
 
 | 경로 | 역할 |
 | --- | --- |
-| `server/authoritative_server.mjs` | 방·좌석·단계·타이머, pose 중계, 체크포인트/랩 판정, 완주 순위 |
+| `server/authoritative_server.mjs` | 방·좌석·단계·타이머, pose 중계, 차량 접촉 검증·충격량 계산, 체크포인트/랩 판정, 완주 순위 |
 | `server/track.mjs` | 클라이언트와 같은 Catmull-Rom 샘플링 (심판용) |
 | `shared/track.json` | 트랙 제어점·폭·랩·체크포인트 수 (클라이언트 번들 + 서버 읽기) |
-| `shared/rules.json` | 차량 수치·카운트다운·경주 제한 시간 |
-| `src/net/protocol.ts` | `brakeline-v1` 메시지 타입과 엄격한 디코더 |
+| `shared/rules.json` | 차량·충돌 수치·카운트다운·경주 제한 시간 |
+| `src/net/protocol.ts` | `brakeline-v2` 메시지 타입과 엄격한 디코더 |
 | `src/net/connection.ts` | bootstrap 조회, 소켓 수명, 재시도 |
 | `src/net/session.ts` | 방 코드, `?room=` 초대 링크, 탭별 재접속 토큰 |
 | `src/game/track.ts` | 아크길이 샘플링, 체크포인트, 최근접/거리 질의 |
@@ -62,7 +62,7 @@ pnpm smoke                  # 빌드 후: 헤드리스 브라우저 2대로 같�
 | `src/ui/ui.ts`, `src/styles/main.css` | 타이틀·HUD·메뉴·설정 (HTML/CSS) |
 | `src/i18n/ko.json` | 모든 한국어 문자열 |
 
-## 프로토콜 `brakeline-v1`
+## 프로토콜 `brakeline-v2`
 
 | 메시지 | 방향 | 필드 |
 | --- | --- | --- |
@@ -70,6 +70,8 @@ pnpm smoke                  # 빌드 후: 헤드리스 브라우저 2대로 같�
 | `room` | 서버 → 클라이언트, 상태 변화 시 | `seq`, `round`, `phase`, `phase_ends_in_ms`, `race_elapsed_ms`, `seats`, `winner`, `event` |
 | `pose` | 클라이언트 → 서버, 30Hz | `seq`, `round`, `x`, `z`, `vx`, `vz`, `yaw`, `lap`, `cp`, `lat` |
 | `pose` | 서버 → 다른 클라이언트 | 같은 필드 + `seat`, 서버가 검증한 `lap`/`cp` |
+| `contact` | 클라이언트 → 서버 | `round`; 서버는 최근 두 pose의 거리·속도·경주 상태를 검증 |
+| `impact` | 서버 → 참가자·관전자 | 동일한 `id`/`round`와 양쪽 차량의 `dx`/`dz`/`dvx`/`dvz` 보정량 |
 | `ping`/`pong` | 클라이언트 ↔ 서버, 1Hz | `t` (왕복으로 지연 측정) |
 | `error` | 서버 → 클라이언트 | `code: "invalid_message"` |
 
@@ -86,8 +88,7 @@ pnpm smoke                  # 빌드 후: 헤드리스 브라우저 2대로 같�
 - **랩은 서버가 센다.** 체크포인트는 반드시 순서대로, 중심 14m 이내에서 통과해야 인정됩니다.
   결승선 통과는 최소 랩타임 6초를 지켜야 하며, 3랩을 마치면 서버가 완주 순위와 기록을 확정합니다.
   첫 완주 후 45초가 지나면 남은 차를 진행 순서대로 뒤에 배치하고 경주를 끝냅니다.
-- **차량끼리 충돌 없음.** 두 차는 서로를 통과합니다(고스트). 접촉 판정을 넣으려면 양쪽 클라이언트가
-  같은 충돌을 계산해야 하므로 1차 범위에서 제외했습니다.
+- **차량 간 밀어내기 충돌.** 클라이언트는 접촉 후보와 경주 라운드를 서버에 알립니다. 서버는 양쪽의 최근 pose, 접근 속도, 거리, 라운드와 쿨다운을 확인한 뒤 보정량과 속도 충격량을 한 번 계산해 양쪽에 같은 `impact` 이벤트를 보냅니다. 클라이언트는 그 결과를 자기 차량 물리와 상대 차량 표시에 적용합니다. 임의 충격량은 클라이언트가 지정하지 않으며, 상한과 쿨다운이 있습니다.
 - **조작된 클라이언트의 한계.** 트랙 위 임의 지점으로 순간이동하거나 체크포인트를 건너뛰는 것은
   막지만, 정상 범위 안에서 서행하거나 벽에 붙어 있는 것은 막지 않습니다. 캐주얼 플레이 기준입니다.
 

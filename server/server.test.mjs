@@ -221,7 +221,7 @@ test('a third player watches, another room is isolated and pings are echoed', { 
     await watcher.wait(poseFrom('p1'));
     assert.equal(other.messages.some(value => value.type === 'pose'), false, 'rooms never share poses');
     watcher.send({ type: 'ping', t: 1234 });
-    assert.deepEqual(await watcher.wait(value => value.type === 'pong'), { type: 'pong', marker: 'brakeline-v1', room: 'ROOM', t: 1234 });
+    assert.deepEqual(await watcher.wait(value => value.type === 'pong'), { type: 'pong', marker: 'brakeline-v2', room: 'ROOM', t: 1234 });
     watcher.ws.send('{not json');
     const error = await watcher.wait(value => value.type === 'error');
     assert.equal(error.code, 'invalid_message');
@@ -251,4 +251,33 @@ test('a foreign origin is refused but the allowed one connects', { timeout: 1500
   } finally {
     child.kill();
   }
+});
+
+
+test('nearby approaching cars receive one shared collision impact', { timeout: 15000 }, async () => {
+  const { child, url } = await startServer();
+  try {
+    const p1 = await client(url, 'ROOM'), p2 = await client(url, 'ROOM');
+    const round = (await p1.wait(live)).round;
+    const grid = p1.welcome.grid.p1;
+    p1.pose({ round, x: grid.x, z: grid.z, vx: 10, vz: 0, cp: TRACK.checkpoints - 1, lap: 0 });
+    p2.pose({ round, x: grid.x, z: grid.z, vx: -10, vz: 0, cp: TRACK.checkpoints - 1, lap: 0 });
+    await sleep(60);
+    const w1 = p1.waitNext(value => value.type === 'impact'), w2 = p2.waitNext(value => value.type === 'impact');
+    p1.send({ type: 'contact', round });
+    const [hit1, hit2] = await Promise.all([w1, w2]);
+    assert.equal(hit1.id, hit2.id);
+    assert.ok(hit1.cars.p1.dvx * hit1.cars.p2.dvx < 0, 'the two cars receive opposing impulses');
+    p1.send({ type: 'contact', round });
+    await sleep(80);
+    assert.equal(p1.messages.filter(value => value.type === 'impact').length, 1, 'cooldown prevents an immediate repeat');
+    await sleep(260);
+    p1.pose({ round, x: p1.welcome.grid.p1.x, z: p1.welcome.grid.p1.z, cp: TRACK.checkpoints - 1, lap: 0 });
+    p2.pose({ round, x: p2.welcome.grid.p2.x, z: p2.welcome.grid.p2.z, cp: TRACK.checkpoints - 1, lap: 0 });
+    await sleep(60);
+    p1.send({ type: 'contact', round });
+    await sleep(100);
+    assert.equal(p1.messages.filter(value => value.type === 'impact').length, 1, 'distant cars are refused');
+    p1.ws.close(); p2.ws.close();
+  } finally { child.kill(); }
 });

@@ -5,7 +5,7 @@
  * seats, phases and the race clock, validates checkpoint order and decides the finishing order.
  * The client validates everything it receives before the game reads it.
  */
-export const BUILD = 'brakeline-v1'
+export const BUILD = 'brakeline-v2'
 export const MAX_MESSAGE_BYTES = 4096
 
 export type Seat = 'p1' | 'p2'
@@ -29,7 +29,8 @@ export type CarRules = {
   driftTurn: number
   carRadius: number
 }
-export type Rules = { track: TrackRules; car: CarRules; countdown_ms: number; race_timeout_ms: number }
+export type CollisionRules = { restitution: number; max_impulse: number; cooldown_ms: number; pose_grace_ms: number }
+export type Rules = { track: TrackRules; car: CarRules; collision: CollisionRules; countdown_ms: number; race_timeout_ms: number }
 export type Point = { x: number; z: number }
 export type GridPoint = Point & { yaw: number }
 export type SeatState = {
@@ -89,14 +90,15 @@ export type Pose = {
   cp: number
   lat: number
 }
+export type Impact = { type: 'impact'; marker: string; room: string; round: number; id: number; cars: Record<Seat, { dx: number; dz: number; dvx: number; dvz: number }> }
 export type Pong = { type: 'pong'; marker: string; room: string; t: number }
 export type ServiceError = { type: 'error'; marker: string; room: string; code: 'invalid_message' }
-export type Message = Welcome | RoomState | Pose | Pong | ServiceError
+export type Message = Welcome | RoomState | Pose | Impact | Pong | ServiceError
 
 export const SEATS: readonly Seat[] = ['p1', 'p2']
 const PHASES: readonly string[] = ['waiting', 'countdown', 'live', 'finished']
 const EVENTS: readonly string[] = ['', 'start', 'lap', 'finish', 'race']
-const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'pong', 'error']
+const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'impact', 'pong', 'error']
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const WORLD_LIMIT = 500
 const SPEED_LIMIT = 200
@@ -155,9 +157,13 @@ function validCar(raw: unknown): raw is CarRules {
     && (raw.carRadius as number) < 5
 }
 
+function validCollision(raw: unknown): raw is CollisionRules {
+  return isObject(raw) && within(raw.restitution, 1) && raw.restitution >= 0 && within(raw.max_impulse, 50) && raw.max_impulse > 0 && isUint(raw.cooldown_ms) && raw.cooldown_ms <= 5000 && isUint(raw.pose_grace_ms) && raw.pose_grace_ms <= 1000
+}
+
 function validRules(raw: unknown): raw is Rules {
   if (!isObject(raw)) return false
-  return validTrack(raw.track) && validCar(raw.car)
+  return validTrack(raw.track) && validCar(raw.car) && validCollision(raw.collision)
     && isUint(raw.countdown_ms) && raw.countdown_ms <= 10_000
     && isUint(raw.race_timeout_ms) && raw.race_timeout_ms >= 1000 && raw.race_timeout_ms <= 300_000
 }
@@ -202,6 +208,14 @@ export function decode(text: string, room: string, lastSeq: number): Message | n
       && within(raw.yaw, 20) && isUint(raw.lap) && raw.lap <= 99 && isUint(raw.cp) && raw.cp <= 31
       && isUint(raw.lat) && raw.lat <= MAX_LATENCY_MS
     return valid ? (raw as Pose) : null
+  }
+  if (raw.type === 'impact') {
+    const cars = raw.cars
+    const valid = isUint(raw.round) && isUint(raw.id) && isObject(cars) && SEATS.every(seat => {
+      const delta = cars[seat]
+      return isObject(delta) && within(delta.dx, 10) && within(delta.dz, 10) && within(delta.dvx, 50) && within(delta.dvz, 50)
+    })
+    return valid ? (raw as Impact) : null
   }
   if (!isUint(raw.seq) || raw.seq <= lastSeq || !isUint(raw.round) || !PHASES.includes(raw.phase as string) || !isUint(raw.phase_ends_in_ms)) return null
   if (!isUint(raw.race_elapsed_ms) || raw.race_elapsed_ms > 86_400_000) return null

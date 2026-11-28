@@ -13,6 +13,12 @@
     "driftTurn": 1.35,
     "carRadius": 1.15
   },
+  "collision": {
+    "restitution": 0.28,
+    "max_impulse": 12,
+    "cooldown_ms": 250,
+    "pose_grace_ms": 180
+  },
   "countdown_ms": 3000,
   "race_timeout_ms": 45000
 }

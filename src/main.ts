@@ -106,6 +106,8 @@ async function boot(): Promise<void> {
       g.room(message, performance.now())
     } else if (message.type === 'pose') {
       g.pose(message, Math.max(latency, 0), performance.now())
+    } else if (message.type === 'impact') {
+      g.impact(message)
     } else if (message.type === 'pong') {
       const sample = (performance.now() - message.t) / 2000
       if (sample >= 0 && sample <= MAX_LATENCY_MS / 1000) latency = latency < 0 ? sample : latency + (sample - latency) * 0.2
@@ -193,6 +195,7 @@ async function boot(): Promise<void> {
       if (kind === 'start') ui.go()
       if (kind === 'race' && active && state.phase === 'finished') ui.show('hud')
     },
+    contact: round => { connection.send(JSON.stringify({ type: 'contact', round })) },
   })
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {

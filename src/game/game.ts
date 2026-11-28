@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { SEATS, type EventKind, type GridPoint, type Pose, type Role, type RoomState, type Rules, type Seat, type Welcome } from '../net/protocol'
+import { SEATS, type EventKind, type GridPoint, type Impact, type Pose, type Role, type RoomState, type Rules, type Seat, type Welcome } from '../net/protocol'
 import { ChaseCamera } from './camera'
 import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
@@ -15,6 +15,7 @@ export type Mode = 'attract' | 'online'
 export type GameHooks = {
   /** A new server event (race start, lap, finish, race end) for the HUD. */
   event(kind: EventKind, state: RoomState): void
+  contact(round: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
 export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; urgent: boolean }
@@ -62,6 +63,7 @@ export class Game {
   private urgent = false
   private lastCount = 0
   private wallCooldown = 0
+  private contactCooldown = 0
   private time = 0
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks) {
@@ -173,6 +175,15 @@ export class Game {
     this.remote[pose.seat].push(pose, latency, nowMs / 1000)
   }
 
+  impact(event: Impact): void {
+    if (!this.state || event.round !== this.state.round || event.room !== this.state.room) return
+    if (this.role !== 'spectator') this.own.applyImpact(event.cars[this.role])
+    for (const seat of SEATS) if (seat !== this.role) this.remote[seat].applyImpact(event.cars[seat])
+    const delta = this.role === 'spectator' ? event.cars.p1 : event.cars[this.role]
+    this.cam.addShake(Math.min(0.7, Math.hypot(delta.dvx, delta.dvz) * 0.025))
+    this.urgent = true
+  }
+
   /** The own car to publish, or null when it is not racing. */
   ownPose(): OwnPose | null {
     if (!this.ownsLiveCar()) return null
@@ -215,6 +226,7 @@ export class Game {
 
   step(seconds: number): void {
     this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
+    this.contactCooldown = Math.max(0, this.contactCooldown - seconds)
     const racing = this.ownsLiveCar()
     const coasting = this.state?.phase === 'live' && this.role !== 'spectator' && this.state.seats[this.role].finished
     if (!racing && !coasting) return
@@ -226,7 +238,16 @@ export class Game {
       this.audio.play('wall')
       this.cam.addShake(Math.min(0.9, wall * CONFIG.look.wallShake))
     }
-    if (racing) this.updateProgress()
+    if (racing) {
+      const opponent = this.remote[this.role === 'p1' ? 'p2' : 'p1']
+      opponent.update(performance.now() / 1000, seconds)
+      const d = Math.hypot(this.own.x - opponent.x, this.own.z - opponent.z)
+      if (d < this.rules!.car.carRadius * 2 + 0.35 && this.contactCooldown <= 0) {
+        this.contactCooldown = 0.18
+        this.hooks.contact(this.state!.round)
+      }
+      this.updateProgress()
+    }
   }
 
   render(frameSeconds: number): void {

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { checkpointPoints, sampleTrack } from './track.mjs';
 
-const MARKER = 'brakeline-v1';
+const MARKER = 'brakeline-v2';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
 const STATIC_ROOT = resolve(process.env.STATIC_ROOT || join(dirname(fileURLToPath(import.meta.url)), '../dist'));
@@ -42,6 +42,8 @@ for (const key of CAR_KEYS) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`Invalid car rule: ${key}`);
 }
 const CAR = Object.fromEntries(CAR_KEYS.map(key => [key, rulesData.car[key]]));
+const COLLISION = rulesData.collision;
+if (!COLLISION || !['restitution', 'max_impulse', 'cooldown_ms', 'pose_grace_ms'].every(key => typeof COLLISION[key] === 'number' && Number.isFinite(COLLISION[key]))) throw new Error('Invalid collision rules');
 /** Timing from shared/rules.json; the env overrides exist only so the tests can run fast. */
 function timing(name, fallback, min, max) {
   const raw = process.env[name];
@@ -159,6 +161,8 @@ class Room {
     this.raceStartedAt = 0;
     this.finishCount = 0;
     this.firstFinishAt = 0;
+    this.impactId = 0;
+    this.lastImpactAt = 0;
     this.seats = Object.fromEntries(SEATS.map(side => [side, emptySeat()]));
     this.observers = new Set();
   }
@@ -215,7 +219,7 @@ class Room {
     const progress = role === 'spectator' ? { lap: 0, cp: TRACK.checkpoints - 1 } : { lap: this.seats[role].lap, cp: this.seats[role].cp };
     send(ws, {
       type: 'welcome', marker: MARKER, room: this.code, role, resume_token: resume,
-      rules: { track: TRACK, car: CAR, countdown_ms: COUNTDOWN_MS, race_timeout_ms: RACE_TIMEOUT_MS },
+      rules: { track: TRACK, car: CAR, collision: COLLISION, countdown_ms: COUNTDOWN_MS, race_timeout_ms: RACE_TIMEOUT_MS },
       grid: GRID, progress,
     });
     this.tryStart(Date.now());
@@ -274,6 +278,33 @@ class Room {
     }
     for (const socket of this.observers) sendText(socket, text);
     this.progress(side, seat, lap, cp, x, z);
+  }
+
+  contact(side, round) {
+    const now = Date.now();
+    const other = side === 'p1' ? 'p2' : 'p1';
+    const a = this.seats[side], b = this.seats[other];
+    if (this.phase !== 'live' || round !== this.round || !a.playing || !b.playing || a.finished || b.finished) return;
+    if (!a.pose || !b.pose || now - a.poseAt > COLLISION.pose_grace_ms || now - b.poseAt > COLLISION.pose_grace_ms || now - this.lastImpactAt < COLLISION.cooldown_ms) return;
+    const predict = seat => { const age = Math.max(0, Math.min(COLLISION.pose_grace_ms, now - seat.poseAt)) / 1000; return { x: seat.pose.x + seat.pose.vx * age, z: seat.pose.z + seat.pose.vz * age, vx: seat.pose.vx, vz: seat.pose.vz }; };
+    const pa = predict(a), pb = predict(b), dx = pb.x - pa.x, dz = pb.z - pa.z, distance = Math.hypot(dx, dz);
+    const diameter = CAR.carRadius * 2;
+    if (distance > diameter + CAR.maxSpeed * COLLISION.pose_grace_ms / 1000) return;
+    let nx = distance > diameter ? dx / distance : pa.vx - pb.vx;
+    let nz = distance > diameter ? dz / distance : pa.vz - pb.vz;
+    const length = Math.hypot(nx, nz);
+    if (length < 0.001) { nx = 1; nz = 0; } else { nx /= length; nz /= length; }
+    const closing = (pa.vx - pb.vx) * nx + (pa.vz - pb.vz) * nz;
+    const penetration = Math.max(0, diameter - distance);
+    if (closing < 0.5 && penetration < 0.15) return;
+    const impulse = Math.min(COLLISION.max_impulse, (1 + COLLISION.restitution) * Math.max(0, closing) / 2);
+    const separation = Math.min(2, penetration + 0.08) / 2;
+    if (impulse < 0.35 && penetration < 0.15) return;
+    const cars = { [side]: { dx: -nx * separation, dz: -nz * separation, dvx: -nx * impulse, dvz: -nz * impulse }, [other]: { dx: nx * separation, dz: nz * separation, dvx: nx * impulse, dvz: nz * impulse } };
+    this.lastImpactAt = now; this.impactId += 1;
+    const text = JSON.stringify({ type: 'impact', marker: MARKER, room: this.code, round: this.round, id: this.impactId, cars });
+    for (const seat of SEATS) if (this.connected(seat)) sendText(this.seats[seat].socket, text);
+    for (const socket of this.observers) sendText(socket, text);
   }
 
   /** Validates one checkpoint step and the lap line, then finishes or announces the lap. */
@@ -502,6 +533,7 @@ websocketServer.on('connection', (ws, _request, roomCode, resumeToken) => {
       const message = JSON.parse(data.toString());
       if (message?.type === 'pose' && room.seats[ws.role]?.socket === ws) room.pose(ws.role, message);
       // Clients measure their latency with this echo; it also keeps their idle timer fed.
+      else if (message?.type === 'contact' && room.seats[ws.role]?.socket === ws && Number.isSafeInteger(message.round)) room.contact(ws.role, message.round);
       else if (message?.type === 'ping' && Number.isSafeInteger(message.t) && message.t >= 0) send(ws, { type: 'pong', marker: MARKER, room: room.code, t: message.t });
     } catch {
       send(ws, { type: 'error', marker: MARKER, room: room.code, code: 'invalid_message' });

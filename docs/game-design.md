@@ -15,14 +15,14 @@
 | 그래픽 | 스타일라이즈드 로우폴리, 저사양에서 60fps 목표 |
 | 온라인 배포 | 보류. 로컬 Node 서버 + 브라우저 2클라이언트로 검증 |
 
-**이번에 하지 않는 것**: 매치메이킹, 계정·랭킹, 차량/트랙 추가, 차량 간 충돌 판정,
-모바일 터치 조작, 서버 권위 물리 시뮬레이션(롤백 넷코드).
+**이번에 하지 않는 것**: 매치메이킹, 계정·랭킹, 차량/트랙 추가, 모바일 터치 조작,
+서버 권위 전체 물리 시뮬레이션(롤백 넷코드). 차량 접촉은 서버 검증 이벤트로만 보정한다.
 
 ## 2. 기술 스택
 
 - **클라이언트**: TypeScript + Vite + Three.js. 고정 스텝 60Hz 시뮬레이션, 렌더는 가변 프레임.
 - **서버**: Node 22 + `ws`. 정적 클라이언트와 분리 배포되는 릴레이 + 심판 서버.
-- **전송**: JSON over WebSocket. 프로토콜 마커 `brakeline-v1`.
+- **전송**: JSON over WebSocket. 프로토콜 마커 `brakeline-v2`.
 - **트랙 데이터**: `shared/track.json` 한 파일을 클라이언트(빌드 시 import)와 서버(런타임 read)가
   함께 읽는다. 트랙 형상이 곧 판정 기준이므로 사본을 두지 않는다.
 
@@ -41,6 +41,7 @@
 | 방·좌석 | 서버 | 입장, 관전, 재접속 유예, 좌석 회수 |
 | 경주 단계 | 서버 | waiting → countdown → live → finished, 타이머 |
 | 랩·체크포인트 판정 | 서버 | 클라이언트가 보고한 cp/lap을 순서·위치·최소 랩타임으로 검증 |
+| 차량 접촉 | 서버 | 최근 pose를 검증해 한 번의 충돌 보정 이벤트를 계산, 양쪽에 동일 전달 |
 | 결승 순위 | 서버 | 완주 시각 순서. 클라이언트는 표시만 한다 |
 
 자기 차량은 서버 왕복을 기다리지 않는다. 서버는 물리를 재시뮬레이션하지 않고,
@@ -74,6 +75,8 @@
 | `welcome` | S→C | `marker`, `room`, `role`(p1/p2/spectator), `resume_token`, `rules`, `grid` |
 | `room` | S→C(변경 시) | `seq`, `phase`, `phase_ends_in_ms`, `round`, `seats{connected,playing,lap,cp,finished,place,time_ms}`, `winner`, `event{seq,kind,seat}` |
 | `pose` | C→S 30Hz / S→C 즉시 | `seq`, `round`, `x`, `z`, `vx`, `vz`, `yaw`, `lap`, `cp`, `lat` |
+| `contact` | C→S 접촉 후보 | `round`; 서버가 근접·신선도·접근속도·쿨다운 확인 |
+| `impact` | S→C 양쪽·관전자 | `id`, `round`, `cars{dx,dz,dvx,dvz}` 동일 보정 결과 |
 | `ping`/`pong` | C↔S 1Hz | `t` — 왕복 지연 측정 |
 | `error` | S→C | `code: "invalid_message"` |
 
