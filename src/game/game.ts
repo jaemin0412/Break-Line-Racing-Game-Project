@@ -233,7 +233,8 @@ export class Game {
     this.time += frameSeconds
     const state = this.state
     if (this.mode === 'attract' || !state) {
-      this.cam.orbit(frameSeconds, this.world.start)
+      // Orbit the grid rather than the gantry, so the title logo sits over the track, not a beam.
+      this.cam.orbit(frameSeconds, this.track.pointAt(-40, 0))
       for (const seat of SEATS) {
         const point = this.grid[seat]
         this.views[seat].setVisible(true)

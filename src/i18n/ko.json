@@ -1,6 +1,6 @@
 {
   "game.title": "브레이크라인",
-  "game.tagline": "두 대의 차, 하나의 트랙. 3랩으로 가리는 승부.",
+  "game.tagline": "두 대의 차, 하나의 트랙.\n3랩으로 가리는 승부.",
   "boot.loading": "트랙을 준비하는 중",
   "boot.failed": "불러오지 못했습니다",
   "boot.retry": "다시 시도",
