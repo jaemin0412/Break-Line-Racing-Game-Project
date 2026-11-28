@@ -45,7 +45,7 @@ export class ChaseCamera {
    * Follows the car. `speedRatio` is 0..1 of top speed and `lateral` is the car's sideways speed,
    * used to lean the camera away from the slide.
    */
-  follow(car: { x: number; z: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean): void {
+  follow(car: { x: number; z: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftCharge = 0, boosting = false): void {
     this.time += seconds
     if (!this.placed) {
       this.snapTo(car)
@@ -55,7 +55,8 @@ export class ChaseCamera {
     const fz = Math.cos(car.yaw)
     const rx = Math.cos(car.yaw)
     const rz = -Math.sin(car.yaw)
-    const lean = reducedMotion ? 0 : Math.max(-1.4, Math.min(1.4, car.lateral * C.driftLean))
+    const slide = Math.min(1, Math.max(Math.abs(car.lateral) / 7, driftCharge))
+    const lean = reducedMotion ? 0 : Math.max(-2.1, Math.min(2.1, car.lateral * C.driftLean * 1.45))
     const targetX = car.x - fx * C.distance + rx * lean
     const targetZ = car.z - fz * C.distance + rz * lean
     const k = 1 - Math.exp(-Math.max(0, seconds) * C.follow)
@@ -75,7 +76,8 @@ export class ChaseCamera {
     }
     this.shake = Math.max(0, this.shake - Math.max(0, seconds) * 2.2)
     this.camera.lookAt(this.look.x, this.look.y, this.look.z)
-    this.setFov(C.fov + C.fovKick * Math.min(1, Math.max(0, speedRatio)))
+    if (!reducedMotion && slide > 0.05) this.camera.rotateZ(-Math.sign(car.lateral || 1) * slide * 0.055)
+    this.setFov(C.fov + C.fovKick * Math.min(1, Math.max(0, speedRatio)) + slide * 2.2 + (boosting ? 2.5 : 0))
   }
 
   private setFov(value: number): void {

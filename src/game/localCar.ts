@@ -31,9 +31,13 @@ export class OwnCar implements Motion {
   lateral = 0
   /** Distance driven since the race started, in metres. */
   distance = 0
+  /** A charged drift releases into a short arcade-style mini turbo. */
+  driftCharge = 0
+  boostRemaining = 0
+  drifting = false
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, yaw, vx: 0, vz: 0, forward: 0, lateral: 0 })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostRemaining: 0, drifting: false })
   }
 
   /** Applies a server-approved position correction and collision impulse. */
@@ -77,8 +81,22 @@ export class OwnCar implements Motion {
       const drop = rules.rolling * dt
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
-    // The rules are a hard ceiling: drag alone would let the car creep past maxSpeed.
-    vf = Math.min(rules.maxSpeed, Math.max(-rules.maxReverse, vf))
+    // Drift is a deliberate arcade action: hold Space while steering at speed to break rear grip.
+    const wasDrifting = this.drifting
+    this.drifting = input.handbrake && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
+    if (this.drifting) {
+      this.driftCharge = Math.min(1, this.driftCharge + dt * 0.95)
+    } else {
+      if (wasDrifting && this.driftCharge >= 0.42) this.boostRemaining = Math.max(this.boostRemaining, 0.62)
+      this.driftCharge = Math.max(0, this.driftCharge - dt * 2.5)
+    }
+    if (this.boostRemaining > 0) {
+      vf += 15 * dt
+      this.boostRemaining = Math.max(0, this.boostRemaining - dt)
+    }
+    // A brief mini-turbo may exceed the normal cap, but only while its timer is active.
+    const maxForward = rules.maxSpeed * (this.boostRemaining > 0 ? 1.14 : 1)
+    vf = Math.min(maxForward, Math.max(-rules.maxReverse, vf))
 
     // Back to world velocity, then steer the chassis.
     this.vx = sin * vf + cos * vr
@@ -87,7 +105,7 @@ export class OwnCar implements Motion {
     const speed = Math.abs(vf)
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
-    const turn = rules.turnRate * (input.handbrake ? rules.driftTurn : 1)
+    const turn = rules.turnRate * (this.drifting ? rules.driftTurn : 1)
     this.yaw += input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
 
     // New heading: keep the world velocity, then let the tyres remove the sideways part.
@@ -95,7 +113,7 @@ export class OwnCar implements Motion {
     const ncos = Math.cos(this.yaw)
     vf = this.vx * nsin + this.vz * ncos
     vr = this.vx * ncos - this.vz * nsin
-    const grip = input.handbrake ? rules.driftGrip : rules.grip
+    const grip = this.drifting ? rules.driftGrip : rules.grip
     vr *= Math.exp(-grip * dt)
     this.vx = nsin * vf + ncos * vr
     this.vz = ncos * vf - nsin * vr

@@ -17,16 +17,16 @@ describe('time-attack lap records', () => {
 
   it('stores a personal best per track and only replaces it with a faster lap', () => {
     const storage = memoryStorage()
-    expect(recordBestLap('harbor-loop', 92_345, storage)).toBe(92_345)
-    expect(storage.getItem(bestLapStorageKey('harbor-loop'))).toBe('92345')
-    expect(recordBestLap('harbor-loop', 95_000, storage)).toBe(92_345)
-    expect(recordBestLap('harbor-loop', 90_000, storage)).toBe(90_000)
+    expect(recordBestLap('harbor-tech-loop', 92_345, storage)).toBe(92_345)
+    expect(storage.getItem(bestLapStorageKey('harbor-tech-loop'))).toBe('92345')
+    expect(recordBestLap('harbor-tech-loop', 95_000, storage)).toBe(92_345)
+    expect(recordBestLap('harbor-tech-loop', 90_000, storage)).toBe(90_000)
     expect(readBestLap('other-track', storage)).toBe(0)
   })
 
   it('keeps functioning when storage throws', () => {
     const storage = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
-    expect(readBestLap('harbor-loop', storage)).toBe(0)
-    expect(recordBestLap('harbor-loop', 1000, storage)).toBe(1000)
+    expect(readBestLap('harbor-tech-loop', storage)).toBe(0)
+    expect(recordBestLap('harbor-tech-loop', 1000, storage)).toBe(1000)
   })
 })

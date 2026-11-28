@@ -24,20 +24,34 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, m
   return mesh
 }
 
+type DriftPuff = { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; age: number; life: number; vx: number; vz: number; vy: number }
+const PUFF_GEOMETRY = new THREE.SphereGeometry(0.24, 7, 5)
+
 /**
  * One car body. Local +Z is forward, matching the physics yaw (`forward = (sin yaw, cos yaw)`).
  * The mesh never moves on its own: the gameplay root owns the world transform.
  */
 export class CarView {
   readonly root = new THREE.Group()
+  readonly effects = new THREE.Group()
   private readonly shell = new THREE.Group()
   private readonly wheels: THREE.Mesh[] = []
   private readonly steered: THREE.Group[] = []
+  private readonly puffs: DriftPuff[] = []
+  private puffClock = 0
+  private puffIndex = 0
   private spin = 0
 
   constructor(color: string) {
     const body = paint(color)
     this.root.add(this.shell)
+    for (let i = 0; i < 28; i += 1) {
+      const material = new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? '#b9f7ff' : '#f7f2e6', transparent: true, opacity: 0, depthWrite: false })
+      const mesh = new THREE.Mesh(PUFF_GEOMETRY, material)
+      mesh.visible = false
+      this.effects.add(mesh)
+      this.puffs.push({ mesh, material, age: 1, life: 0.55, vx: 0, vz: 0, vy: 0 })
+    }
 
     this.shell.add(box(1.86, 0.4, 4.15, 0, 0.54, 0, body))
     this.shell.add(box(1.72, 0.2, 1.3, 0, 0.78, 1.35, body))
@@ -90,18 +104,71 @@ export class CarView {
 
   setVisible(visible: boolean): void {
     this.root.visible = visible
+    this.effects.visible = visible
+  }
+
+  setEffectsScene(scene: THREE.Scene): void {
+    if (this.effects.parent !== scene) scene.add(this.effects)
   }
 
   /** Places the car and animates wheels, steering and a little body roll. */
-  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number): void {
+  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0): void {
     this.root.position.set(x, 0, z)
     this.root.rotation.y = yaw
     const speed = Math.hypot(vx, vz)
+    const lateral = vx * Math.cos(yaw) - vz * Math.sin(yaw)
+    const slide = Math.max(Math.min(1, Math.max(0, drift)), Math.min(1, Math.max(0, (Math.abs(lateral) - 2.2) / 5)))
     this.spin = (this.spin + (speed * seconds) / 0.36) % (Math.PI * 2)
     for (const wheel of this.wheels) wheel.rotation.x = this.spin
     for (const holder of this.steered) holder.rotation.y = steer * 0.42
     // Lateral speed in the car's own frame tilts the body into the slide.
-    const lateral = vx * Math.cos(yaw) - vz * Math.sin(yaw)
-    this.shell.rotation.z += (Math.max(-0.07, Math.min(0.07, -lateral * 0.012)) - this.shell.rotation.z) * Math.min(1, seconds * 8)
+    this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
+    this.updatePuffs(x, z, yaw, vx, vz, lateral, slide, seconds)
+  }
+
+  private updatePuffs(x: number, z: number, yaw: number, vx: number, vz: number, lateral: number, slide: number, seconds: number): void {
+    if (slide > 0.22) {
+      this.puffClock += seconds
+      while (this.puffClock >= 0.045) {
+        this.puffClock -= 0.045
+        this.emitPuff(x, z, yaw, vx, vz, lateral, -1)
+        this.emitPuff(x, z, yaw, vx, vz, lateral, 1)
+      }
+    } else {
+      this.puffClock = Math.min(this.puffClock, 0.045)
+    }
+    for (const puff of this.puffs) {
+      if (puff.age >= puff.life) {
+        puff.mesh.visible = false
+        continue
+      }
+      puff.age += seconds
+      const life = Math.min(1, puff.age / puff.life)
+      puff.mesh.position.x += puff.vx * seconds
+      puff.mesh.position.y += puff.vy * seconds
+      puff.mesh.position.z += puff.vz * seconds
+      puff.vy += 0.5 * seconds
+      puff.mesh.scale.setScalar(0.22 + life * 1.05)
+      puff.material.opacity = 0.52 * (1 - life)
+      if (life >= 1) puff.mesh.visible = false
+    }
+  }
+
+  private emitPuff(x: number, z: number, yaw: number, vx: number, vz: number, lateral: number, wheelSide: number): void {
+    const puff = this.puffs[this.puffIndex]
+    this.puffIndex = (this.puffIndex + 1) % this.puffs.length
+    if (puff.age < puff.life * 0.6) return
+    const lx = wheelSide * 0.9
+    const lz = -1.58
+    const sin = Math.sin(yaw)
+    const cos = Math.cos(yaw)
+    puff.mesh.position.set(x + cos * lx + sin * lz, 0.28, z - sin * lx + cos * lz)
+    puff.mesh.visible = true
+    puff.age = 0
+    puff.life = 0.48 + Math.random() * 0.18
+    const slip = Math.sign(lateral) || wheelSide
+    puff.vx = -vx * 0.1 + cos * slip * 1.1 + (Math.random() - 0.5) * 0.5
+    puff.vz = -vz * 0.1 - sin * slip * 1.1 + (Math.random() - 0.5) * 0.5
+    puff.vy = 0.8 + Math.random() * 0.55
   }
 }

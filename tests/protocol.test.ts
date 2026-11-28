@@ -13,16 +13,16 @@ import {
 } from '../src/net/protocol'
 
 const TRACK = {
-  id: 'harbor-loop',
-  name: '하버 루프',
-  width: 16,
+  id: 'harbor-tech-loop',
+  name: '하버 테크 루프',
+  width: 18,
   laps: 3,
   checkpoints: 12,
   points: [[0, 0], [40, 0], [60, 30], [40, 60], [0, 60], [-30, 40], [-40, 10], [-20, -10]] as [number, number][],
 }
 const CAR = {
   accel: 26, brake: 42, reverseAccel: 12, maxSpeed: 46, maxReverse: 9, drag: 0.06, rolling: 2.2,
-  grip: 7.5, driftGrip: 1.8, turnRate: 2, driftTurn: 1.35, carRadius: 1.15,
+  grip: 7.5, driftGrip: 0.95, turnRate: 2, driftTurn: 1.55, carRadius: 1.15,
 }
 const ROOM = 'ABC123'
 

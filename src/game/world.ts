@@ -208,6 +208,7 @@ export class World {
     this.scene.add(this.trees())
     this.scene.add(this.pylons())
     this.scene.add(this.hills())
+    this.scene.add(this.harborLandmarks())
     this.updateSun(0, 0)
   }
 
@@ -378,6 +379,67 @@ export class World {
       hill.position.set(Math.cos(angle) * radius, height / 2 - 6, Math.sin(angle) * radius)
       hill.rotation.y = Math.random() * Math.PI
       group.add(hill)
+    }
+    return group
+  }
+
+  /** Port cranes and stacked containers give the revised circuit recognizable trackside landmarks. */
+  private harborLandmarks(): THREE.Group {
+    const group = new THREE.Group()
+    const craneMaterial = new THREE.MeshStandardMaterial({ color: '#e7a63d', roughness: 0.7, metalness: 0.25, flatShading: true })
+    const darkMaterial = new THREE.MeshStandardMaterial({ color: '#243448', roughness: 0.82, metalness: 0.2 })
+    const containerMaterials = ['#d9544d', '#e6a83e', '#347e91', '#647d52'].map(color =>
+      new THREE.MeshStandardMaterial({ color, roughness: 0.88, metalness: 0.08, flatShading: true }),
+    )
+    const containerGeometry = new THREE.BoxGeometry(4.4, 2.7, 10.5)
+    const cranePoints = [0.16, 0.48, 0.78]
+
+    for (let i = 0; i < cranePoints.length; i += 1) {
+      const side = i === 1 ? -1 : 1
+      const anchor = this.track.pointAt(this.track.length * cranePoints[i], side * (this.track.halfWidth + 27))
+      if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 17) continue
+
+      const crane = new THREE.Group()
+      crane.position.set(anchor.x, 0, anchor.z)
+      crane.rotation.y = anchor.yaw
+      const postGeometry = new THREE.BoxGeometry(0.9, 9, 0.9)
+      for (const x of [-8, 8]) {
+        const post = new THREE.Mesh(postGeometry, craneMaterial)
+        post.position.set(x, 4.5, 0)
+        post.castShadow = true
+        crane.add(post)
+      }
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(17.5, 0.95, 1.25), craneMaterial)
+      beam.position.y = 8.7
+      beam.castShadow = true
+      crane.add(beam)
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.8, 1.8), darkMaterial)
+      cabin.position.set(-6.4, 7.2, 0.2)
+      cabin.castShadow = true
+      crane.add(cabin)
+      const spreader = new THREE.Mesh(new THREE.BoxGeometry(0.55, 3.8, 0.55), darkMaterial)
+      spreader.position.set(2.5, 6.4, -0.2)
+      crane.add(spreader)
+      group.add(crane)
+    }
+
+    for (let i = 0; i < 6; i += 1) {
+      const side = i % 2 === 0 ? -1 : 1
+      const arc = this.track.length * (0.08 + i * 0.145)
+      const anchor = this.track.pointAt(arc, side * (this.track.halfWidth + 20))
+      if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 12) continue
+
+      const stack = new THREE.Group()
+      stack.position.set(anchor.x, 0, anchor.z)
+      stack.rotation.y = anchor.yaw
+      for (let row = 0; row < 3; row += 1) {
+        const container = new THREE.Mesh(containerGeometry, containerMaterials[(i + row) % containerMaterials.length])
+        container.position.set((row - 1) * 4.2, 1.38, row % 2 ? 1.2 : -1.2)
+        container.castShadow = true
+        container.receiveShadow = true
+        stack.add(container)
+      }
+      group.add(stack)
     }
     return group
   }

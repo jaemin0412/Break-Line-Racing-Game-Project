@@ -33,6 +33,9 @@ export type HudView = {
   place: number
   timeMs: number
   bestLapMs: number
+  driftCharge: number
+  drifting: boolean
+  boosting: boolean
 }
 
 const ICON = {
@@ -155,6 +158,10 @@ export class Ui {
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
     this.set('best', timeAttack ? t('hud.best', { time: view.bestLapMs > 0 ? formatTime(view.bestLapMs) : t('hud.noBest') }) : '')
+    const driftState = view.boosting ? 'boosting' : view.drifting ? 'charging' : 'idle'
+    this.q<HTMLElement>('.hud-drift').dataset.state = driftState
+    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : 'hud.drift'))
+    this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${Math.max(view.boosting ? 0.2 : 0, view.driftCharge)})`
     this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
     this.set('speed', String(Math.round(view.speed)))
     this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${Math.min(1, view.speed / 180)})`
@@ -440,6 +447,7 @@ export class Ui {
   </div>
   <div class="hud-standings">${SEATS.map(driver).join('')}</div>
   <div class="hud-speed"><b data-slot="speed">0</b><span data-i18n="hud.speed"></span><div class="speed-bar"><i class="speed-fill"></i></div></div>
+  <div class="hud-drift" data-state="idle"><b data-slot="drift-label"></b><i><span class="drift-fill"></span></i></div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
   <div class="hint"><span></span></div>
 </section>

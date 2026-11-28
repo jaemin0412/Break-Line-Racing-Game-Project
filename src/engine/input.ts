@@ -15,7 +15,7 @@ const KEY_BINDINGS: Record<Action, string[]> = {
   // Menus handle Escape/Backspace themselves via DOM keydown; `back` is the gamepad B button.
   back: [],
 }
-const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] }
+const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyD', 'ArrowLeft'], right: ['KeyA', 'ArrowRight'] }
 // Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, RT=7, Start=9, L3=10.
 const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2], reset: [3], pause: [9], confirm: [0], back: [1] }
 

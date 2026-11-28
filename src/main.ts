@@ -262,6 +262,9 @@ async function boot(): Promise<void> {
           place: g.place,
           timeMs: g.raceTimeMs,
           bestLapMs: g.timeAttackBestLapMs,
+          driftCharge: g.driftCharge,
+          drifting: g.drifting,
+          boosting: g.boosting,
         })
       }
       input.endFrame()

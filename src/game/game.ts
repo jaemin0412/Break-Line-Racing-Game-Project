@@ -89,6 +89,7 @@ export class Game {
       this.remote[seat] = new RemoteCar()
       this.views[seat] = new CarView(SEAT_COLORS[seat])
       this.world.scene.add(this.views[seat].root)
+      this.views[seat].setEffectsScene(this.world.scene)
     }
     this.placeAll()
   }
@@ -137,6 +138,10 @@ export class Game {
   }
 
   get timeAttackBestLapMs(): number { return this.timeAttackBestMs }
+
+  get driftCharge(): number { return this.own.driftCharge }
+  get drifting(): boolean { return this.own.drifting }
+  get boosting(): boolean { return this.own.boostRemaining > 0 }
 
   startTimeAttack(bestLapMs: number): void {
     this.mode = 'time-attack'
@@ -320,7 +325,7 @@ export class Game {
         this.views[seat].setVisible(shown)
         if (!shown) continue
         if (seat === this.role) {
-          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds)
+          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.drifting ? Math.max(0.35, this.own.driftCharge) : 0)
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
@@ -328,7 +333,7 @@ export class Game {
         }
       }
       const focus = this.role === 'spectator' ? this.remote.p1 : this.own
-      this.cam.follow({ x: focus.x, z: focus.z, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion)
+      this.cam.follow({ x: focus.x, z: focus.z, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       this.world.updateSun(this.own.x, this.own.z)
       this.audio.setEngine(this.speedRatio(), this.input.throttle)
       if (state) this.countdownBeep(state)
@@ -433,7 +438,10 @@ export class Game {
   private rebuild(rules: Rules): void {
     this.track = new Track({ ...rules.track, version: 1 })
     this.world = new World(this.track, this.renderer.shadowMapSize)
-    for (const seat of SEATS) this.world.scene.add(this.views[seat].root)
+    for (const seat of SEATS) {
+      this.world.scene.add(this.views[seat].root)
+      this.views[seat].setEffectsScene(this.world.scene)
+    }
     this.grid = gridFor(this.track)
   }
 

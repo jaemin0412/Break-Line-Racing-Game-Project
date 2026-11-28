@@ -4,9 +4,9 @@ import { DEFAULT_TRACK, Track } from '../src/game/track'
 const track = new Track(DEFAULT_TRACK)
 
 describe('track sampling', () => {
-  it('is a closed circuit about half a kilometre long', () => {
-    expect(track.length).toBeGreaterThan(480)
-    expect(track.length).toBeLessThan(600)
+  it('is a closed technical circuit longer than three quarters of a kilometre', () => {
+    expect(track.length).toBeGreaterThan(700)
+    expect(track.length).toBeLessThan(850)
     expect(track.laps).toBe(3)
     expect(track.checkpoints).toBe(12)
   })
@@ -39,9 +39,8 @@ describe('track sampling', () => {
     expect(track.checkpointPoints).toHaveLength(track.checkpoints)
     for (let i = 0; i < track.checkpoints; i += 1) {
       const a = track.checkpoint(i)
-      const b = track.checkpoint(i + 1)
-      expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeGreaterThan(gap * 0.8)
-      expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeLessThan(gap * 1.2)
+      const expected = track.pointAt(i * gap, 0)
+      expect(Math.hypot(a.x - expected.x, a.z - expected.z)).toBeLessThan(1.1)
       expect(track.distanceToCheckpoint(a.x, a.z, i)).toBeCloseTo(0, 6)
     }
   })
