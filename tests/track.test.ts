@@ -4,6 +4,34 @@ import { TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
 
 const track = new Track(DEFAULT_TRACK)
 
+function maxHeadingChange(course: Track, window: number): number {
+  const samples = course.samples
+  let best = 0
+  for (let start = 0; start < samples.length; start += 4) {
+    let change = 0
+    for (let offset = 0; offset < window; offset += 1) {
+      const a = samples[(start + offset) % samples.length]
+      const b = samples[(start + offset + 1) % samples.length]
+      const delta = Math.atan2(b.tx, b.tz) - Math.atan2(a.tx, a.tz)
+      change += Math.atan2(Math.sin(delta), Math.cos(delta))
+    }
+    best = Math.max(best, Math.abs(change))
+  }
+  return best
+}
+
+function minNonAdjacentGap(course: Track, minArcSeparation = 36): number {
+  const samples = course.samples
+  let minimum = Infinity
+  for (let i = 0; i < samples.length; i += 1) {
+    for (let j = i + minArcSeparation; j < samples.length; j += 1) {
+      if (samples.length - (j - i) < minArcSeparation) continue
+      minimum = Math.min(minimum, Math.hypot(samples[i].x - samples[j].x, samples[i].z - samples[j].z))
+    }
+  }
+  return minimum
+}
+
 describe('track sampling', () => {
   it('is a closed technical circuit longer than three quarters of a kilometre', () => {
     expect(track.length).toBeGreaterThan(700)
@@ -58,6 +86,37 @@ describe('track sampling', () => {
       expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(52)
     }
   })
+
+  it('adds smooth climbs and descents with bounded grades to every time-attack course', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      const heights = course.samples.map(sample => sample.y)
+      const grades = course.samples.map(sample => sample.grade)
+      expect(Math.max(...heights) - Math.min(...heights), data.id).toBeGreaterThan(12)
+      expect(Math.max(...grades), data.id).toBeGreaterThan(0.04)
+      expect(Math.min(...grades), data.id).toBeLessThan(-0.04)
+      expect(Math.max(...grades.map(Math.abs)), data.id).toBeLessThanOrEqual(0.13)
+      const point = course.pointAt(course.length * 0.37, 0)
+      const nearest = course.nearest(point.x, point.z)
+      expect(point.y, data.id).toBeGreaterThan(0)
+      expect(nearest.y, data.id).toBeCloseTo(point.y, 0)
+    }
+  })
+
+  it('contains sustained near-right-angle turns and broad hairpins', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      expect(maxHeadingChange(course, 60), `${data.id} 90-degree corner`).toBeGreaterThan(1.3)
+      expect(maxHeadingChange(course, 140), `${data.id} hairpin`).toBeGreaterThan(2.7)
+    }
+  })
+
+  it('keeps non-adjacent road ribbons separated by at least their width', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      expect(minNonAdjacentGap(course), data.id).toBeGreaterThan(course.width + 0.75)
+    }
+  })
 })
 
 describe('track queries', () => {
@@ -91,6 +150,7 @@ describe('track queries', () => {
     const direct = track.pointAt(40, 0)
     expect(wrapped.x).toBeCloseTo(direct.x, 6)
     expect(wrapped.z).toBeCloseTo(direct.z, 6)
+    expect(wrapped.y).toBeCloseTo(direct.y, 6)
     expect(Math.hypot(Math.sin(wrapped.yaw), Math.cos(wrapped.yaw))).toBeCloseTo(1, 6)
   })
 

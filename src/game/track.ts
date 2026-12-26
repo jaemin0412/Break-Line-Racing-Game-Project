@@ -9,28 +9,45 @@ export type TrackData = {
   laps: number
   checkpoints: number
   points: [number, number][]
+  /** Optional elevation at each control point, in metres; omitted profiles are flat. */
+  heights?: number[]
 }
 
 export type TrackPoint = { x: number; z: number }
-export type TrackNearest = { index: number; distance: number; lateral: number; cx: number; cz: number; rx: number; rz: number }
+export type TrackNearest = {
+  index: number
+  distance: number
+  lateral: number
+  cx: number
+  cz: number
+  rx: number
+  rz: number
+  y: number
+  grade: number
+}
 
-/** One arc-length sample of the centreline, one metre apart. */
+/** One horizontal arc-length sample of the centreline, about one metre apart. */
 export type TrackSample = {
   x: number
   z: number
-  /** Unit tangent (direction of travel). */
+  /** Road elevation in metres and its longitudinal grade (rise over run). */
+  y: number
+  grade: number
+  /** Unit tangent (direction of travel) on the ground plane. */
   tx: number
   tz: number
   /** Unit right vector: `(tz, -tx)`. */
   rx: number
   rz: number
-  /** Distance from the start/finish line, in metres. */
+  /** Horizontal distance from the start/finish line, in metres. */
   s: number
 }
 
 export const DEFAULT_TRACK = trackJson as TrackData
 
 const SAMPLES_PER_SEGMENT = 48
+
+type DensePoint = TrackPoint & { y: number }
 
 function catmull(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t
@@ -39,17 +56,33 @@ function catmull(p0: number, p1: number, p2: number, p3: number, t: number): num
 }
 
 /** Dense closed polyline through the control points, before arc-length resampling. */
-function densePolyline(points: readonly [number, number][]): TrackPoint[] {
-  const out: TrackPoint[] = []
+function densePolyline(points: readonly [number, number][], heights: readonly number[]): DensePoint[] {
+  const out: DensePoint[] = []
   const count = points.length
   for (let i = 0; i < count; i += 1) {
     const p0 = points[(i - 1 + count) % count]
     const p1 = points[i]
     const p2 = points[(i + 1) % count]
     const p3 = points[(i + 2) % count]
-    for (let k = 0; k < SAMPLES_PER_SEGMENT; k += 1) {
+    const h1 = heights[i]
+    const h2 = heights[(i + 1) % count]
+    const segment: DensePoint[] = []
+    for (let k = 0; k <= SAMPLES_PER_SEGMENT; k += 1) {
       const t = k / SAMPLES_PER_SEGMENT
-      out.push({ x: catmull(p0[0], p1[0], p2[0], p3[0], t), z: catmull(p0[1], p1[1], p2[1], p3[1], t) })
+      segment.push({
+        x: catmull(p0[0], p1[0], p2[0], p3[0], t),
+        z: catmull(p0[1], p1[1], p2[1], p3[1], t),
+        y: 0,
+      })
+    }
+    const distances = new Float64Array(segment.length)
+    for (let k = 1; k < segment.length; k += 1) {
+      distances[k] = distances[k - 1] + Math.hypot(segment[k].x - segment[k - 1].x, segment[k].z - segment[k - 1].z)
+    }
+    const segmentLength = Math.max(1e-6, distances[distances.length - 1])
+    for (let k = 0; k < SAMPLES_PER_SEGMENT; k += 1) {
+      segment[k].y = h1 + (h2 - h1) * (distances[k] / segmentLength)
+      out.push(segment[k])
     }
   }
   return out
@@ -78,7 +111,11 @@ export class Track {
     this.laps = data.laps
     this.checkpoints = data.checkpoints
 
-    const dense = densePolyline(data.points)
+    const heights = data.heights ?? Array.from({ length: data.points.length }, () => 0)
+    if (heights.length !== data.points.length || heights.some(height => !Number.isFinite(height) || height < 0 || height > 80)) {
+      throw new Error(`Invalid height profile for track ${data.id}`)
+    }
+    const dense = densePolyline(data.points, heights)
     let total = 0
     for (let i = 0; i < dense.length; i += 1) {
       const a = dense[i]
@@ -87,7 +124,7 @@ export class Track {
     }
     this.length = total
 
-    // Resample at equal arc-length steps so gameplay queries are uniform.
+    // Resample at equal horizontal arc-length steps so gameplay queries are uniform.
     const step = total / Math.max(1, Math.round(total))
     const count = Math.max(64, Math.round(total / step))
     const samples: TrackSample[] = []
@@ -107,7 +144,17 @@ export class Track {
       const b = dense[(cursor + 1) % dense.length]
       const segment = Math.max(1e-6, Math.hypot(b.x - a.x, b.z - a.z))
       const t = Math.min(1, Math.max(0, (target - carried) / segment))
-      samples.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, tx: 0, tz: 1, rx: 1, rz: 0, s: target })
+      samples.push({
+        x: a.x + (b.x - a.x) * t,
+        z: a.z + (b.z - a.z) * t,
+        y: a.y + (b.y - a.y) * t,
+        grade: 0,
+        tx: 0,
+        tz: 1,
+        rx: 1,
+        rz: 0,
+        s: target,
+      })
     }
     // Tangents from neighbours keep the frame continuous across the seam.
     for (let i = 0; i < samples.length; i += 1) {
@@ -120,6 +167,7 @@ export class Track {
       samples[i].tz = dz / length
       samples[i].rx = samples[i].tz
       samples[i].rz = -samples[i].tx
+      samples[i].grade = (next.y - prev.y) / (2 * step)
     }
     this.samples = samples
     this.checkpointPoints = []
@@ -169,21 +217,35 @@ export class Track {
       }
     }
     const index = bestT < 0.5 ? best : (best + 1) % samples.length
-    return { index, distance: Math.sqrt(bestDistance), lateral: bestLateral, cx: bestX, cz: bestZ, rx: bestRx, rz: bestRz }
+    const a = samples[best]
+    const b = samples[(best + 1) % samples.length]
+    return {
+      index,
+      distance: Math.sqrt(bestDistance),
+      lateral: bestLateral,
+      cx: bestX,
+      cz: bestZ,
+      rx: bestRx,
+      rz: bestRz,
+      y: a.y + (b.y - a.y) * bestT,
+      grade: a.grade + (b.grade - a.grade) * bestT,
+    }
   }
 
   distanceToCenter(x: number, z: number): number {
     return this.nearest(x, z).distance
   }
 
-  /** A point on the track at arc length `s` (wrapped) and lateral offset, with its heading. */
-  pointAt(s: number, lateral: number): { x: number; z: number; yaw: number } {
+  /** A point on the track at horizontal arc length `s` and lateral offset, with heading and grade. */
+  pointAt(s: number, lateral: number): { x: number; z: number; y: number; grade: number; yaw: number } {
     const wrapped = ((s % this.length) + this.length) % this.length
     const index = Math.min(this.samples.length - 1, Math.floor((wrapped / this.length) * this.samples.length))
     const sample = this.samples[index]
     return {
       x: sample.x + sample.rx * lateral,
       z: sample.z + sample.rz * lateral,
+      y: sample.y,
+      grade: sample.grade,
       yaw: Math.atan2(sample.tx, sample.tz),
     }
   }

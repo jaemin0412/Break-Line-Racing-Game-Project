@@ -14,7 +14,7 @@ export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: the race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: the race is over. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
 
-export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][] }
+export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[] }
 export type CarRules = {
   accel: number
   brake: number
@@ -138,14 +138,16 @@ export function parseEnvelope(text: string): Raw | null {
 
 function validTrack(raw: unknown): raw is TrackRules {
   if (!isObject(raw)) return false
-  const { id, name, width, laps, checkpoints, points } = raw
+  const { id, name, width, laps, checkpoints, points, heights } = raw
   if (typeof id !== 'string' || id.length < 1 || id.length > 32) return false
   if (typeof name !== 'string' || name.length < 1 || name.length > 48) return false
   if (!within(width, 60) || width < 4) return false
   if (!isUint(laps) || laps < 1 || laps > 10) return false
   if (!isUint(checkpoints) || checkpoints < 2 || checkpoints > 32) return false
   if (!Array.isArray(points) || points.length < 8 || points.length > 64) return false
-  return points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
+  const validPoints = points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
+  const validHeights = heights === undefined || (Array.isArray(heights) && heights.length === points.length && heights.every(height => within(height, 80) && height >= 0))
+  return validPoints && validHeights
 }
 
 function validCar(raw: unknown): raw is CarRules {

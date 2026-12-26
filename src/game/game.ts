@@ -36,7 +36,7 @@ function timeAttackRules(data: TimeAttackTrack): Rules {
     car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) },
     track: {
       id: data.id, name: data.name, width: data.width, laps: data.laps,
-      checkpoints: data.checkpoints, points: data.points,
+      checkpoints: data.checkpoints, points: data.points, heights: data.heights,
     },
   }
 }
@@ -169,7 +169,7 @@ export class Game {
     this.timeAttackFinished = false
     this.finalTime = 0
     this.placeAll()
-    this.cam.snapTo(this.grid.p1)
+    this.cam.snapTo({ ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y })
   }
 
   setTimeAttackBestLap(bestLapMs: number): void { this.timeAttackBestMs = bestLapMs }
@@ -278,7 +278,7 @@ export class Game {
     if (!this.ownsLiveCar()) return
     this.own.reset(this.track)
     this.urgent = true
-    this.cam.snapTo(this.own)
+    this.cam.snapTo({ ...this.own, y: this.track.nearest(this.own.x, this.own.z).y })
   }
 
   setQuality(quality: Quality): void {
@@ -326,7 +326,8 @@ export class Game {
       for (const seat of SEATS) {
         const point = this.grid[seat]
         this.views[seat].setVisible(true)
-        this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, frameSeconds)
+        const surface = this.track.nearest(point.x, point.z)
+        this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, frameSeconds, 0, surface.y, surface.grade)
       }
       this.world.updateSun(this.world.start.x, this.world.start.z)
       this.audio.setEngine(0, 0)
@@ -338,15 +339,18 @@ export class Game {
         this.views[seat].setVisible(shown)
         if (!shown) continue
         if (seat === this.role) {
-          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.drifting ? Math.max(0.35, this.own.driftCharge) : 0)
+          const surface = this.track.nearest(this.own.x, this.own.z)
+          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.drifting ? Math.max(0.35, this.own.driftCharge) : 0, surface.y, surface.grade)
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
-          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, 0, frameSeconds)
+          const surface = this.track.nearest(car.x, car.z)
+          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, 0, frameSeconds, 0, surface.y, surface.grade)
         }
       }
       const focus = this.role === 'spectator' ? this.remote.p1 : this.own
-      this.cam.follow({ x: focus.x, z: focus.z, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
+      const focusY = this.track.nearest(focus.x, focus.z).y
+      this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       this.world.updateSun(this.own.x, this.own.z)
       this.audio.setEngine(this.speedRatio(), this.input.throttle)
       if (state) this.countdownBeep(state)
@@ -455,7 +459,8 @@ export class Game {
       const point = this.grid[seat]
       this.remote[seat].place(point.x, point.z, point.yaw)
       if (seat === this.role) this.own.place(point.x, point.z, point.yaw)
-      this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, 0)
+      const surface = this.track.nearest(point.x, point.z)
+      this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, 0, 0, surface.y, surface.grade)
     }
     this.urgent = false
     this.steerVisual = 0

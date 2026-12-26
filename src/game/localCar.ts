@@ -97,6 +97,8 @@ export class OwnCar implements Motion {
       const drop = rules.rolling * dt
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
+    // Gravity opposes climbs and assists descents; online/default tracks remain flat.
+    vf -= track.nearest(this.x, this.z).grade * 9.81 * dt
     // A brief handbrake drift charges quickly; releasing it banks progress toward a boost slot.
     const wasDrifting = this.drifting
     this.drifting = input.handbrake && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7

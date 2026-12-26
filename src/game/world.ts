@@ -107,8 +107,8 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
   const indices: number[] = []
   for (let i = 0; i < samples.length; i += 1) {
     const sample = samples[i]
-    positions.push(sample.x + sample.rx * from, yFrom, sample.z + sample.rz * from)
-    positions.push(sample.x + sample.rx * to, yTo, sample.z + sample.rz * to)
+    positions.push(sample.x + sample.rx * from, sample.y + yFrom, sample.z + sample.rz * from)
+    positions.push(sample.x + sample.rx * to, sample.y + yTo, sample.z + sample.rz * to)
     uvs.push(0, sample.s / uvLength, 1, sample.s / uvLength)
     if (color) {
       const value = color(sample, i)
@@ -137,7 +137,7 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
 export class World {
   readonly scene = new THREE.Scene()
   readonly sun: THREE.DirectionalLight
-  private readonly startPoint: { x: number; z: number; yaw: number }
+  private readonly startPoint: { x: number; z: number; y: number; grade: number; yaw: number }
 
   constructor(readonly track: Track, shadowMapSize: number) {
     this.scene.background = FOG.clone()
@@ -230,8 +230,9 @@ export class World {
 
   /** Keeps the shadow frustum around the car; the sun itself never moves in the sky. */
   updateSun(x: number, z: number): void {
-    this.sun.position.set(x + 70, 95, z + 45)
-    this.sun.target.position.set(x, 0, z)
+    const y = this.track.nearest(x, z).y
+    this.sun.position.set(x + 70, y + 95, z + 45)
+    this.sun.target.position.set(x, y, z)
     this.sun.target.updateMatrixWorld()
   }
 
@@ -263,8 +264,9 @@ export class World {
 
   private startLine(): THREE.Group {
     const group = new THREE.Group()
-    group.position.set(this.startPoint.x, 0, this.startPoint.z)
+    group.position.set(this.startPoint.x, this.startPoint.y, this.startPoint.z)
     group.rotation.y = this.startPoint.yaw
+    group.rotation.x = -Math.atan(this.startPoint.grade)
     const line = new THREE.Mesh(
       new THREE.PlaneGeometry(this.track.width, 2.8),
       new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.7 }),
@@ -278,7 +280,7 @@ export class World {
 
   private gantry(): THREE.Group {
     const group = new THREE.Group()
-    group.position.set(this.startPoint.x, 0, this.startPoint.z)
+    group.position.set(this.startPoint.x, this.startPoint.y, this.startPoint.z)
     group.rotation.y = this.startPoint.yaw
     const frame = new THREE.MeshStandardMaterial({ color: '#161b2a', roughness: 0.5, metalness: 0.5 })
     const span = this.track.halfWidth + 2.6
@@ -357,7 +359,7 @@ export class World {
     for (let i = 0; i < perSide; i += 1) {
       for (const side of [-1, 1]) {
         const point = this.track.pointAt(i * step, side * (this.track.halfWidth + 4.4))
-        matrix.makeTranslation(point.x, 1.3, point.z)
+        matrix.makeTranslation(point.x, point.y + 1.3, point.z)
         mesh.setMatrixAt(index, matrix)
         mesh.setColorAt(index, color.set(side > 0 ? '#38d6ff' : '#ff6b4a'))
         index += 1
@@ -400,7 +402,7 @@ export class World {
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 17) continue
 
       const crane = new THREE.Group()
-      crane.position.set(anchor.x, 0, anchor.z)
+      crane.position.set(anchor.x, anchor.y, anchor.z)
       crane.rotation.y = anchor.yaw
       const postGeometry = new THREE.BoxGeometry(0.9, 9, 0.9)
       for (const x of [-8, 8]) {
@@ -430,7 +432,7 @@ export class World {
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 12) continue
 
       const stack = new THREE.Group()
-      stack.position.set(anchor.x, 0, anchor.z)
+      stack.position.set(anchor.x, anchor.y, anchor.z)
       stack.rotation.y = anchor.yaw
       for (let row = 0; row < 3; row += 1) {
         const container = new THREE.Mesh(containerGeometry, containerMaterials[(i + row) % containerMaterials.length])

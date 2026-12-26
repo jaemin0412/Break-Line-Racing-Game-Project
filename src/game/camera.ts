@@ -17,21 +17,23 @@ export class ChaseCamera {
   private placed = false
 
   /** Title screen: a slow orbit around `center`. */
-  orbit(seconds: number, center: { x: number; z: number }, radius = C.orbitRadius, height = C.orbitHeight): void {
+  orbit(seconds: number, center: { x: number; z: number; y?: number }, radius = C.orbitRadius, height = C.orbitHeight): void {
     this.time += seconds
     const angle = this.time * 0.12
-    this.camera.position.set(center.x + Math.sin(angle) * radius, height + Math.sin(this.time * 0.35) * 1.5, center.z + Math.cos(angle) * radius)
-    this.camera.lookAt(center.x, 0.6, center.z)
+    const centerY = center.y ?? 0
+    this.camera.position.set(center.x + Math.sin(angle) * radius, centerY + height + Math.sin(this.time * 0.35) * 1.5, center.z + Math.cos(angle) * radius)
+    this.camera.lookAt(center.x, centerY + 0.6, center.z)
     this.setFov(C.fov)
     this.placed = false
   }
 
   /** Jumps straight behind the car, e.g. after a reset or a new race. */
-  snapTo(car: { x: number; z: number; yaw: number }): void {
+  snapTo(car: { x: number; z: number; y?: number; yaw: number }): void {
     const fx = Math.sin(car.yaw)
     const fz = Math.cos(car.yaw)
-    this.position.set(car.x - fx * C.distance, C.height, car.z - fz * C.distance)
-    this.look.set(car.x + fx * C.lookAhead, C.lookHeight, car.z + fz * C.lookAhead)
+    const y = car.y ?? 0
+    this.position.set(car.x - fx * C.distance, y + C.height, car.z - fz * C.distance)
+    this.look.set(car.x + fx * C.lookAhead, y + C.lookHeight, car.z + fz * C.lookAhead)
     this.camera.position.copy(this.position)
     this.camera.lookAt(this.look)
     this.placed = true
@@ -45,7 +47,7 @@ export class ChaseCamera {
    * Follows the car. `speedRatio` is 0..1 of top speed and `lateral` is the car's sideways speed,
    * used to lean the camera away from the slide.
    */
-  follow(car: { x: number; z: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftCharge = 0, boosting = false): void {
+  follow(car: { x: number; z: number; y?: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftCharge = 0, boosting = false): void {
     this.time += seconds
     if (!this.placed) {
       this.snapTo(car)
@@ -53,6 +55,7 @@ export class ChaseCamera {
     }
     const fx = Math.sin(car.yaw)
     const fz = Math.cos(car.yaw)
+    const y = car.y ?? 0
     const rx = Math.cos(car.yaw)
     const rz = -Math.sin(car.yaw)
     const slide = Math.min(1, Math.max(Math.abs(car.lateral) / 7, driftCharge))
@@ -62,10 +65,10 @@ export class ChaseCamera {
     const k = 1 - Math.exp(-Math.max(0, seconds) * C.follow)
     this.position.x += (targetX - this.position.x) * k
     this.position.z += (targetZ - this.position.z) * k
-    this.position.y += (C.height - this.position.y) * k
+    this.position.y += (y + C.height - this.position.y) * k
     this.look.x += (car.x + fx * C.lookAhead - this.look.x) * k
     this.look.z += (car.z + fz * C.lookAhead - this.look.z) * k
-    this.look.y += (C.lookHeight - this.look.y) * k
+    this.look.y += (y + C.lookHeight - this.look.y) * k
 
     this.camera.position.copy(this.position)
     if (this.shake > 0 && !reducedMotion) {

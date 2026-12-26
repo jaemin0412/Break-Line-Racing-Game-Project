@@ -112,8 +112,8 @@ export class CarView {
   }
 
   /** Places the car and animates wheels, steering and a little body roll. */
-  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0): void {
-    this.root.position.set(x, 0, z)
+  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0, y = 0, grade = 0): void {
+    this.root.position.set(x, y, z)
     this.root.rotation.y = yaw
     const speed = Math.hypot(vx, vz)
     const lateral = vx * Math.cos(yaw) - vz * Math.sin(yaw)
@@ -123,16 +123,17 @@ export class CarView {
     for (const holder of this.steered) holder.rotation.y = steer * 0.42
     // Lateral speed in the car's own frame tilts the body into the slide.
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
-    this.updatePuffs(x, z, yaw, vx, vz, lateral, slide, seconds)
+    this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)
+    this.updatePuffs(x, z, y, yaw, vx, vz, lateral, slide, seconds)
   }
 
-  private updatePuffs(x: number, z: number, yaw: number, vx: number, vz: number, lateral: number, slide: number, seconds: number): void {
+  private updatePuffs(x: number, z: number, y: number, yaw: number, vx: number, vz: number, lateral: number, slide: number, seconds: number): void {
     if (slide > 0.22) {
       this.puffClock += seconds
       while (this.puffClock >= 0.045) {
         this.puffClock -= 0.045
-        this.emitPuff(x, z, yaw, vx, vz, lateral, -1)
-        this.emitPuff(x, z, yaw, vx, vz, lateral, 1)
+        this.emitPuff(x, z, y, yaw, vx, vz, lateral, -1)
+        this.emitPuff(x, z, y, yaw, vx, vz, lateral, 1)
       }
     } else {
       this.puffClock = Math.min(this.puffClock, 0.045)
@@ -154,7 +155,7 @@ export class CarView {
     }
   }
 
-  private emitPuff(x: number, z: number, yaw: number, vx: number, vz: number, lateral: number, wheelSide: number): void {
+  private emitPuff(x: number, z: number, y: number, yaw: number, vx: number, vz: number, lateral: number, wheelSide: number): void {
     const puff = this.puffs[this.puffIndex]
     this.puffIndex = (this.puffIndex + 1) % this.puffs.length
     if (puff.age < puff.life * 0.6) return
@@ -162,7 +163,7 @@ export class CarView {
     const lz = -1.58
     const sin = Math.sin(yaw)
     const cos = Math.cos(yaw)
-    puff.mesh.position.set(x + cos * lx + sin * lz, 0.28, z - sin * lx + cos * lz)
+    puff.mesh.position.set(x + cos * lx + sin * lz, y + 0.28, z - sin * lx + cos * lz)
     puff.mesh.visible = true
     puff.age = 0
     puff.life = 0.48 + Math.random() * 0.18

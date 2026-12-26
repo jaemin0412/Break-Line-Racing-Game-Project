@@ -43,6 +43,22 @@ describe('own car', () => {
     expect(car.distance).toBeGreaterThan(3)
   })
 
+  it('climbs slower and descends faster under the same throttle', () => {
+    const course = new Track(TIME_ATTACK_TRACKS[0])
+    const runAtGrade = (gradeSign: 1 | -1): number => {
+      const sample = course.samples.find(point => gradeSign > 0 ? point.grade > 0.04 : point.grade < -0.04)!
+      const yaw = Math.atan2(sample.tx, sample.tz)
+      const car = new OwnCar()
+      car.place(sample.x, sample.z, yaw)
+      car.vx = Math.sin(yaw) * 10
+      car.vz = Math.cos(yaw) * 10
+      car.forward = 10
+      car.step(STEP, throttle(), course, rules)
+      return car.forward
+    }
+    expect(runAtGrade(1)).toBeLessThan(runAtGrade(-1))
+  })
+
   it('reaches a top speed set by the server rules', () => {
     expect(rules.maxSpeed).toBe(92)
     const wide = wideTrack()
