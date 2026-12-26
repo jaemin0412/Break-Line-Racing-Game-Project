@@ -148,6 +148,7 @@ export class Game {
 
   get driftCharge(): number { return this.own.driftCharge }
   get boostCharge(): number { return this.own.boostCharge }
+  get boostSlots(): number { return this.own.boostSlots }
   get drifting(): boolean { return this.own.drifting }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
 

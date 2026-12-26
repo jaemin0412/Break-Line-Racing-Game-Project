@@ -330,6 +330,10 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .speed-bar { width: clamp(140px, 18vw, 220px); height: 10px; margin-top: 4px; border-radius: 5px; background: rgba(27, 24, 56, 0.8); border: 2px solid rgba(255, 247, 232, 0.18); overflow: hidden; }
 .speed-fill { display: block; height: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, var(--cyan), var(--gold) 60%, var(--red)); }
 .hud-drift { position: absolute; right: calc(28px + var(--safe-r)); bottom: calc(126px + var(--safe-b)); display: grid; gap: 6px; min-width: 150px; padding: 9px 12px; border: 2px solid rgba(255,247,232,.22); border-radius: 10px; background: rgba(27,24,56,.72); font: 800 12px var(--display); letter-spacing: .12em; text-transform: uppercase; text-align: right; }
+.boost-slots { display: flex; align-items: center; gap: 4px; width: 100%; height: 12px; }
+.boost-slot { display: block; flex: 1; height: 9px; overflow: hidden; border: 1px solid rgba(255,247,232,.32); border-radius: 3px; background: rgba(255,247,232,.12); }
+.boost-slot i { display: block; width: 100%; height: 100%; transform: scaleX(0); transform-origin: left; background: linear-gradient(90deg,var(--cyan),var(--gold)); transition: transform .08s linear; }
+.boost-slots b { min-width: 28px; color: var(--cream); font: 800 10px var(--display); letter-spacing: .04em; text-align: center; }
 .hud-drift > i { display: block; height: 8px; overflow: hidden; border-radius: 5px; background: rgba(255,247,232,.18); }
 .drift-fill { display: block; width: 100%; height: 100%; transform: scaleX(0); transform-origin: left; background: linear-gradient(90deg,var(--cyan),var(--gold),var(--orange)); transition: transform .08s linear; }
 .hud-drift[data-state='charging'] { color: var(--gold); border-color: rgba(255,211,92,.65); }

@@ -108,39 +108,81 @@ describe('own car', () => {
 
     for (let t = 0; t < 0.1; t += STEP) car.step(STEP, throttle(), wide, rules)
     expect(car.driftCharge).toBe(0)
-    expect(car.boostCharge).toBeGreaterThan(0.35)
+    expect(car.boostSlots).toBe(1)
+    expect(car.boostCharge).toBe(0)
 
     const speedBeforeBoost = car.forward
     car.step(STEP, { ...throttle(), boost: true }, wide, rules)
     const remaining = car.boostRemaining
-    expect(car.boostCharge).toBe(0)
-    expect(remaining).toBeGreaterThan(1)
+    expect(car.boostSlots).toBe(0)
+    expect(remaining).toBeCloseTo(2 - STEP, 5)
     for (let t = 0; t < 0.3; t += STEP) car.step(STEP, { ...throttle(), boost: true }, wide, rules)
     expect(car.boostRemaining).toBeLessThan(remaining)
     expect(car.boostRemaining).toBeGreaterThan(0)
     expect(car.forward).toBeGreaterThan(speedBeforeBoost + 3)
   })
 
-  it('charges from a brief drift and automatically boosts again while the boost key stays held', () => {
+  it('accumulates brief drifts into at most three boost slots', () => {
     const wide = wideTrack()
     const car = new OwnCar()
     const start = wide.pointAt(0, 0)
     car.place(start.x, start.z, start.yaw)
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
 
-    const holdingBoost = { ...throttle(), boost: true }
-    for (let t = 0; t < 0.12; t += STEP) car.step(STEP, { ...holdingBoost, steer: 0.25, handbrake: true }, wide, rules)
-    expect(car.driftCharge).toBeGreaterThan(0.35)
-    car.step(STEP, holdingBoost, wide, rules)
-    expect(car.boostRemaining).toBeGreaterThan(0)
-
-    for (let t = 0; t < 1.5; t += STEP) car.step(STEP, holdingBoost, wide, rules)
+    const briefDrift = () => {
+      for (let t = 0; t < 0.12; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      car.step(STEP, throttle(), wide, rules)
+    }
+    briefDrift()
+    briefDrift()
+    expect(car.boostSlots).toBe(0)
+    expect(car.boostCharge).toBeGreaterThan(0.8)
+    car.step(STEP, { ...throttle(), boost: true }, wide, rules)
     expect(car.boostRemaining).toBe(0)
+    car.step(STEP, throttle(), wide, rules)
 
-    for (let t = 0; t < 0.12; t += STEP) car.step(STEP, { ...holdingBoost, steer: 0.25, handbrake: true }, wide, rules)
-    car.step(STEP, holdingBoost, wide, rules)
-    expect(car.boostRemaining).toBeGreaterThan(0)
+    briefDrift()
+    expect(car.boostSlots).toBe(1)
+    expect(car.boostCharge).toBeGreaterThan(0.3)
+    const fullDrift = () => {
+      for (let t = 0; t < 0.32; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      car.step(STEP, throttle(), wide, rules)
+    }
+    fullDrift()
+    fullDrift()
+    expect(car.boostSlots).toBe(3)
     expect(car.boostCharge).toBe(0)
+    fullDrift()
+    expect(car.boostSlots).toBe(3)
+    expect(car.boostCharge).toBe(0)
+  })
+
+  it('spends one slot for two seconds per fresh boost press without auto-spending the next', () => {
+    const wide = wideTrack()
+    const car = new OwnCar()
+    const start = wide.pointAt(0, 0)
+    car.place(start.x, start.z, start.yaw)
+    for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
+    const fullDrift = () => {
+      for (let t = 0; t < 0.32; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      car.step(STEP, throttle(), wide, rules)
+    }
+    fullDrift()
+    fullDrift()
+    expect(car.boostSlots).toBe(2)
+
+    const boost = { ...throttle(), boost: true }
+    car.step(STEP, boost, wide, rules)
+    expect(car.boostSlots).toBe(1)
+    expect(car.boostRemaining).toBeCloseTo(2 - STEP, 5)
+    for (let t = 0; t < 2.1; t += STEP) car.step(STEP, boost, wide, rules)
+    expect(car.boostRemaining).toBe(0)
+    expect(car.boostSlots).toBe(1)
+
+    car.step(STEP, throttle(), wide, rules)
+    car.step(STEP, boost, wide, rules)
+    expect(car.boostSlots).toBe(0)
+    expect(car.boostRemaining).toBeCloseTo(2 - STEP, 5)
   })
 
   it('keeps the car inside the walls and reports the hit', () => {

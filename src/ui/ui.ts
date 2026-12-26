@@ -3,6 +3,7 @@ import type { I18n } from '../engine/i18n'
 import type { Input } from '../engine/input'
 import type { Quality, SaveData, SaveStore } from '../engine/save'
 import { SEAT_COLORS } from '../game/carView'
+import { MAX_BOOST_SLOTS } from '../game/localCar'
 import type { TimeAttackTrack } from '../game/tracks'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 
@@ -36,6 +37,7 @@ export type HudView = {
   bestLapMs: number
   driftCharge: number
   boostCharge: number
+  boostSlots: number
   drifting: boolean
   boosting: boolean
 }
@@ -176,10 +178,16 @@ export class Ui {
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
     this.set('best', timeAttack ? t('hud.best', { time: view.bestLapMs > 0 ? formatTime(view.bestLapMs) : t('hud.noBest') }) : '')
-    const driftState = view.boosting ? 'boosting' : view.drifting ? 'charging' : view.boostCharge > 0 ? 'ready' : 'idle'
+    const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
     this.q<HTMLElement>('.hud-drift').dataset.state = driftState
-    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.ready' : 'hud.drift'))
-    this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${Math.max(view.boosting ? 0.2 : 0, view.drifting ? view.driftCharge : view.boostCharge)})`
+    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
+    this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${view.drifting ? view.driftCharge : view.boostCharge})`
+    this.set('boost-count', `${view.boostSlots}/${MAX_BOOST_SLOTS}`)
+    this.q<HTMLElement>('.boost-slots').setAttribute('aria-label', t('hud.boost.slots', { count: view.boostSlots, max: MAX_BOOST_SLOTS }))
+    this.qa<HTMLElement>('.boost-slot').forEach((slot, index) => {
+      const fill = index < view.boostSlots ? 1 : index === view.boostSlots ? view.boostCharge : 0
+      slot.querySelector<HTMLElement>('i')!.style.transform = `scaleX(${fill})`
+    })
     this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
     this.set('speed', String(Math.round(view.speed)))
     this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${Math.min(1, view.speed / 180)})`
@@ -524,7 +532,9 @@ export class Ui {
   </div>
   <div class="hud-standings">${SEATS.map(driver).join('')}</div>
   <div class="hud-speed"><b data-slot="speed">0</b><span data-i18n="hud.speed"></span><div class="speed-bar"><i class="speed-fill"></i></div></div>
-  <div class="hud-drift" data-state="idle"><b data-slot="drift-label"></b><i><span class="drift-fill"></span></i></div>
+  <div class="hud-drift" data-state="idle"><b data-slot="drift-label"></b><div class="boost-slots" aria-label="">
+    ${Array.from({ length: MAX_BOOST_SLOTS }, () => '<span class="boost-slot"><i></i></span>').join('')}<b data-slot="boost-count">0/3</b>
+  </div><i><span class="drift-fill"></span></i></div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
   <div class="hint"><span></span></div>
 </section>
