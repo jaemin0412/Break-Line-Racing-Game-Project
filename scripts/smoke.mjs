@@ -111,7 +111,7 @@ try {
     playing: window.__game.game.state?.seats?.p1?.playing, own: { x: window.__game.game.own.x, z: window.__game.game.own.z },
   })`)
   if (own.speed < 12) await fail(`the car did not reach racing speed (${own.speed.toFixed(1)} km/h)`)
-  if (Math.hypot(own.x - start.x, own.z - start.z) < 6) await fail(`the car did not move on the track ${JSON.stringify({ start, own, diagnostics })}`)
+  if (Math.hypot(now.x - start.x, now.z - start.z) < 6) await fail(`the car did not move on the track ${JSON.stringify({ start, own, now, diagnostics })}`)
   if (own.hudSpeed < 10) await fail(`the HUD speed is wrong: ${own.hudSpeed}`)
   if (!own.hudLap.includes('3')) await fail(`the HUD lap counter is wrong: ${own.hudLap}`)
   // Player 2 sees player 1 through the relayed poses (a few metres of projection is expected).
@@ -129,7 +129,7 @@ try {
   // Leaving closes the seat and returns to the title; the other player sees the seat go away.
   await p1.keyboard.press('Escape')
   await p1.waitForSelector('.screen-menu.is-active')
-  await p1.click('[data-action="leave"]')
+  await p1.locator('.screen-menu.is-active [data-action="leave"]').click()
   await p1.waitForSelector('.screen-title.is-active')
   await until(p2, "document.querySelector('.hud-driver-p1').classList.contains('is-away')", 'player 1 to leave the room')
 

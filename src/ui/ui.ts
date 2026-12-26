@@ -3,15 +3,16 @@ import type { I18n } from '../engine/i18n'
 import type { Input } from '../engine/input'
 import type { Quality, SaveData, SaveStore } from '../engine/save'
 import { SEAT_COLORS } from '../game/carView'
+import type { TimeAttackTrack } from '../game/tracks'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 
-export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings'
+export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results'
 /** Connection status shown before the first snapshot or when the service is not usable. */
 export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'online'
 
 export type UiActions = {
   play(room: string): void
-  timeAttack(): void
+  timeAttack(trackId: string): void
   /** Open or close the in-match menu. The race keeps running on the server either way. */
   menu(open: boolean): void
   leave(): void
@@ -34,6 +35,7 @@ export type HudView = {
   timeMs: number
   bestLapMs: number
   driftCharge: number
+  boostCharge: number
   drifting: boolean
   boosting: boolean
 }
@@ -70,6 +72,7 @@ export class Ui {
   private lastMethod = ''
   private goUntil = 0
   private copiedUntil = 0
+  private selectedTrackId = ''
 
   constructor(
     private readonly i18n: I18n,
@@ -77,9 +80,14 @@ export class Ui {
     private readonly audio: Audio,
     private readonly input: Input,
     private readonly actions: UiActions,
+    private readonly tracks: readonly TimeAttackTrack[],
   ) {
     this.root = document.getElementById('ui')!
+    let savedTrack: string | null = null
+    try { savedTrack = localStorage.getItem('brakeline.timeAttackTrack') } catch {}
+    this.selectedTrackId = tracks.some(track => track.id === savedTrack) ? savedTrack! : tracks[0].id
     this.root.innerHTML = this.template()
+    this.renderTrackOptions()
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
@@ -145,6 +153,16 @@ export class Ui {
     this.copiedUntil = performance.now() + 1500
   }
 
+  showTimeAttackResults(trackId: string, totalMs: number, bestLapMs: number): void {
+    const track = this.tracks.find(item => item.id === trackId) ?? this.tracks[0]
+    this.selectedTrackId = track.id
+    this.q('.result-track').textContent = track.name
+    this.q('.result-stars').textContent = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
+    this.set('result-total', formatTime(totalMs))
+    this.set('result-best', bestLapMs > 0 ? formatTime(bestLapMs) : this.i18n.t('hud.noBest'))
+    this.show('results')
+  }
+
   // ─── HUD ────────────────────────────────────────────────────────────────
 
   updateHud(view: HudView): void {
@@ -158,10 +176,10 @@ export class Ui {
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
     this.set('best', timeAttack ? t('hud.best', { time: view.bestLapMs > 0 ? formatTime(view.bestLapMs) : t('hud.noBest') }) : '')
-    const driftState = view.boosting ? 'boosting' : view.drifting ? 'charging' : 'idle'
+    const driftState = view.boosting ? 'boosting' : view.drifting ? 'charging' : view.boostCharge > 0 ? 'ready' : 'idle'
     this.q<HTMLElement>('.hud-drift').dataset.state = driftState
-    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : 'hud.drift'))
-    this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${Math.max(view.boosting ? 0.2 : 0, view.driftCharge)})`
+    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.ready' : 'hud.drift'))
+    this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${Math.max(view.boosting ? 0.2 : 0, view.drifting ? view.driftCharge : view.boostCharge)})`
     this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
     this.set('speed', String(Math.round(view.speed)))
     this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${Math.min(1, view.speed / 180)})`
@@ -249,7 +267,8 @@ export class Ui {
     }
     switch (target.dataset.action) {
       case 'play': this.play(); break
-      case 'time-attack': this.actions.timeAttack(); break
+      case 'time-attack': this.actions.timeAttack(this.selectedTrackId); break
+      case 'retry': this.actions.timeAttack(this.selectedTrackId); break
       case 'menu': this.actions.menu(true); break
       case 'close-menu': this.actions.menu(false); break
       case 'leave': this.actions.leave(); break
@@ -270,6 +289,12 @@ export class Ui {
 
   private onInput(e: Event): void {
     const el = e.target as HTMLInputElement
+    if (el.matches('.track-select')) {
+      this.selectedTrackId = el.value
+      try { localStorage.setItem('brakeline.timeAttackTrack', this.selectedTrackId) } catch {}
+      this.renderTrackMeta()
+      return
+    }
     if (el.matches('.room-input')) {
       el.value = sanitizeRoom(el.value)
       el.classList.remove('is-invalid')
@@ -282,6 +307,7 @@ export class Ui {
 
   private onKey(e: KeyboardEvent): void {
     if (this.screen === 'hud' || this.screen === 'boot') return
+    if ((e.target as HTMLElement).matches('.track-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
     const typing = (e.target as HTMLElement).matches?.('input[type="text"]')
     if (typing && e.code === 'Enter' && this.screen === 'title') {
       e.preventDefault()
@@ -324,6 +350,12 @@ export class Ui {
     if (Math.abs(y) > 0.6 && this.navRepeat <= 0) {
       this.moveFocus(y < 0 ? 1 : -1)
       this.navRepeat = 0.22
+    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('.track-select')) {
+      const select = active as HTMLSelectElement
+      const count = select.options.length
+      select.selectedIndex = (select.selectedIndex + Math.sign(x) + count) % count
+      select.dispatchEvent(new Event('input', { bubbles: true }))
+      this.navRepeat = 0.22
     } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('input[type="range"]')) {
       const r = active as HTMLInputElement
       r.value = String(Number(r.value) + Math.sign(x) * Number(r.step || 0.1))
@@ -336,7 +368,7 @@ export class Ui {
     } else if (Math.abs(y) < 0.3 && Math.abs(x) < 0.3) {
       this.navRepeat = 0
     }
-    if (this.input.consume('confirm')) active?.click()
+    if (this.input.consume('confirm') && !active?.matches('.track-select')) active?.click()
     if (this.input.consume('back') && this.screen !== 'title') this.back()
   }
 
@@ -369,6 +401,7 @@ export class Ui {
     for (const el of this.root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]')) el.placeholder = this.i18n.t(el.dataset.i18nPlaceholder!)
     this.renderPrompts()
     this.renderHint()
+    this.renderTrackMeta()
     this.hudCache.clear()
     document.title = this.i18n.t('game.title')
   }
@@ -378,6 +411,27 @@ export class Ui {
     const g = this.input.method === 'gamepad' ? GLYPH.gamepad : GLYPH.keyboard
     const html = this.input.method === 'touch' ? '' : `<span>${g.select} ${this.i18n.t('prompt.select')}</span><span>${g.back} ${this.i18n.t('prompt.back')}</span>`
     for (const el of this.qa('.prompts')) el.innerHTML = html
+  }
+
+  private renderTrackOptions(): void {
+    const select = this.q<HTMLSelectElement>('.track-select')
+    select.replaceChildren(...this.tracks.map(track => {
+      const option = document.createElement('option')
+      option.value = track.id
+      option.textContent = track.name
+      return option
+    }))
+    select.value = this.selectedTrackId
+    this.renderTrackMeta()
+  }
+
+  private renderTrackMeta(): void {
+    const track = this.tracks.find(item => item.id === this.selectedTrackId) ?? this.tracks[0]
+    if (!track || !this.root.querySelector('.track-stars')) return
+    const stars = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
+    this.q('.track-stars').textContent = stars
+    this.q('.track-stars').setAttribute('aria-label', this.i18n.t('menu.track.stars', { difficulty: track.difficulty }))
+    this.q('.track-difficulty').textContent = `${track.difficulty}/5`
   }
 
   /** Update a HUD text slot only when it changed. Values are plain text, never HTML. */
@@ -421,6 +475,11 @@ export class Ui {
     <label class="room-row"><span data-i18n="menu.room"></span>
       <input data-nav class="room-input" type="text" maxlength="8" autocomplete="off" spellcheck="false" autocapitalize="characters" data-i18n-placeholder="menu.room.placeholder">
     </label>
+    <div class="track-picker">
+      <label for="track-select" data-i18n="menu.track"></label>
+      <select data-nav class="track-select" id="track-select" aria-label="타임어택 코스"></select>
+      <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span></div>
+    </div>
     <nav class="menu">
       <button data-nav class="btn btn-primary" data-action="play"><span data-i18n="menu.play"></span></button>
       <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
@@ -429,6 +488,24 @@ export class Ui {
     <p class="title-note" data-i18n="menu.note"></p>
   </div>
   <footer class="bottom-bar"><div class="prompts"></div><small data-i18n="credits.fonts"></small></footer>
+</section>
+
+<section class="screen screen-results screen-modal" data-screen="results">
+  <div class="modal result-panel">
+    <p class="result-eyebrow" data-i18n="result.complete"></p>
+    <h2 class="modal-title" data-i18n="result.title"></h2>
+    <p class="result-track"></p>
+    <p class="result-stars"></p>
+    <div class="result-times">
+      <div><span data-i18n="result.total"></span><b data-slot="result-total"></b></div>
+      <div><span data-i18n="result.bestLap"></span><b data-slot="result-best"></b></div>
+    </div>
+    <nav class="menu menu-row">
+      <button data-nav class="btn btn-primary" data-action="retry"><span data-i18n="result.retry"></span></button>
+      <button data-nav class="btn" data-action="leave"><span data-i18n="menu.back"></span></button>
+    </nav>
+  </div>
+  <footer class="bottom-bar"><div class="prompts"></div></footer>
 </section>
 
 <section class="screen screen-hud" data-screen="hud">

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import rulesJson from '../shared/rules.json'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
 import { IDLE_INPUT, OwnCar, speedKmh, type CarInput } from '../src/game/localCar'
+import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 
 const track = new Track(DEFAULT_TRACK)
 const rules = rulesJson.car
@@ -96,12 +97,51 @@ describe('own car', () => {
     expect(Math.abs(drifting.lateral)).toBeGreaterThan(grippedLateral * 1.5)
   })
 
+  it('stores drift charge and requires a fresh boost press to spend it', () => {
+    const wide = wideTrack()
+    const car = new OwnCar()
+    const start = wide.pointAt(0, 0)
+    car.place(start.x, start.z, start.yaw)
+    for (let t = 0; t < 0.8; t += STEP) car.step(STEP, throttle(1, true), wide, rules)
+    expect(car.driftCharge).toBeGreaterThan(0.35)
+
+    for (let t = 0; t < 0.1; t += STEP) car.step(STEP, throttle(), wide, rules)
+    expect(car.driftCharge).toBe(0)
+    expect(car.boostCharge).toBeGreaterThan(0.35)
+
+    const speedBeforeBoost = car.forward
+    car.step(STEP, { ...throttle(), boost: true }, wide, rules)
+    const remaining = car.boostRemaining
+    expect(car.boostCharge).toBe(0)
+    expect(remaining).toBeGreaterThan(1)
+    for (let t = 0; t < 0.3; t += STEP) car.step(STEP, { ...throttle(), boost: true }, wide, rules)
+    expect(car.boostRemaining).toBeLessThan(remaining)
+    expect(car.boostRemaining).toBeGreaterThan(0)
+    expect(car.forward).toBeGreaterThan(speedBeforeBoost + 3)
+  })
+
   it('keeps the car inside the walls and reports the hit', () => {
     const car = onGrid(track.halfWidth + 4)
     const wall = car.step(STEP, IDLE_INPUT, track, rules)
     expect(wall).toBeGreaterThanOrEqual(0)
     const near = track.nearest(car.x, car.z)
     expect(Math.abs(near.lateral)).toBeLessThanOrEqual(track.halfWidth - rules.carRadius + 1e-6)
+  })
+
+  it('prevents high-speed boundary penetration on every time-attack circuit', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      const sample = course.samples[Math.floor(course.samples.length * 0.17)]
+      const limit = course.halfWidth - rules.carRadius
+      const yaw = Math.atan2(sample.rx, sample.rz)
+      const car = new OwnCar()
+      car.place(sample.x + sample.rx * (limit - 0.25), sample.z + sample.rz * (limit - 0.25), yaw)
+      car.vx = Math.sin(yaw) * rules.maxSpeed
+      car.vz = Math.cos(yaw) * rules.maxSpeed
+      car.forward = rules.maxSpeed
+      car.step(0.05, IDLE_INPUT, course, rules)
+      expect(Math.abs(course.nearest(car.x, car.z).lateral), data.id).toBeLessThanOrEqual(limit + 1e-6)
+    }
   })
 
   it('loses speed into a wall instead of gaining it', () => {

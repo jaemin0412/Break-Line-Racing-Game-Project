@@ -12,6 +12,7 @@ export type TrackData = {
 }
 
 export type TrackPoint = { x: number; z: number }
+export type TrackNearest = { index: number; distance: number; lateral: number; cx: number; cz: number; rx: number; rz: number }
 
 /** One arc-length sample of the centreline, one metre apart. */
 export type TrackSample = {
@@ -128,23 +129,47 @@ export class Track {
     }
   }
 
-  /** Index of the nearest centreline sample, plus the signed lateral offset (right positive). */
-  nearest(x: number, z: number): { index: number; distance: number; lateral: number } {
+  /** Closest point on any centreline segment, plus its signed lateral offset (right positive). */
+  nearest(x: number, z: number): TrackNearest {
     const samples = this.samples
     let best = 0
+    let bestX = samples[0].x
+    let bestZ = samples[0].z
+    let bestRx = samples[0].rx
+    let bestRz = samples[0].rz
+    let bestLateral = 0
+    let bestT = 0
     let bestDistance = Infinity
     for (let i = 0; i < samples.length; i += 1) {
-      const dx = x - samples[i].x
-      const dz = z - samples[i].z
-      const distance = dx * dx + dz * dz
+      const a = samples[i]
+      const b = samples[(i + 1) % samples.length]
+      const dx = b.x - a.x
+      const dz = b.z - a.z
+      const lengthSquared = dx * dx + dz * dz
+      const t = lengthSquared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0
+      const cx = a.x + dx * t
+      const cz = a.z + dz * t
+      const segmentLength = Math.max(1e-9, Math.sqrt(lengthSquared))
+      const tx = dx / segmentLength
+      const tz = dz / segmentLength
+      const rx = tz
+      const rz = -tx
+      const ox = x - cx
+      const oz = z - cz
+      const distance = ox * ox + oz * oz
       if (distance < bestDistance) {
         bestDistance = distance
         best = i
+        bestX = cx
+        bestZ = cz
+        bestRx = rx
+        bestRz = rz
+        bestLateral = ox * rx + oz * rz
+        bestT = t
       }
     }
-    const sample = samples[best]
-    const lateral = (x - sample.x) * sample.rx + (z - sample.z) * sample.rz
-    return { index: best, distance: Math.sqrt(bestDistance), lateral }
+    const index = bestT < 0.5 ? best : (best + 1) % samples.length
+    return { index, distance: Math.sqrt(bestDistance), lateral: bestLateral, cx: bestX, cz: bestZ, rx: bestRx, rz: bestRz }
   }
 
   distanceToCenter(x: number, z: number): number {

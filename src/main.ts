@@ -11,6 +11,7 @@ import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
 import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
 import { Ui, type NetStatus } from './ui/ui'
 import { DEFAULT_TRACK } from './game/track'
+import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestLap, recordBestLap } from './game/timeAttackRecord'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
@@ -35,6 +36,7 @@ async function boot(): Promise<void> {
   // so connection failures before the first welcome still show their status and an exit.
   let active = false
   let welcomed = false
+  let timeAttackTrackId = DEFAULT_TRACK.id
   let lastSeq = -1
   let poseSeq = 0
   let lastPoseAt = 0
@@ -148,8 +150,10 @@ async function boot(): Promise<void> {
 
   const ui = new Ui(i18n, save, audio, input, {
     play,
-    timeAttack: () => {
+    timeAttack: trackId => {
       if (!game) return
+      const track = getTimeAttackTrack(trackId)
+      timeAttackTrackId = track.id
       connection.stop()
       welcomed = false
       active = true
@@ -157,7 +161,7 @@ async function boot(): Promise<void> {
       status = 'online'
       audio.unlock()
       audio.startMusic()
-      game.startTimeAttack(readBestLap(DEFAULT_TRACK.id))
+      game.startTimeAttack(track, readBestLap(track.id))
       ui.show('hud')
     },
     menu: open => {
@@ -183,7 +187,7 @@ async function boot(): Promise<void> {
       applySettings(save.data)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
-  })
+  }, TIME_ATTACK_TRACKS)
   ui.show('boot')
   ui.setRoom(room)
   applySettings(save.data)
@@ -211,7 +215,8 @@ async function boot(): Promise<void> {
     },
     contact: round => { connection.send(JSON.stringify({ type: 'contact', round })) },
     timeAttackStart: () => ui.go(),
-    timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(DEFAULT_TRACK.id, lapMs)),
+    timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(timeAttackTrackId, lapMs)),
+    timeAttackFinish: totalMs => ui.showTimeAttackResults(timeAttackTrackId, totalMs, game?.timeAttackBestLapMs ?? 0),
   })
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {
@@ -223,13 +228,14 @@ async function boot(): Promise<void> {
   const g = game
 
   const driving = (): CarInput => {
-    if (ui.screen !== 'hud') return { throttle: 0, brake: 0, steer: 0, handbrake: false }
+    if (ui.screen !== 'hud') return { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false }
     const y = input.move.y
     return {
       throttle: Math.max(0, y),
       brake: Math.max(0, -y),
       steer: input.move.x,
       handbrake: input.held('handbrake'),
+      boost: input.held('boost'),
     }
   }
 
@@ -263,6 +269,7 @@ async function boot(): Promise<void> {
           timeMs: g.raceTimeMs,
           bestLapMs: g.timeAttackBestLapMs,
           driftCharge: g.driftCharge,
+          boostCharge: g.boostCharge,
           drifting: g.drifting,
           boosting: g.boosting,
         })

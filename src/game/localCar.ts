@@ -4,11 +4,12 @@ import type { Track } from './track'
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
 export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
 
-export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean }
-export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false }
+export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; boost: boolean }
+export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false }
 
 /** Longest step the own car takes at once, so a resumed tab does not jump. */
 const MAX_STEP = 0.05
+const MAX_SUBSTEP = 1 / 120
 
 /**
  * The player's own car. This client owns its movement: input acts immediately, the car slides on
@@ -31,13 +32,16 @@ export class OwnCar implements Motion {
   lateral = 0
   /** Distance driven since the race started, in metres. */
   distance = 0
-  /** A charged drift releases into a short arcade-style mini turbo. */
+  /** Charge accumulated during the current drift. */
   driftCharge = 0
+  /** Stored drift charge, spent by an explicit boost press. */
+  boostCharge = 0
   boostRemaining = 0
   drifting = false
+  private boostWasHeld = false
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostRemaining: 0, drifting: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostRemaining: 0, drifting: false, boostWasHeld: false })
   }
 
   /** Applies a server-approved position correction and collision impulse. */
@@ -61,7 +65,14 @@ export class OwnCar implements Motion {
   step(seconds: number, input: CarInput, track: Track, rules: CarRules): number {
     const dt = Math.min(Math.max(seconds, 0), MAX_STEP)
     if (dt <= 0) return 0
+    const count = Math.max(1, Math.ceil(dt / MAX_SUBSTEP))
+    const substep = dt / count
+    let wall = 0
+    for (let i = 0; i < count; i += 1) wall = Math.max(wall, this.stepSubstep(substep, input, track, rules))
+    return wall
+  }
 
+  private stepSubstep(dt: number, input: CarInput, track: Track, rules: CarRules): number {
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
     let vf = this.vx * sin + this.vz * cos
@@ -81,21 +92,31 @@ export class OwnCar implements Motion {
       const drop = rules.rolling * dt
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
-    // Drift is a deliberate arcade action: hold Space while steering at speed to break rear grip.
+    // Space + steering breaks rear grip; release transfers a full drift charge into the boost meter.
     const wasDrifting = this.drifting
     this.drifting = input.handbrake && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
     if (this.drifting) {
       this.driftCharge = Math.min(1, this.driftCharge + dt * 0.95)
     } else {
-      if (wasDrifting && this.driftCharge >= 0.42) this.boostRemaining = Math.max(this.boostRemaining, 0.62)
-      this.driftCharge = Math.max(0, this.driftCharge - dt * 2.5)
+      if (wasDrifting && this.driftCharge >= 0.35) {
+        this.boostCharge = Math.min(1, this.boostCharge + this.driftCharge)
+        this.driftCharge = 0
+      } else {
+        this.driftCharge = Math.max(0, this.driftCharge - dt * 2.5)
+      }
     }
-    if (this.boostRemaining > 0) {
-      vf += 15 * dt
+    if (input.boost && !this.boostWasHeld && this.boostCharge >= 0.35 && this.boostRemaining <= 0) {
+      this.boostRemaining = 0.85 + this.boostCharge * 0.8
+      this.boostCharge = 0
+    }
+    this.boostWasHeld = input.boost
+    const boostActive = this.boostRemaining > 0
+    if (boostActive) {
+      vf += 22 * dt
       this.boostRemaining = Math.max(0, this.boostRemaining - dt)
     }
-    // A brief mini-turbo may exceed the normal cap, but only while its timer is active.
-    const maxForward = rules.maxSpeed * (this.boostRemaining > 0 ? 1.14 : 1)
+    // A discrete turbo may exceed the normal cap, but cannot retrigger while its button is held.
+    const maxForward = rules.maxSpeed * (boostActive ? 1.24 : 1)
     vf = Math.min(maxForward, Math.max(-rules.maxReverse, vf))
 
     // Back to world velocity, then steer the chassis.
@@ -133,15 +154,14 @@ export class OwnCar implements Motion {
     const limit = Math.max(0.5, track.halfWidth - rules.carRadius)
     const overshoot = Math.abs(near.lateral) - limit
     if (overshoot <= 0) return 0
-    const sample = track.samples[near.index]
     const side = Math.sign(near.lateral) || 1
-    this.x -= sample.rx * side * overshoot
-    this.z -= sample.rz * side * overshoot
-    const outward = (this.vx * sample.rx + this.vz * sample.rz) * side
+    this.x = near.cx + near.rx * side * limit
+    this.z = near.cz + near.rz * side * limit
+    const outward = (this.vx * near.rx + this.vz * near.rz) * side
     if (outward > 0) {
       // Remove the outward component, add a small bounce, and scrub speed along the wall.
-      this.vx -= sample.rx * side * outward * 1.25
-      this.vz -= sample.rz * side * outward * 1.25
+      this.vx -= near.rx * side * outward * 1.25
+      this.vz -= near.rz * side * outward * 1.25
       this.vx *= 0.94
       this.vz *= 0.94
     }

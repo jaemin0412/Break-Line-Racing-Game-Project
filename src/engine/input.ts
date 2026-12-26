@@ -4,11 +4,12 @@
  *
  * Call `endFrame()` once per rendered frame after gameplay consumed edge-triggered presses.
  */
-export type Action = 'handbrake' | 'reset' | 'pause' | 'confirm' | 'back'
+export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'confirm' | 'back'
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
 const KEY_BINDINGS: Record<Action, string[]> = {
   handbrake: ['Space'],
+  boost: ['ShiftLeft', 'ShiftRight'],
   reset: ['KeyR'],
   pause: ['Escape', 'KeyP'],
   confirm: ['Enter', 'NumpadEnter'],
@@ -17,7 +18,7 @@ const KEY_BINDINGS: Record<Action, string[]> = {
 }
 const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyD', 'ArrowLeft'], right: ['KeyA', 'ArrowRight'] }
 // Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, RT=7, Start=9, L3=10.
-const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2], reset: [3], pause: [9], confirm: [0], back: [1] }
+const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2], boost: [5], reset: [3], pause: [9], confirm: [0], back: [1] }
 
 export class Input {
   /** Movement intent in [-1, 1]: x = steer right, y = throttle forward / brake back. */

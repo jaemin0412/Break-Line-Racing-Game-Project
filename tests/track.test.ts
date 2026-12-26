@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
+import { TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
 
 const track = new Track(DEFAULT_TRACK)
 
@@ -44,6 +45,19 @@ describe('track sampling', () => {
       expect(track.distanceToCheckpoint(a.x, a.z, i)).toBeCloseTo(0, 6)
     }
   })
+
+  it('provides five two-lap time-attack tracks with one star level each', () => {
+    expect(TIME_ATTACK_TRACKS.map(item => item.difficulty)).toEqual([1, 2, 3, 4, 5])
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      expect(course.laps, data.id).toBe(2)
+      expect(course.checkpoints, data.id).toBe(12)
+      expect(course.length, data.id).toBeGreaterThan(700)
+      expect(course.length, data.id).toBeLessThan(1400)
+      expect(timeAttackMaxSpeed(data), data.id).toBeGreaterThanOrEqual(14)
+      expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(26)
+    }
+  })
 })
 
 describe('track queries', () => {
@@ -54,6 +68,22 @@ describe('track queries', () => {
     expect(near.distance).toBeCloseTo(5, 1)
     expect(track.samples[near.index].s).toBeGreaterThan(115)
     expect(track.samples[near.index].s).toBeLessThan(125)
+  })
+
+  it('projects onto the nearest segment rather than snapping to a one-metre sample', () => {
+    const a = track.samples[150]
+    const b = track.samples[151]
+    const dx = b.x - a.x
+    const dz = b.z - a.z
+    const length = Math.hypot(dx, dz)
+    const rx = dz / length
+    const rz = -dx / length
+    const x = (a.x + b.x) / 2 + rx * 7
+    const z = (a.z + b.z) / 2 + rz * 7
+    const near = track.nearest(x, z)
+    expect(near.distance).toBeCloseTo(7, 3)
+    expect(near.lateral).toBeCloseTo(7, 3)
+    expect(Math.hypot(x - (near.cx + near.rx * near.lateral), z - (near.cz + near.rz * near.lateral))).toBeLessThan(1e-6)
   })
 
   it('wraps arc length and keeps the heading along the track', () => {

@@ -9,6 +9,7 @@ import { CONFIG } from './config'
 import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { RemoteCar } from './remoteCar'
 import { DEFAULT_TRACK, Track } from './track'
+import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
 import rulesJson from '../../shared/rules.json'
 
@@ -19,6 +20,7 @@ export type GameHooks = {
   contact(round: number): void
   timeAttackStart(): void
   timeAttackLap(lapMs: number): void
+  timeAttackFinish(totalMs: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
 export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; urgent: boolean }
@@ -28,12 +30,15 @@ const GRID_OFFSETS = [-24, -31]
 const GRID_LANES = [3.6, -3.6]
 /** A checkpoint counts when the car passes this close to its centre. */
 const CHECKPOINT_REACH = 14
-const TIME_ATTACK_RULES: Rules = {
-  track: {
-    id: DEFAULT_TRACK.id, name: DEFAULT_TRACK.name, width: DEFAULT_TRACK.width,
-    laps: DEFAULT_TRACK.laps, checkpoints: DEFAULT_TRACK.checkpoints, points: DEFAULT_TRACK.points,
-  },
-  ...(rulesJson as Omit<Rules, 'track'>),
+function timeAttackRules(data: TimeAttackTrack): Rules {
+  return {
+    ...(rulesJson as Omit<Rules, 'track'>),
+    car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) },
+    track: {
+      id: data.id, name: data.name, width: data.width, laps: data.laps,
+      checkpoints: data.checkpoints, points: data.points,
+    },
+  }
 }
 
 export function gridFor(track: Track): Record<Seat, GridPoint> {
@@ -78,8 +83,10 @@ export class Game {
   private timeAttackCountdownMs = 0
   private timeAttackElapsedMs = 0
   private timeAttackLapStartedMs = 0
+  private timeAttackStartCrossed = false
   private timeAttackBestMs = 0
   private timeAttackPaused = false
+  private timeAttackFinished = false
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks) {
     this.track = new Track(DEFAULT_TRACK)
@@ -104,7 +111,7 @@ export class Game {
 
   /** Displayed lap: 1..laps while racing, `laps` once finished. */
   get lapNumber(): number {
-    if (this.mode === 'time-attack') return Math.max(1, this.progress.lap)
+    if (this.mode === 'time-attack') return Math.min(this.track.laps, Math.max(1, this.progress.lap + 1))
     return Math.min(this.track.laps, Math.max(1, this.progress.lap))
   }
 
@@ -113,7 +120,7 @@ export class Game {
   }
 
   get raceTimeMs(): number {
-    if (this.mode === 'time-attack') return Math.max(0, this.timeAttackElapsedMs - this.timeAttackLapStartedMs)
+    if (this.mode === 'time-attack') return this.timeAttackFinished ? this.finalTime : Math.max(0, this.timeAttackElapsedMs - this.timeAttackLapStartedMs)
     if (this.finalTime > 0) return this.finalTime
     if (this.state?.phase === 'live' && this.raceStartedAt > 0) return performance.now() - this.raceStartedAt
     return this.raceElapsed
@@ -140,21 +147,25 @@ export class Game {
   get timeAttackBestLapMs(): number { return this.timeAttackBestMs }
 
   get driftCharge(): number { return this.own.driftCharge }
+  get boostCharge(): number { return this.own.boostCharge }
   get drifting(): boolean { return this.own.drifting }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
 
-  startTimeAttack(bestLapMs: number): void {
+  startTimeAttack(trackData: TimeAttackTrack, bestLapMs: number): void {
     this.mode = 'time-attack'
     this.role = 'p1'
     this.state = null
-    this.rules = TIME_ATTACK_RULES
+    this.rules = timeAttackRules(trackData)
+    this.rebuild(this.rules)
     this.round = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
-    this.timeAttackCountdownMs = TIME_ATTACK_RULES.countdown_ms
+    this.timeAttackCountdownMs = this.rules.countdown_ms
     this.timeAttackElapsedMs = 0
     this.timeAttackLapStartedMs = 0
+    this.timeAttackStartCrossed = false
     this.timeAttackBestMs = bestLapMs
     this.timeAttackPaused = false
+    this.timeAttackFinished = false
     this.finalTime = 0
     this.placeAll()
     this.cam.snapTo(this.grid.p1)
@@ -174,7 +185,7 @@ export class Game {
     this.finalTime = 0
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
-    if (message.rules.track.id !== this.track.id) this.rebuild(message.rules)
+    if (message.rules.track.id !== this.track.id || message.rules.track.laps !== this.track.laps || message.rules.track.width !== this.track.width) this.rebuild(message.rules)
     this.grid = message.grid
     this.placeAll()
     this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
@@ -249,6 +260,7 @@ export class Game {
     this.rules = null
     this.timeAttackPaused = false
     this.timeAttackCountdownMs = 0
+    this.timeAttackFinished = false
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.finalTime = 0
     this.raceStartedAt = 0
@@ -347,7 +359,7 @@ export class Game {
   }
 
   private ownsLiveCar(): boolean {
-    if (this.mode === 'time-attack') return this.timeAttackCountdownMs <= 0 && !this.timeAttackPaused
+    if (this.mode === 'time-attack') return this.timeAttackCountdownMs <= 0 && !this.timeAttackPaused && !this.timeAttackFinished
     const state = this.state
     if (!state || this.role === 'spectator' || state.phase !== 'live') return false
     const seat = state.seats[this.role]
@@ -372,7 +384,8 @@ export class Game {
   }
 
   private stepTimeAttack(seconds: number): void {
-    if (this.timeAttackPaused) return
+    if (this.timeAttackPaused || this.timeAttackFinished) return
+    this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
     if (this.timeAttackCountdownMs > 0) {
       this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
       if (this.timeAttackCountdownMs === 0) {
@@ -393,19 +406,31 @@ export class Game {
   }
 
   private updateTimeAttackProgress(): void {
+    if (this.timeAttackFinished) return
     const next = (this.progress.cp + 1) % this.track.checkpoints
     if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
     this.progress.cp = next
     this.urgent = true
     if (next !== 0) return
-    if (this.progress.lap > 0) {
-      const lapMs = this.timeAttackElapsedMs - this.timeAttackLapStartedMs
-      if (lapMs > 0) {
-        this.hooks.timeAttackLap(lapMs)
-        this.audio.play('lap')
-      }
+    if (!this.timeAttackStartCrossed) {
+      this.timeAttackStartCrossed = true
+      this.timeAttackLapStartedMs = this.timeAttackElapsedMs
+      return
+    }
+    const lapMs = this.timeAttackElapsedMs - this.timeAttackLapStartedMs
+    if (lapMs > 0) {
+      this.hooks.timeAttackLap(lapMs)
+      this.audio.play('lap')
     }
     this.progress.lap += 1
+    if (this.progress.lap >= this.track.laps) {
+      this.timeAttackFinished = true
+      this.finalTime = this.timeAttackElapsedMs
+      this.audio.play('finish')
+      this.audio.stopEngine()
+      this.hooks.timeAttackFinish(this.finalTime)
+      return
+    }
     this.timeAttackLapStartedMs = this.timeAttackElapsedMs
   }
 

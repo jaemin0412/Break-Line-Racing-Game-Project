@@ -52,6 +52,22 @@ try {
   page.on('websocket', socket => sockets.push(socket.url()))
   await page.goto(origin)
   await page.waitForSelector('.screen-title.is-active', { timeout: 30_000 })
+  const gamepadBefore = await page.locator('.track-select').inputValue()
+  await page.evaluate(`(() => {
+    const pad = { connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
+    Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
+    window.__smokeGamepad = pad
+    document.querySelector('.track-select').focus()
+  })()`)
+  await page.evaluate('window.__smokeGamepad.axes[0] = 1')
+  await page.waitForFunction(`document.querySelector('.track-select').value !== ${JSON.stringify(gamepadBefore)}`, null, { timeout: 3000 })
+  await page.evaluate('window.__smokeGamepad.axes[0] = 0')
+  await page.waitForTimeout(260)
+  await page.evaluate('window.__smokeGamepad.axes[0] = -1')
+  await page.waitForFunction(`document.querySelector('.track-select').value === ${JSON.stringify(gamepadBefore)}`, null, { timeout: 3000 })
+  await page.evaluate('window.__smokeGamepad.axes[0] = 0')
+  await page.waitForTimeout(260)
+  await page.selectOption('.track-select', 'sunset-coast')
   await page.click('[data-action="time-attack"]')
   await page.waitForFunction("window.__game?.game?.mode === 'time-attack'")
   await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 6_000 })
@@ -64,16 +80,49 @@ try {
     z: window.__game.game.own.z,
     speed: window.__game.game.speedKmh,
     mode: window.__game.game.mode,
+    trackId: window.__game.game.track.id,
     connection: window.__game.connection.state,
     best: document.querySelector('[data-slot="best"]').textContent,
     hudMode: document.querySelector('.screen-hud').dataset.mode,
   })`)
-  if (result.mode !== 'time-attack' || result.hudMode !== 'time-attack') throw new Error(`solo mode did not enter: ${JSON.stringify(result)}`)
+  if (result.mode !== 'time-attack' || result.hudMode !== 'time-attack' || result.trackId !== 'sunset-coast') throw new Error(`solo mode or selected track did not enter: ${JSON.stringify(result)}`)
   if (result.connection !== 'stopped' || sockets.length !== 0) throw new Error(`time attack opened a network connection: ${JSON.stringify({ result, sockets })}`)
   if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 3) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
   if (!result.best) throw new Error('time-attack best-lap HUD is missing')
+  const finish = await page.evaluate(`(() => {
+    const { game, ui } = window.__game
+    game.timeAttackElapsedMs = 0
+    game.timeAttackLapStartedMs = 0
+    game.progress = { lap: 0, cp: game.track.checkpoints - 1 }
+    game.timeAttackStartCrossed = false
+    let lapAfterOne = 0
+    for (let i = 0; i <= game.track.checkpoints * 2; i += 1) {
+      const next = (game.progress.cp + 1) % game.track.checkpoints
+      const checkpoint = game.track.checkpoint(next)
+      game.own.x = checkpoint.x
+      game.own.z = checkpoint.z
+      game.timeAttackElapsedMs += i === 0 ? 2000 : 5000
+      game.updateTimeAttackProgress()
+      if (i === game.track.checkpoints) lapAfterOne = game.lapNumber
+    }
+    return {
+      screen: ui.screen,
+      finished: game.timeAttackFinished,
+      lap: game.lapNumber,
+      lapAfterOne,
+      total: document.querySelector('[data-slot="result-total"]').textContent,
+      best: document.querySelector('[data-slot="result-best"]').textContent,
+    }
+  })()`)
+  if (!finish.finished || finish.screen !== 'results' || finish.lap !== 2 || finish.lapAfterOne !== 2 || finish.total !== '2:02.00' || finish.best !== '1:00.00') {
+    throw new Error(`two-lap finish/results failed: ${JSON.stringify(finish)}`)
+  }
+  await page.click('[data-action="retry"]')
+  await page.waitForFunction("window.__game?.game?.timeAttackFinished === false && window.__game?.ui?.screen === 'hud'")
+  const retryTrack = await page.evaluate('window.__game.game.track.id')
+  if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
   if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
-  console.log('time-attack smoke: OK — solo race started, car moved, lap HUD rendered, and no network connection was opened')
+  console.log('time-attack smoke: OK — selected track ran offline, two laps produced results, and retry kept the track')
 } finally {
   await browser?.close().catch(() => {})
   await new Promise(resolveClose => server.close(() => resolveClose()))
