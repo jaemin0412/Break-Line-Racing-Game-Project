@@ -10,6 +10,9 @@ export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake
 /** Longest step the own car takes at once, so a resumed tab does not jump. */
 const MAX_STEP = 0.05
 const MAX_SUBSTEP = 1 / 120
+const DRIFT_CHARGE_RATE = 3.5
+const MIN_DRIFT_RELEASE_CHARGE = 0.15
+const MIN_BOOST_CHARGE = 0.15
 
 /**
  * The player's own car. This client owns its movement: input acts immediately, the car slides on
@@ -38,10 +41,9 @@ export class OwnCar implements Motion {
   boostCharge = 0
   boostRemaining = 0
   drifting = false
-  private boostWasHeld = false
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostRemaining: 0, drifting: false, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostRemaining: 0, drifting: false })
   }
 
   /** Applies a server-approved position correction and collision impulse. */
@@ -92,24 +94,24 @@ export class OwnCar implements Motion {
       const drop = rules.rolling * dt
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
-    // Space + steering breaks rear grip; release transfers a full drift charge into the boost meter.
+    // A brief handbrake drift charges quickly; releasing it transfers the charge into the boost meter.
     const wasDrifting = this.drifting
     this.drifting = input.handbrake && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
     if (this.drifting) {
-      this.driftCharge = Math.min(1, this.driftCharge + dt * 0.95)
+      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE)
     } else {
-      if (wasDrifting && this.driftCharge >= 0.35) {
+      if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
         this.boostCharge = Math.min(1, this.boostCharge + this.driftCharge)
         this.driftCharge = 0
       } else {
         this.driftCharge = Math.max(0, this.driftCharge - dt * 2.5)
       }
     }
-    if (input.boost && !this.boostWasHeld && this.boostCharge >= 0.35 && this.boostRemaining <= 0) {
+    // Holding boost automatically spends each new charge once the previous boost ends.
+    if (input.boost && this.boostCharge >= MIN_BOOST_CHARGE && this.boostRemaining <= 0) {
       this.boostRemaining = 0.85 + this.boostCharge * 0.8
       this.boostCharge = 0
     }
-    this.boostWasHeld = input.boost
     const boostActive = this.boostRemaining > 0
     if (boostActive) {
       vf += 22 * dt

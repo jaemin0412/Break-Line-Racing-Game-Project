@@ -54,8 +54,8 @@ describe('track sampling', () => {
       expect(course.checkpoints, data.id).toBe(12)
       expect(course.length, data.id).toBeGreaterThan(700)
       expect(course.length, data.id).toBeLessThan(1400)
-      expect(timeAttackMaxSpeed(data), data.id).toBeGreaterThanOrEqual(14)
-      expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(26)
+      expect(timeAttackMaxSpeed(data), data.id).toBeGreaterThanOrEqual(28)
+      expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(52)
     }
   })
 })

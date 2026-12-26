@@ -44,11 +44,12 @@ describe('own car', () => {
   })
 
   it('reaches a top speed set by the server rules', () => {
+    expect(rules.maxSpeed).toBe(92)
     const wide = wideTrack()
     const car = new OwnCar()
     const start = wide.pointAt(0, 0)
     car.place(start.x, start.z, start.yaw)
-    for (let t = 0; t < 12; t += STEP) car.step(STEP, throttle(), wide, rules)
+    for (let t = 0; t < 8; t += STEP) car.step(STEP, throttle(), wide, rules)
     expect(car.forward).toBeGreaterThan(rules.maxSpeed * 0.9)
     expect(car.forward).toBeLessThanOrEqual(rules.maxSpeed)
   })
@@ -97,7 +98,7 @@ describe('own car', () => {
     expect(Math.abs(drifting.lateral)).toBeGreaterThan(grippedLateral * 1.5)
   })
 
-  it('stores drift charge and requires a fresh boost press to spend it', () => {
+  it('stores drift charge and spends it when boost is pressed', () => {
     const wide = wideTrack()
     const car = new OwnCar()
     const start = wide.pointAt(0, 0)
@@ -118,6 +119,28 @@ describe('own car', () => {
     expect(car.boostRemaining).toBeLessThan(remaining)
     expect(car.boostRemaining).toBeGreaterThan(0)
     expect(car.forward).toBeGreaterThan(speedBeforeBoost + 3)
+  })
+
+  it('charges from a brief drift and automatically boosts again while the boost key stays held', () => {
+    const wide = wideTrack()
+    const car = new OwnCar()
+    const start = wide.pointAt(0, 0)
+    car.place(start.x, start.z, start.yaw)
+    for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
+
+    const holdingBoost = { ...throttle(), boost: true }
+    for (let t = 0; t < 0.12; t += STEP) car.step(STEP, { ...holdingBoost, steer: 0.25, handbrake: true }, wide, rules)
+    expect(car.driftCharge).toBeGreaterThan(0.35)
+    car.step(STEP, holdingBoost, wide, rules)
+    expect(car.boostRemaining).toBeGreaterThan(0)
+
+    for (let t = 0; t < 1.5; t += STEP) car.step(STEP, holdingBoost, wide, rules)
+    expect(car.boostRemaining).toBe(0)
+
+    for (let t = 0; t < 0.12; t += STEP) car.step(STEP, { ...holdingBoost, steer: 0.25, handbrake: true }, wide, rules)
+    car.step(STEP, holdingBoost, wide, rules)
+    expect(car.boostRemaining).toBeGreaterThan(0)
+    expect(car.boostCharge).toBe(0)
   })
 
   it('keeps the car inside the walls and reports the hit', () => {

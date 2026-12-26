@@ -18,8 +18,9 @@ export function getTimeAttackTrack(id: string): TimeAttackTrack {
   return TIME_ATTACK_TRACKS.find(track => track.id === id) ?? TIME_ATTACK_TRACKS[0]
 }
 
-/** Scales solo top speed with circuit length so ordinary laps stay near the one-minute target. */
+/** Doubles the existing per-course top speed while preserving its length-based scaling. */
 export function timeAttackMaxSpeed(track: TimeAttackTrack): number {
   const length = new Track(track).length
-  return Math.round(Math.min(26, Math.max(14, (length / 60) * 1.15)) * 10) / 10
+  const previousSpeed = Math.round(Math.min(26, Math.max(14, (length / 60) * 1.15)) * 10) / 10
+  return previousSpeed * 2
 }
