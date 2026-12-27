@@ -145,6 +145,13 @@ describe('pose', () => {
     expect((decode(pose(), ROOM, 0) as Pose).seat).toBe('p2')
   })
 
+  it('accepts an optional boolean boost effect flag and rejects other types', () => {
+    expect((decode(pose({ boosting: true }), ROOM, 0) as Pose).boosting).toBe(true)
+    expect((decode(pose({ boosting: false }), ROOM, 0) as Pose).boosting).toBe(false)
+    expect(decode(pose({ boosting: 'yes' }), ROOM, 0)).toBeNull()
+    expect(decode(pose(), ROOM, 0)).not.toBeNull()
+  })
+
   it('rejects values a car cannot produce', () => {
     expect(decode(pose({ vx: 900 }), ROOM, 0)).toBeNull()
     expect(decode(pose({ x: 9000 }), ROOM, 0)).toBeNull()

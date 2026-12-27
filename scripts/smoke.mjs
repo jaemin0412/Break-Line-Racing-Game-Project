@@ -88,7 +88,7 @@ try {
   await p1.screenshot({ path: join(out, 'smoke-p1-start.png') })
 
   const start = await p1.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
-  await p1.keyboard.down('KeyW')
+  await p1.keyboard.down('ArrowUp')
   await sleep(1200)
   // Read and capture while the throttle is held: the start straight is short, a wall stops the car,
   // and a screenshot of the canvas can take long enough to hide that.
@@ -99,8 +99,15 @@ try {
     hudLap: document.querySelector('.hud-lap').textContent,
   })`)
   await p1.screenshot({ path: join(out, 'smoke-p1-driving.png') })
-  await p1.keyboard.up('KeyW')
+  await p1.keyboard.up('ArrowUp')
+  // Seed one earned slot so the smoke can verify the real Ctrl action and both exhaust render paths.
+  await p1.evaluate('window.__game.game.own.boostSlots = 1')
+  await p1.keyboard.down('ControlLeft')
+  await until(p1, "window.__game.game.own.boostRemaining > 0 && window.__game.game.views.p1.boostFlames.some(flame => flame.visible)", 'the local exhaust flames')
+  await p1.screenshot({ path: join(out, 'smoke-p1-boost.png') })
+  await p1.keyboard.up('ControlLeft')
   await p2.bringToFront()
+  await until(p2, 'window.__game.game.remote.p1.boosting === true', 'the opponent boost effect')
   await sleep(200)
   const seen = await p2.evaluate('({ x: window.__game.game.remote.p1.x, z: window.__game.game.remote.p1.z })')
   await p1.bringToFront()

@@ -126,8 +126,8 @@ async function boot(): Promise<void> {
     if (!pose || nowMs - lastPoseAt < (pose.urgent ? POSE_URGENT_MS : POSE_INTERVAL_MS)) return
     const seq = poseSeq + 1
     const lat = Math.min(Math.round(Math.max(latency, 0) * 1000), MAX_LATENCY_MS)
-    const { round, x, z, vx, vz, yaw, lap, cp } = pose
-    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, yaw, lap, cp, lat }))) return
+    const { round, x, z, vx, vz, yaw, lap, cp, boosting } = pose
+    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, yaw, lap, cp, boosting, lat }))) return
     poseSeq = seq
     lastPoseAt = nowMs
     g.posted()

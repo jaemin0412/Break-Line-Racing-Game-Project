@@ -16,6 +16,12 @@ const RIM = new THREE.MeshStandardMaterial({ color: '#aebbd0', metalness: 0.9, r
 const HEAD = new THREE.MeshStandardMaterial({ color: '#fff8dd', emissive: '#fff1b8', emissiveIntensity: 2.4, toneMapped: false })
 const TAIL = new THREE.MeshStandardMaterial({ color: '#ff3654', emissive: '#ff2244', emissiveIntensity: 2.6, toneMapped: false })
 const SHADOW = new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.34, depthWrite: false })
+const BOOST_OUTER_MATERIAL = new THREE.MeshBasicMaterial({ color: '#ff6b24', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+const BOOST_CORE_MATERIAL = new THREE.MeshBasicMaterial({ color: '#d9fbff', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+const BOOST_OUTER_GEOMETRY = new THREE.ConeGeometry(0.22, 0.95, 10)
+BOOST_OUTER_GEOMETRY.rotateX(-Math.PI / 2)
+const BOOST_CORE_GEOMETRY = new THREE.ConeGeometry(0.11, 0.62, 10)
+BOOST_CORE_GEOMETRY.rotateX(-Math.PI / 2)
 
 function box(w: number, h: number, d: number, x: number, y: number, z: number, material: THREE.Material): THREE.Mesh {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material)
@@ -38,9 +44,11 @@ export class CarView {
   private readonly wheels: THREE.Mesh[] = []
   private readonly steered: THREE.Group[] = []
   private readonly puffs: DriftPuff[] = []
+  private readonly boostFlames: THREE.Mesh[] = []
   private puffClock = 0
   private puffIndex = 0
   private spin = 0
+  private boostTime = 0
 
   constructor(color: string) {
     const body = paint(color)
@@ -59,6 +67,29 @@ export class CarView {
     this.shell.add(box(1.7, 0.14, 0.42, 0, 0.32, -2.02, DARK))
     this.shell.add(box(0.1, 0.14, 2.2, 0.93, 0.32, 0, DARK))
     this.shell.add(box(0.1, 0.14, 2.2, -0.93, 0.32, 0, DARK))
+
+    const exhaustGeometry = new THREE.CylinderGeometry(0.1, 0.1, 0.22, 12)
+    exhaustGeometry.rotateX(Math.PI / 2)
+    for (const x of [-0.56, 0.56]) {
+      const exhaust = new THREE.Mesh(exhaustGeometry, DARK)
+      exhaust.position.set(x, 0.34, -2.13)
+      exhaust.castShadow = false
+      this.shell.add(exhaust)
+
+      const outer = new THREE.Mesh(BOOST_OUTER_GEOMETRY, BOOST_OUTER_MATERIAL)
+      outer.position.set(x, 0.38, -2.63)
+      outer.visible = false
+      outer.renderOrder = 2
+      this.shell.add(outer)
+      this.boostFlames.push(outer)
+
+      const core = new THREE.Mesh(BOOST_CORE_GEOMETRY, BOOST_CORE_MATERIAL)
+      core.position.set(x, 0.38, -2.48)
+      core.visible = false
+      core.renderOrder = 3
+      this.shell.add(core)
+      this.boostFlames.push(core)
+    }
 
     // Cabin is glass; the roof panel keeps the silhouette readable from above.
     this.shell.add(box(1.5, 0.44, 1.9, 0, 0.95, -0.22, GLASS))
@@ -112,7 +143,7 @@ export class CarView {
   }
 
   /** Places the car and animates wheels, steering and a little body roll. */
-  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0, y = 0, grade = 0): void {
+  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0, y = 0, grade = 0, boosting = false): void {
     this.root.position.set(x, y, z)
     this.root.rotation.y = yaw
     const speed = Math.hypot(vx, vz)
@@ -125,6 +156,18 @@ export class CarView {
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
     this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)
     this.updatePuffs(x, z, y, yaw, vx, vz, lateral, slide, seconds)
+    this.updateBoostFlames(seconds, boosting)
+  }
+
+  private updateBoostFlames(seconds: number, boosting: boolean): void {
+    this.boostTime += seconds
+    const pulse = 0.82 + 0.18 * (0.5 + 0.5 * Math.sin(this.boostTime * 42))
+    for (let i = 0; i < this.boostFlames.length; i += 1) {
+      const flame = this.boostFlames[i]
+      flame.visible = boosting
+      const layerScale = i % 2 === 0 ? pulse : 0.86 + pulse * 0.14
+      flame.scale.setScalar(layerScale)
+    }
   }
 
   private updatePuffs(x: number, z: number, y: number, yaw: number, vx: number, vz: number, lateral: number, slide: number, seconds: number): void {

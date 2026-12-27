@@ -45,7 +45,7 @@ HOST=127.0.0.1 PORT=8787 node authoritative_server.mjs
 `seats.p1`/`seats.p2`는 `connected`, `playing`, `finished`, `lap`, `cp`, `place`, `time_ms`를 담는다.
 `event.kind`는 `start`, `lap`, `finish`, `race`이며 `event.seq`로 중복 재생을 막는다.
 
-**pose** — 클라이언트가 자기 차를 보고한다. `seq`(단조 증가), `round`, `x`, `z`, `vx`, `vz`, `yaw`, `lap`, `cp`, `lat`.
+**pose** — 클라이언트가 자기 차를 보고한다. `seq`(단조 증가), `round`, `x`, `z`, `vx`, `vz`, `yaw`, `lap`, `cp`, `lat`와 선택적 boolean `boosting`(상대 차량의 배기구 효과 표시용, 물리에는 영향 없음).
 서버는 다음을 모두 만족할 때만 받아들이고, 아니면 응답 없이 버린다.
 
 - `phase`가 `live`이고 해당 좌석이 아직 달리고 있으며 `round`가 현재 경주와 같다.

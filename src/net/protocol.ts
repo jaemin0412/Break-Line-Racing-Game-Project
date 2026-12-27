@@ -89,6 +89,8 @@ export type Pose = {
   lap: number
   cp: number
   lat: number
+  /** Cosmetic only: lets other clients render the exhaust effect while this car boosts. */
+  boosting?: boolean
 }
 export type Impact = { type: 'impact'; marker: string; room: string; round: number; id: number; cars: Record<Seat, { dx: number; dz: number; dvx: number; dvz: number }> }
 export type Pong = { type: 'pong'; marker: string; room: string; t: number }
@@ -209,6 +211,7 @@ export function decode(text: string, room: string, lastSeq: number): Message | n
       && within(raw.x, WORLD_LIMIT) && within(raw.z, WORLD_LIMIT) && within(raw.vx, SPEED_LIMIT) && within(raw.vz, SPEED_LIMIT)
       && within(raw.yaw, 20) && isUint(raw.lap) && raw.lap <= 99 && isUint(raw.cp) && raw.cp <= 31
       && isUint(raw.lat) && raw.lat <= MAX_LATENCY_MS
+      && (raw.boosting === undefined || typeof raw.boosting === 'boolean')
     return valid ? (raw as Pose) : null
   }
   if (raw.type === 'impact') {

@@ -26,13 +26,14 @@ export class RemoteCar implements Motion {
   yaw = 0
   vx = 0
   vz = 0
+  boosting = false
   private last: (Motion & { at: number; lead: number; seq: number }) | null = null
   private offsetX = 0
   private offsetZ = 0
 
   /** Holds the car still at a spawn and forgets older poses. */
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, yaw, vx: 0, vz: 0, offsetX: 0, offsetZ: 0 })
+    Object.assign(this, { x, z, yaw, vx: 0, vz: 0, boosting: false, offsetX: 0, offsetZ: 0 })
     this.last = null
   }
 
@@ -45,6 +46,7 @@ export class RemoteCar implements Motion {
   push(pose: Pose, latency: number, now: number): void {
     const previous = this.last
     if (previous && pose.seq <= previous.seq) return
+    this.boosting = pose.boosting ?? false
     const shown = previous ? this.estimate(previous, now) : { x: this.x, z: this.z }
     const shownX = shown.x + (previous ? this.offsetX : 0)
     const shownZ = shown.z + (previous ? this.offsetZ : 0)

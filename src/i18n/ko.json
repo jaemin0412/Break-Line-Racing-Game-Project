@@ -9,7 +9,7 @@
   "menu.play": "경주 시작",
   "menu.timeAttack": "혼자 타임어택",
   "menu.settings": "설정",
-  "menu.note": "혼자 타임어택에 도전하거나, 방 코드로 친구와 경주하세요. W 가속 · S 브레이크 · D/← 왼쪽 · A/→ 오른쪽 · Space+조향 드리프트 충전 · Shift 슬롯 부스터(1회 2초, 최대 3개) · R 복귀",
+  "menu.note": "혼자 타임어택에 도전하거나, 방 코드로 친구와 경주하세요. W/↑ 가속 · S/↓ 브레이크 · D/← 왼쪽 · A/→ 오른쪽 · Shift+조향 드리프트 충전 · Ctrl 슬롯 부스터(1회 2초, 최대 3개) · R 복귀",
   "menu.track": "타임어택 코스",
   "menu.track.stars": "난이도 별 {difficulty}개",
   "menu.lapGuide": "2랩 완주",
@@ -32,7 +32,7 @@
   "hud.place": "{place}위",
   "hud.speed": "km/h",
   "hud.drift": "드리프트 준비",
-  "hud.boost.ready": "부스터 준비 · SHIFT",
+  "hud.boost.ready": "부스터 준비 · CTRL",
   "hud.drifting": "드리프트 충전",
   "hud.boost.charging": "부스터 슬롯 충전",
   "hud.boost.slots": "부스터 슬롯 {count}/{max}",
@@ -74,6 +74,6 @@
   "settings.off": "꺼짐",
   "prompt.select": "선택",
   "prompt.back": "뒤로",
-  "hint.move": "{keys} 가속 · D/← 왼쪽 · A/→ 오른쪽 · Space+조향 드리프트 · Shift 부스터 · R 복귀",
+  "hint.move": "{keys} 가속 · D/← 왼쪽 · A/→ 오른쪽 · Shift+조향 드리프트 · Ctrl 부스터 · R 복귀",
   "credits.fonts": "폰트 ManusCC0 (CC0 1.0)"
 }

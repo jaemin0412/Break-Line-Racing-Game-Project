@@ -8,8 +8,8 @@ export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'confirm' | 'ba
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
 const KEY_BINDINGS: Record<Action, string[]> = {
-  handbrake: ['Space'],
-  boost: ['ShiftLeft', 'ShiftRight'],
+  handbrake: ['ShiftLeft', 'ShiftRight'],
+  boost: ['ControlLeft', 'ControlRight'],
   reset: ['KeyR'],
   pause: ['Escape', 'KeyP'],
   confirm: ['Enter', 'NumpadEnter'],

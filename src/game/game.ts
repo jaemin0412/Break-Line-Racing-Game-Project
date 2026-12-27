@@ -23,7 +23,7 @@ export type GameHooks = {
   timeAttackFinish(totalMs: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
-export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; urgent: boolean }
+export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; boosting: boolean; urgent: boolean }
 
 /** Grid slots are this far behind the start line, so the first crossing is never instant. */
 const GRID_OFFSETS = [-24, -31]
@@ -246,7 +246,7 @@ export class Game {
   ownPose(): OwnPose | null {
     if (!this.state || !this.ownsLiveCar()) return null
     const { x, z, vx, vz, yaw } = this.own
-    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, urgent: this.urgent }
+    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, boosting: this.own.boostRemaining > 0, urgent: this.urgent }
   }
 
   posted(): void {
@@ -340,12 +340,12 @@ export class Game {
         if (!shown) continue
         if (seat === this.role) {
           const surface = this.track.nearest(this.own.x, this.own.z)
-          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.drifting ? Math.max(0.35, this.own.driftCharge) : 0, surface.y, surface.grade)
+          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.drifting ? Math.max(0.35, this.own.driftCharge) : 0, surface.y, surface.grade, this.own.boostRemaining > 0)
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
           const surface = this.track.nearest(car.x, car.z)
-          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, 0, frameSeconds, 0, surface.y, surface.grade)
+          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, 0, frameSeconds, 0, surface.y, surface.grade, car.boosting)
         }
       }
       const focus = this.role === 'spectator' ? this.remote.p1 : this.own
