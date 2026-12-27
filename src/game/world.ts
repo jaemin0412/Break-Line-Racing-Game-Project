@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { Track, TrackSample } from './track'
+import type { Track, TrackSample, TrackShortcut } from './track'
 
 const SKY_TOP = new THREE.Color('#0a0a24')
 const SKY_MID = new THREE.Color('#3b2360')
@@ -84,6 +84,27 @@ function bannerTexture(): THREE.CanvasTexture {
   return texture
 }
 
+function shortcutTexture(name: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 768
+  canvas.height = 160
+  const g = canvas.getContext('2d')!
+  g.fillStyle = '#071421'
+  g.fillRect(0, 0, canvas.width, canvas.height)
+  g.strokeStyle = '#38d6ff'
+  g.lineWidth = 12
+  g.strokeRect(8, 8, canvas.width - 16, canvas.height - 16)
+  g.fillStyle = '#f4fbff'
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.font = 'bold 76px system-ui, sans-serif'
+  g.fillText(name, canvas.width / 2, canvas.height / 2)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.anisotropy = 4
+  return texture
+}
+
 type StripOptions = {
   /** Lateral offsets from the centreline for the two edges, in metres. */
   from: number
@@ -95,16 +116,22 @@ type StripOptions = {
   uvLength?: number
   /** Optional per-sample colour, used for the alternating kerbs. */
   color?: (sample: TrackSample, index: number) => THREE.Color
+  /** Alternate open path samples, used by offline shortcuts. */
+  samples?: readonly TrackSample[]
+  closed?: boolean
+  /** Arc-length intervals where rails/edge details must be open for route joins. */
+  omitRanges?: readonly [number, number][]
 }
 
 /** Builds a ribbon that follows the track: road, kerb, line or wall. */
 function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
-  const { from, to, yFrom = 0.02, yTo = 0.02, uvLength = 8, color } = options
-  const samples = track.samples
+  const { from, to, yFrom = 0.02, yTo = 0.02, uvLength = 8, color, closed = true, omitRanges = [] } = options
+  const samples = options.samples ?? track.samples
   const positions: number[] = []
   const uvs: number[] = []
   const colors: number[] = []
   const indices: number[] = []
+  const segmentCount = closed ? samples.length : samples.length - 1
   for (let i = 0; i < samples.length; i += 1) {
     const sample = samples[i]
     positions.push(sample.x + sample.rx * from, sample.y + yFrom, sample.z + sample.rz * from)
@@ -114,6 +141,7 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
       const value = color(sample, i)
       colors.push(value.r, value.g, value.b, value.r, value.g, value.b)
     }
+    if (i >= segmentCount || omitRanges.some(([start, end]) => sample.s >= start && sample.s <= end)) continue
     const next = (i + 1) % samples.length
     const a0 = i * 2
     const b0 = i * 2 + 1
@@ -128,6 +156,21 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
   geometry.setIndex(indices)
   geometry.computeVertexNormals()
   return geometry
+}
+
+function shortcutJoinGaps(track: Track): [number, number][] {
+  const checkpointIds = new Set(track.shortcuts.flatMap(shortcut => [shortcut.fromCheckpoint, shortcut.toCheckpoint]))
+  const gap = 15
+  const ranges: [number, number][] = []
+  for (const checkpoint of checkpointIds) {
+    const center = (checkpoint / track.checkpoints) * track.length
+    const start = center - gap
+    const end = center + gap
+    if (start < 0) ranges.push([0, end], [track.length + start, track.length])
+    else if (end > track.length) ranges.push([start, track.length], [0, end - track.length])
+    else ranges.push([start, end])
+  }
+  return ranges
 }
 
 /**
@@ -158,9 +201,11 @@ export class World {
     this.scene.add(this.sky())
     this.scene.add(this.ground())
 
+    const joinGaps = shortcutJoinGaps(track)
+    const asphalt = new THREE.MeshStandardMaterial({ map: asphaltTexture(), roughness: 0.94, metalness: 0.02 })
     const road = new THREE.Mesh(
       strip(track, { from: -track.halfWidth, to: track.halfWidth, yFrom: 0.02, yTo: 0.02, uvLength: 9 }),
-      new THREE.MeshStandardMaterial({ map: asphaltTexture(), roughness: 0.94, metalness: 0.02 }),
+      asphalt,
     )
     road.receiveShadow = true
     this.scene.add(road)
@@ -173,6 +218,7 @@ export class World {
         to: side * (track.halfWidth - 0.04),
         yFrom: 0.035,
         yTo: 0.035,
+        omitRanges: joinGaps,
       }), lineMaterial))
     }
 
@@ -186,6 +232,7 @@ export class World {
         yFrom: 0.1,
         yTo: 0.1,
         color: (sample) => (Math.floor(sample.s / 4) % 2 ? white : red),
+        omitRanges: joinGaps,
       })
       const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 })
       const mesh = new THREE.Mesh(geometry, material)
@@ -198,8 +245,34 @@ export class World {
     const glowMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false, side: THREE.DoubleSide })
     for (const side of [-1, 1]) {
       const offset = side * (track.halfWidth + 2.1)
-      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6 }), railMaterial))
-      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6 }), glowMaterial))
+      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6, omitRanges: joinGaps }), railMaterial))
+      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6, omitRanges: joinGaps }), glowMaterial))
+    }
+
+    const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
+    for (const shortcut of track.shortcuts) {
+      const openPath = { samples: shortcut.samples, closed: false }
+      const branchRoad = new THREE.Mesh(strip(track, {
+        ...openPath, from: -track.halfWidth, to: track.halfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 9,
+      }), asphalt)
+      branchRoad.receiveShadow = true
+      this.scene.add(branchRoad)
+      for (const side of [-1, 1]) {
+        this.scene.add(new THREE.Mesh(strip(track, {
+          ...openPath,
+          from: side * (track.halfWidth - 0.85), to: side * (track.halfWidth - 0.5),
+          yFrom: 0.06, yTo: 0.06,
+        }), shortcutEdge))
+        const endGaps: [number, number][] = [[0, 9], [shortcut.length - 9, shortcut.length]]
+        const offset = side * (track.halfWidth + 2.1)
+        this.scene.add(new THREE.Mesh(strip(track, {
+          ...openPath, from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6, omitRanges: endGaps,
+        }), railMaterial))
+        this.scene.add(new THREE.Mesh(strip(track, {
+          ...openPath, from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6, omitRanges: endGaps,
+        }), glowMaterial))
+      }
+      this.scene.add(this.shortcutSign(shortcut))
     }
 
     this.startPoint = track.pointAt(0, 0)
@@ -260,6 +333,32 @@ export class World {
     mesh.position.y = -0.06
     mesh.receiveShadow = true
     return mesh
+  }
+
+  private shortcutSign(shortcut: TrackShortcut): THREE.Group {
+    const group = new THREE.Group()
+    const sample = shortcut.samples[Math.min(7, shortcut.samples.length - 1)]
+    const span = this.track.halfWidth + 1.1
+    group.position.set(sample.x, sample.y, sample.z)
+    group.rotation.y = Math.atan2(sample.tx, sample.tz)
+    const frame = new THREE.MeshStandardMaterial({ color: '#102337', roughness: 0.48, metalness: 0.4 })
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.5, 0.32), frame)
+      post.position.set(side * span, 1.75, 0)
+      post.castShadow = true
+      group.add(post)
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 0.35, 0.32, 0.48), frame)
+    beam.position.y = 3.35
+    beam.castShadow = true
+    group.add(beam)
+    const board = new THREE.Mesh(
+      new THREE.PlaneGeometry(Math.min(16, span * 2), 1.45),
+      new THREE.MeshBasicMaterial({ map: shortcutTexture(shortcut.name), side: THREE.DoubleSide, toneMapped: false }),
+    )
+    board.position.set(0, 2.55, 0.28)
+    group.add(board)
+    return group
   }
 
   private startLine(): THREE.Group {

@@ -60,8 +60,7 @@ export class OwnCar implements Motion {
   /** Puts the car back on the centreline at the nearest point, facing along the track. */
   reset(track: Track): void {
     const near = track.nearest(this.x, this.z)
-    const sample = track.samples[near.index]
-    this.place(sample.x, sample.z, Math.atan2(sample.tx, sample.tz))
+    this.place(near.cx, near.cz, Math.atan2(near.tx, near.tz))
   }
 
   /**
@@ -170,7 +169,7 @@ export class OwnCar implements Motion {
   /** Keeps the car inside the track walls; returns the outward speed that was removed. */
   private collide(track: Track, rules: CarRules): number {
     const near = track.nearest(this.x, this.z)
-    const limit = Math.max(0.5, track.halfWidth - rules.carRadius)
+    const limit = Math.max(0.5, near.halfWidth - rules.carRadius)
     const overshoot = Math.abs(near.lateral) - limit
     if (overshoot <= 0) return 0
     const side = Math.sign(near.lateral) || 1

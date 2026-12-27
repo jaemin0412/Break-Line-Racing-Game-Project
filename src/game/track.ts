@@ -11,9 +11,21 @@ export type TrackData = {
   points: [number, number][]
   /** Optional elevation at each control point, in metres; omitted profiles are flat. */
   heights?: number[]
+  /** Optional offline route branches joining adjacent checkpoints on the main circuit. */
+  shortcuts?: TrackShortcutData[]
 }
 
 export type TrackPoint = { x: number; z: number }
+export type TrackShortcutData = {
+  id: string
+  name: string
+  fromCheckpoint: number
+  toCheckpoint: number
+  /** Optional approach/exit tangent handle in metres; defaults to 8. */
+  handle?: number
+  /** Interior world-space control points; endpoints and tangent handles come from the main route. */
+  points: [number, number][]
+}
 export type TrackNearest = {
   index: number
   distance: number
@@ -22,8 +34,12 @@ export type TrackNearest = {
   cz: number
   rx: number
   rz: number
+  tx: number
+  tz: number
   y: number
   grade: number
+  halfWidth: number
+  pathId: string
 }
 
 /** One horizontal arc-length sample of the centreline, about one metre apart. */
@@ -42,6 +58,8 @@ export type TrackSample = {
   /** Horizontal distance from the start/finish line, in metres. */
   s: number
 }
+
+export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number }
 
 export const DEFAULT_TRACK = trackJson as TrackData
 
@@ -88,6 +106,63 @@ function densePolyline(points: readonly [number, number][], heights: readonly nu
   return out
 }
 
+/** Arc-length-resampled samples for an open Catmull-Rom path such as a shortcut branch. */
+function openSamples(points: readonly [number, number][], heights: readonly number[]): TrackSample[] {
+  const dense: DensePoint[] = []
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[Math.max(0, i - 1)]
+    const p1 = points[i]
+    const p2 = points[i + 1]
+    const p3 = points[Math.min(points.length - 1, i + 2)]
+    const segment: DensePoint[] = []
+    for (let k = 0; k <= SAMPLES_PER_SEGMENT; k += 1) {
+      const t = k / SAMPLES_PER_SEGMENT
+      segment.push({ x: catmull(p0[0], p1[0], p2[0], p3[0], t), z: catmull(p0[1], p1[1], p2[1], p3[1], t), y: 0 })
+    }
+    const distances = new Float64Array(segment.length)
+    for (let k = 1; k < segment.length; k += 1) {
+      distances[k] = distances[k - 1] + Math.hypot(segment[k].x - segment[k - 1].x, segment[k].z - segment[k - 1].z)
+    }
+    const segmentLength = Math.max(1e-6, distances[distances.length - 1])
+    for (let k = 0; k < SAMPLES_PER_SEGMENT; k += 1) {
+      segment[k].y = heights[i] + (heights[i + 1] - heights[i]) * (distances[k] / segmentLength)
+      dense.push(segment[k])
+    }
+  }
+  dense.push({ x: points[points.length - 1][0], z: points[points.length - 1][1], y: heights[heights.length - 1] })
+
+  const cumulative = new Float64Array(dense.length)
+  for (let i = 1; i < dense.length; i += 1) cumulative[i] = cumulative[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z)
+  const total = cumulative[cumulative.length - 1]
+  const count = Math.max(2, Math.round(total))
+  const step = total / (count - 1)
+  const samples: TrackSample[] = []
+  let cursor = 0
+  for (let i = 0; i < count; i += 1) {
+    const target = i * step
+    while (cursor < dense.length - 2 && cumulative[cursor + 1] < target) cursor += 1
+    const a = dense[cursor]
+    const b = dense[cursor + 1]
+    const span = Math.max(1e-9, cumulative[cursor + 1] - cumulative[cursor])
+    const t = Math.max(0, Math.min(1, (target - cumulative[cursor]) / span))
+    samples.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, grade: 0, tx: 0, tz: 1, rx: 1, rz: 0, s: target })
+  }
+  for (let i = 0; i < samples.length; i += 1) {
+    const previous = samples[Math.max(0, i - 1)]
+    const next = samples[Math.min(samples.length - 1, i + 1)]
+    const dx = next.x - previous.x
+    const dz = next.z - previous.z
+    const span = Math.max(1e-6, next.s - previous.s)
+    const length = Math.max(1e-6, Math.hypot(dx, dz))
+    samples[i].tx = dx / length
+    samples[i].tz = dz / length
+    samples[i].rx = samples[i].tz
+    samples[i].rz = -samples[i].tx
+    samples[i].grade = (next.y - previous.y) / span
+  }
+  return samples
+}
+
 /**
  * A closed circuit: arc-length samples, checkpoints and the queries gameplay needs.
  * The client builds meshes and collision from it; the server uses the same maths to referee.
@@ -102,6 +177,7 @@ export class Track {
   readonly length: number
   readonly samples: TrackSample[]
   readonly checkpointPoints: TrackPoint[]
+  readonly shortcuts: TrackShortcut[]
 
   constructor(readonly data: TrackData) {
     this.id = data.id
@@ -175,50 +251,65 @@ export class Track {
       const point = this.pointAt((i / this.checkpoints) * this.length, 0)
       this.checkpointPoints.push({ x: point.x, z: point.z })
     }
+    this.shortcuts = (data.shortcuts ?? []).map(shortcut => this.buildShortcut(shortcut))
   }
 
-  /** Closest point on any centreline segment, plus its signed lateral offset (right positive). */
+  /** Closest point on any usable road centreline, including shortcut branches. */
   nearest(x: number, z: number): TrackNearest {
-    const samples = this.samples
+    const paths = [{ id: this.id, samples: this.samples, closed: true }, ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false }))]
+    let bestSamples = this.samples
+    let bestClosed = true
+    let pathId = this.id
     let best = 0
-    let bestX = samples[0].x
-    let bestZ = samples[0].z
-    let bestRx = samples[0].rx
-    let bestRz = samples[0].rz
+    let bestX = this.samples[0].x
+    let bestZ = this.samples[0].z
+    let bestRx = this.samples[0].rx
+    let bestRz = this.samples[0].rz
+    let bestTx = this.samples[0].tx
+    let bestTz = this.samples[0].tz
     let bestLateral = 0
     let bestT = 0
     let bestDistance = Infinity
-    for (let i = 0; i < samples.length; i += 1) {
-      const a = samples[i]
-      const b = samples[(i + 1) % samples.length]
-      const dx = b.x - a.x
-      const dz = b.z - a.z
-      const lengthSquared = dx * dx + dz * dz
-      const t = lengthSquared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0
-      const cx = a.x + dx * t
-      const cz = a.z + dz * t
-      const segmentLength = Math.max(1e-9, Math.sqrt(lengthSquared))
-      const tx = dx / segmentLength
-      const tz = dz / segmentLength
-      const rx = tz
-      const rz = -tx
-      const ox = x - cx
-      const oz = z - cz
-      const distance = ox * ox + oz * oz
-      if (distance < bestDistance) {
-        bestDistance = distance
-        best = i
-        bestX = cx
-        bestZ = cz
-        bestRx = rx
-        bestRz = rz
-        bestLateral = ox * rx + oz * rz
-        bestT = t
+    for (const path of paths) {
+      const segmentCount = path.closed ? path.samples.length : path.samples.length - 1
+      for (let i = 0; i < segmentCount; i += 1) {
+        const a = path.samples[i]
+        const b = path.samples[(i + 1) % path.samples.length]
+        const dx = b.x - a.x
+        const dz = b.z - a.z
+        const lengthSquared = dx * dx + dz * dz
+        const t = lengthSquared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0
+        const cx = a.x + dx * t
+        const cz = a.z + dz * t
+        const segmentLength = Math.max(1e-9, Math.sqrt(lengthSquared))
+        const tx = dx / segmentLength
+        const tz = dz / segmentLength
+        const rx = tz
+        const rz = -tx
+        const ox = x - cx
+        const oz = z - cz
+        const distance = ox * ox + oz * oz
+        if (distance < bestDistance) {
+          bestDistance = distance
+          bestSamples = path.samples
+          bestClosed = path.closed
+          pathId = path.id
+          best = i
+          bestX = cx
+          bestZ = cz
+          bestRx = rx
+          bestRz = rz
+          bestTx = tx
+          bestTz = tz
+          bestLateral = ox * rx + oz * rz
+          bestT = t
+        }
       }
     }
-    const index = bestT < 0.5 ? best : (best + 1) % samples.length
-    const a = samples[best]
-    const b = samples[(best + 1) % samples.length]
+    const next = bestClosed ? (best + 1) % bestSamples.length : Math.min(best + 1, bestSamples.length - 1)
+    const index = bestT < 0.5 ? best : next
+    const a = bestSamples[best]
+    const b = bestSamples[next]
     return {
       index,
       distance: Math.sqrt(bestDistance),
@@ -227,8 +318,12 @@ export class Track {
       cz: bestZ,
       rx: bestRx,
       rz: bestRz,
+      tx: bestTx,
+      tz: bestTz,
       y: a.y + (b.y - a.y) * bestT,
       grade: a.grade + (b.grade - a.grade) * bestT,
+      halfWidth: this.halfWidth,
+      pathId,
     }
   }
 
@@ -258,5 +353,34 @@ export class Track {
   distanceToCheckpoint(x: number, z: number, index: number): number {
     const point = this.checkpoint(index)
     return Math.hypot(x - point.x, z - point.z)
+  }
+
+  private buildShortcut(shortcut: TrackShortcutData): TrackShortcut {
+    const { id, name, fromCheckpoint, toCheckpoint, points } = shortcut
+    const handle = shortcut.handle ?? 8
+    if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
+      || toCheckpoint !== (fromCheckpoint + 1) % this.checkpoints || points.length > 4
+      || !Number.isFinite(handle) || handle < 0 || handle > 8
+      || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
+      throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
+    }
+    const from = this.pointAt((fromCheckpoint / this.checkpoints) * this.length, 0)
+    const to = this.pointAt((toCheckpoint / this.checkpoints) * this.length, 0)
+    const tangentAt = (yaw: number): [number, number] => [Math.sin(yaw), Math.cos(yaw)]
+    const fromTangent = tangentAt(from.yaw)
+    const toTangent = tangentAt(to.yaw)
+    const controls: [number, number][] = [
+      [from.x, from.z],
+      [from.x + fromTangent[0] * handle, from.z + fromTangent[1] * handle],
+      ...points,
+      [to.x - toTangent[0] * handle, to.z - toTangent[1] * handle],
+      [to.x, to.z],
+    ]
+    const controlDistances = [0]
+    for (let i = 1; i < controls.length; i += 1) controlDistances.push(controlDistances[i - 1] + Math.hypot(controls[i][0] - controls[i - 1][0], controls[i][1] - controls[i - 1][1]))
+    const controlLength = controlDistances[controlDistances.length - 1]
+    const heights = controlDistances.map(distance => from.y + (to.y - from.y) * (distance / Math.max(1e-6, controlLength)))
+    const samples = openSamples(controls, heights)
+    return { ...shortcut, samples, length: samples[samples.length - 1].s }
   }
 }

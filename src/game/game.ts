@@ -8,7 +8,7 @@ import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
 import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { RemoteCar } from './remoteCar'
-import { DEFAULT_TRACK, Track } from './track'
+import { DEFAULT_TRACK, Track, type TrackData } from './track'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
 import { DEFAULT_VEHICLE_ID } from './vehicles'
@@ -168,7 +168,7 @@ export class Game {
     this.replaceView('p2', DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = timeAttackRules(trackData)
-    this.rebuild(this.rules)
+    this.rebuild(this.rules, trackData.shortcuts)
     this.round = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.timeAttackCountdownMs = this.rules.countdown_ms
@@ -497,8 +497,8 @@ export class Game {
     next.setEffectsScene(this.world.scene)
   }
 
-  private rebuild(rules: Rules): void {
-    this.track = new Track({ ...rules.track, version: 1 })
+  private rebuild(rules: Rules, shortcuts?: TrackData['shortcuts']): void {
+    this.track = new Track({ ...rules.track, version: 1, shortcuts })
     this.world = new World(this.track, this.renderer.shadowMapSize)
     for (const seat of SEATS) {
       this.world.scene.add(this.views[seat].root)

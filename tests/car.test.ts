@@ -263,8 +263,7 @@ describe('own car', () => {
     const near = track.nearest(car.x, car.z)
     expect(near.distance).toBeLessThan(1.5)
     expect(Math.abs(car.forward)).toBeLessThan(1e-6)
-    const sample = track.samples[near.index]
-    expect(car.yaw).toBeCloseTo(Math.atan2(sample.tx, sample.tz), 6)
+    expect(car.yaw).toBeCloseTo(Math.atan2(near.tx, near.tz), 6)
   })
 
   it('caps a long frame instead of teleporting', () => {

@@ -71,6 +71,16 @@ try {
   await page.click('[data-action="time-attack"]')
   await page.waitForFunction("window.__game?.game?.mode === 'time-attack'")
   await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 6_000 })
+  const shortcut = await page.evaluate(`(() => {
+    const track = window.__game.game.track
+    const branch = track.shortcuts[0]
+    const middle = branch.samples[Math.floor(branch.samples.length / 2)]
+    const nearest = track.nearest(middle.x, middle.z)
+    return { count: track.shortcuts.length, id: branch.id, pathId: nearest.pathId, distance: nearest.distance }
+  })()`)
+  if (shortcut.count !== 1 || shortcut.pathId !== shortcut.id || shortcut.distance > 0.5) {
+    throw new Error(`time-attack shortcut was not loaded as a driveable path: ${JSON.stringify(shortcut)}`)
+  }
   const start = await page.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
   await page.keyboard.down('KeyW')
   await new Promise(resolveSleep => setTimeout(resolveSleep, 1300))
@@ -122,7 +132,7 @@ try {
   const retryTrack = await page.evaluate('window.__game.game.track.id')
   if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
   if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
-  console.log('time-attack smoke: OK — selected track ran offline, two laps produced results, and retry kept the track')
+  console.log('time-attack smoke: OK — shortcut route loaded, selected track ran offline, two laps produced results, and retry kept the track')
 } finally {
   await browser?.close().catch(() => {})
   await new Promise(resolveClose => server.close(() => resolveClose()))

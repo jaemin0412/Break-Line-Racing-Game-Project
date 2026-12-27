@@ -87,6 +87,27 @@ describe('track sampling', () => {
     }
   })
 
+  it('gives every time-attack course a driveable shortcut between adjacent checkpoints', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      expect(course.shortcuts.length, data.id).toBeGreaterThan(0)
+      for (const shortcut of course.shortcuts) {
+        const mainSegmentLength = course.length / course.checkpoints
+        expect(shortcut.toCheckpoint, data.id).toBe((shortcut.fromCheckpoint + 1) % course.checkpoints)
+        expect(shortcut.length, `${data.id}/${shortcut.id} must be shorter than the main route`).toBeLessThan(mainSegmentLength * 0.92)
+        expect(shortcut.samples.length, data.id).toBeGreaterThan(20)
+        const middle = shortcut.samples[Math.floor(shortcut.samples.length / 2)]
+        const nearest = course.nearest(middle.x, middle.z)
+        expect(nearest.pathId, data.id).toBe(shortcut.id)
+        expect(nearest.distance, data.id).toBeLessThan(0.5)
+        const entry = course.checkpoint(shortcut.fromCheckpoint)
+        const exit = course.checkpoint(shortcut.toCheckpoint)
+        expect(course.distanceToCheckpoint(entry.x, entry.z, shortcut.fromCheckpoint), data.id).toBeCloseTo(0)
+        expect(course.distanceToCheckpoint(exit.x, exit.z, shortcut.toCheckpoint), data.id).toBeCloseTo(0)
+      }
+    }
+  })
+
   it('adds smooth climbs and descents with bounded grades to every time-attack course', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
