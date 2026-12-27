@@ -88,15 +88,17 @@ describe('own car', () => {
     expect(Math.abs(car.forward)).toBeLessThan(0.2)
   })
 
-  it('steers right for a positive steer and left for a negative one', () => {
+  it('turns toward the chase camera screen side requested by the steering input', () => {
+    const start = track.pointAt(0, 0)
+    const screenRight = (car: OwnCar) => (car.x - start.x) * -Math.cos(start.yaw) + (car.z - start.z) * Math.sin(start.yaw)
     const right = onGrid()
-    drive(right, throttle(1), 1)
-    const rightYaw = right.yaw
+    drive(right, throttle(1), 0.35)
     const left = onGrid()
-    drive(left, throttle(-1), 1)
-    expect(rightYaw).toBeGreaterThan(0)
-    expect(left.yaw).toBeLessThan(0)
-    expect(rightYaw).toBeGreaterThan(0.15)
+    drive(left, throttle(-1), 0.35)
+    expect(right.yaw).toBeLessThan(start.yaw)
+    expect(left.yaw).toBeGreaterThan(start.yaw)
+    expect(screenRight(right)).toBeGreaterThan(0.02)
+    expect(screenRight(left)).toBeLessThan(-0.02)
   })
 
   it('has no steering authority at a standstill', () => {
@@ -132,8 +134,8 @@ describe('own car', () => {
     const normal = turnAfterOneStep(0)
     const gentle = turnAfterOneStep(0.35)
     const full = turnAfterOneStep(1)
-    expect(gentle).toBeGreaterThan(normal)
-    expect(gentle).toBeLessThan(full)
+    expect(Math.abs(gentle)).toBeGreaterThan(Math.abs(normal))
+    expect(Math.abs(gentle)).toBeLessThan(Math.abs(full))
   })
 
   it('stores drift charge and spends it when boost is pressed', () => {

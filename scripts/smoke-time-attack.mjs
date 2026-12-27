@@ -99,6 +99,20 @@ try {
   if (result.connection !== 'stopped' || sockets.length !== 0) throw new Error(`time attack opened a network connection: ${JSON.stringify({ result, sockets })}`)
   if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 3) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
   if (!result.best) throw new Error('time-attack best-lap HUD is missing')
+  const yawBeforeRight = await page.evaluate('window.__game.game.own.yaw')
+  await page.keyboard.down('ArrowRight')
+  await new Promise(resolveSleep => setTimeout(resolveSleep, 350))
+  await page.keyboard.up('ArrowRight')
+  const yawAfterRight = await page.evaluate('window.__game.game.own.yaw')
+  const rightTurn = Math.atan2(Math.sin(yawAfterRight - yawBeforeRight), Math.cos(yawAfterRight - yawBeforeRight))
+  if (rightTurn >= -0.01) throw new Error(`ArrowRight did not turn toward the chase-camera screen-right: ${rightTurn}`)
+  const yawBeforeLeft = await page.evaluate('window.__game.game.own.yaw')
+  await page.keyboard.down('ArrowLeft')
+  await new Promise(resolveSleep => setTimeout(resolveSleep, 350))
+  await page.keyboard.up('ArrowLeft')
+  const yawAfterLeft = await page.evaluate('window.__game.game.own.yaw')
+  const leftTurn = Math.atan2(Math.sin(yawAfterLeft - yawBeforeLeft), Math.cos(yawAfterLeft - yawBeforeLeft))
+  if (leftTurn <= 0.01) throw new Error(`ArrowLeft did not turn toward the chase-camera screen-left: ${leftTurn}`)
   const finish = await page.evaluate(`(() => {
     const { game, ui } = window.__game
     game.timeAttackElapsedMs = 0
@@ -132,7 +146,7 @@ try {
   const retryTrack = await page.evaluate('window.__game.game.track.id')
   if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
   if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
-  console.log('time-attack smoke: OK — shortcut route loaded, selected track ran offline, two laps produced results, and retry kept the track')
+  console.log('time-attack smoke: OK — shortcut loaded, arrows steered in screen directions, offline two-lap results and retry passed')
 } finally {
   await browser?.close().catch(() => {})
   await new Promise(resolveClose => server.close(() => resolveClose()))

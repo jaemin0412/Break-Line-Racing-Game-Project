@@ -229,8 +229,8 @@ export class CarView {
     const slide = Math.max(Math.min(1, Math.max(0, drift)), Math.min(1, Math.max(0, (Math.abs(lateral) - 2.2) / 5)))
     this.spin = (this.spin + (speed * seconds) / 0.36) % (Math.PI * 2)
     for (const wheel of this.wheels) wheel.rotation.x = this.spin
-    for (const holder of this.steered) holder.rotation.y = steer * 0.42
-    if (this.altSteering) this.altSteering.rotation.y = steer * 0.3
+    for (const holder of this.steered) holder.rotation.y = -steer * 0.42
+    if (this.altSteering) this.altSteering.rotation.y = -steer * 0.3
     // Lateral speed in the car's own frame tilts the body into the slide.
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
     this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)

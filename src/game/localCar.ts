@@ -145,7 +145,9 @@ export class OwnCar implements Motion {
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
     const turn = rules.turnRate * (this.drifting ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
-    this.yaw += input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
+    // With local +Z forward, a Three.js camera behind the car sees positive world-X on screen-left.
+    // Keep positive input as the player's screen-right intent by turning yaw in the opposite sign.
+    this.yaw -= input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
 
     // New heading: keep the world velocity, then let the tyres remove the sideways part.
     const nsin = Math.sin(this.yaw)
