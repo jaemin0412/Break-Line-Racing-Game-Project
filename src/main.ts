@@ -234,13 +234,14 @@ async function boot(): Promise<void> {
   const g = game
 
   const driving = (): CarInput => {
-    if (ui.screen !== 'hud') return { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false }
+    if (ui.screen !== 'hud') return { throttle: 0, brake: 0, steer: 0, handbrake: false, handbrakeStrength: 0, boost: false }
     const y = input.move.y
     return {
       throttle: Math.max(0, y),
       brake: Math.max(0, -y),
       steer: input.move.x,
       handbrake: input.held('handbrake'),
+      handbrakeStrength: input.handbrakeStrength,
       boost: input.held('boost'),
     }
   }

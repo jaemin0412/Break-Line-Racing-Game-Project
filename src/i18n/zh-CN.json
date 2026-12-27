@@ -15,7 +15,7 @@
   "vehicle.bike.description": "灵活的两轮车，过弯时会倾斜",
   "vehicle.atv": "全地形四轮车",
   "vehicle.atv.description": "车身宽稳的四轮 ATV",
-  "menu.note": "在线挑战朋友，或独自冲击最佳圈速。W加速、S刹车、D/←左转、A/→右转。按住空格并转向来漂移，蓄力后松开可获得短暂加速。R重置。",
+  "menu.note": "在线挑战朋友，或独自冲击最佳圈速。W/↑加速、S/↓刹车、D/←左转、A/→右转。Shift按得越久，漂移越强；手柄LT按压力度可连续调节。漂移可积累最多3个加速槽，按Ctrl触发2秒加速。R重置。",
   "menu.title": "菜单",
   "menu.live": "菜单打开时，比赛仍在进行。",
   "menu.continue": "回到比赛",

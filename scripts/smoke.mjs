@@ -95,6 +95,15 @@ try {
     await fail(`selected vehicle was not applied to each player's car: ${JSON.stringify(ownVehicles)}`)
   }
 
+  await p1.keyboard.down('Shift')
+  await p1.waitForTimeout(450)
+  const sustainedDrift = await p1.evaluate('window.__game.input.update(); window.__game.input.handbrakeStrength')
+  await p1.keyboard.up('Shift')
+  const releasedDrift = await p1.evaluate('window.__game.input.update(); window.__game.input.handbrakeStrength')
+  if (!(sustainedDrift > 0.99 && releasedDrift === 0)) {
+    await fail(`Shift pressure did not reach maximum and reset: ${JSON.stringify({ sustainedDrift, releasedDrift })}`)
+  }
+
   await p1.keyboard.down('ArrowLeft')
   await until(p1, 'window.__game.game.steerVisual < -0.3', 'ArrowLeft to steer left', 3000)
   await p1.keyboard.up('ArrowLeft')

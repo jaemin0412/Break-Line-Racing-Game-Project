@@ -355,7 +355,7 @@ export class Game {
         if (!shown) continue
         if (seat === this.role) {
           const surface = this.track.nearest(this.own.x, this.own.z)
-          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.drifting ? Math.max(0.35, this.own.driftCharge) : 0, surface.y, surface.grade, this.own.boostRemaining > 0)
+          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.driftStrength, surface.y, surface.grade, this.own.boostRemaining > 0)
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]

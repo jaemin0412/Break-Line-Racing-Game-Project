@@ -4,8 +4,8 @@ import type { Track } from './track'
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
 export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
 
-export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; boost: boolean }
-export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false }
+export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean }
+export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, handbrakeStrength: 0, boost: false }
 
 /** Longest step the own car takes at once, so a resumed tab does not jump. */
 const MAX_STEP = 0.05
@@ -43,10 +43,11 @@ export class OwnCar implements Motion {
   boostSlots = 0
   boostRemaining = 0
   drifting = false
+  driftStrength = 0
   private boostWasHeld = false
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, drifting: false, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, drifting: false, driftStrength: 0, boostWasHeld: false })
   }
 
   /** Applies a server-approved position correction and collision impulse. */
@@ -99,11 +100,13 @@ export class OwnCar implements Motion {
     }
     // Gravity opposes climbs and assists descents; online/default tracks remain flat.
     vf -= track.nearest(this.x, this.z).grade * 9.81 * dt
-    // A brief handbrake drift charges quickly; releasing it banks progress toward a boost slot.
+    // Drift turn, grip loss and charge all scale continuously with how firmly the brake is held.
     const wasDrifting = this.drifting
-    this.drifting = input.handbrake && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
+    const handbrakeStrength = input.handbrake ? Math.max(0, Math.min(1, input.handbrakeStrength)) : 0
+    this.drifting = handbrakeStrength > 0.04 && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
+    this.driftStrength = this.drifting ? handbrakeStrength : 0
     if (this.drifting) {
-      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE)
+      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * this.driftStrength)
     } else {
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
         if (this.boostSlots < MAX_BOOST_SLOTS) {
@@ -142,7 +145,7 @@ export class OwnCar implements Motion {
     const speed = Math.abs(vf)
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
-    const turn = rules.turnRate * (this.drifting ? rules.driftTurn : 1)
+    const turn = rules.turnRate * (this.drifting ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
     this.yaw += input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
 
     // New heading: keep the world velocity, then let the tyres remove the sideways part.
@@ -150,7 +153,7 @@ export class OwnCar implements Motion {
     const ncos = Math.cos(this.yaw)
     vf = this.vx * nsin + this.vz * ncos
     vr = this.vx * ncos - this.vz * nsin
-    const grip = this.drifting ? rules.driftGrip : rules.grip
+    const grip = rules.grip + (rules.driftGrip - rules.grip) * this.driftStrength
     vr *= Math.exp(-grip * dt)
     this.vx = nsin * vf + ncos * vr
     this.vz = ncos * vf - nsin * vr

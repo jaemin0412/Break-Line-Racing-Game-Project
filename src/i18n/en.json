@@ -15,7 +15,7 @@
   "vehicle.bike.description": "A nimble two-wheeler that leans into corners",
   "vehicle.atv": "ATV · Quad",
   "vehicle.atv.description": "A four-wheel quad with a wide, planted stance",
-  "menu.note": "Race a friend online or chase a solo time. W/↑ accelerate, S/↓ brake, D/← left, A/→ right. Hold Shift + steer to drift and fill up to 3 boost slots; press Ctrl for a 2-second boost. R resets.",
+  "menu.note": "Race a friend online or chase a solo time. W/↑ accelerate, S/↓ brake, D/← left, A/→ right. Hold Shift longer for stronger drift; gamepad LT pressure is analog. Drift charges up to 3 boost slots; Ctrl activates a 2-second boost. R resets.",
   "menu.title": "Menu",
   "menu.live": "The match keeps running while this menu is open.",
   "menu.continue": "Back to Match",

@@ -24,7 +24,7 @@ function drive(car: OwnCar, input: CarInput, seconds: number): number {
   return wall
 }
 
-const throttle = (steer = 0, handbrake = false): CarInput => ({ ...IDLE_INPUT, throttle: 1, steer, handbrake })
+const throttle = (steer = 0, handbrake = false): CarInput => ({ ...IDLE_INPUT, throttle: 1, steer, handbrake, handbrakeStrength: handbrake ? 1 : 0 })
 
 function onGrid(lateral = 0): OwnCar {
   const car = new OwnCar()
@@ -112,6 +112,28 @@ describe('own car', () => {
     const drifting = onGrid()
     drive(drifting, throttle(1, true), 1.5)
     expect(Math.abs(drifting.lateral)).toBeGreaterThan(grippedLateral * 1.5)
+  })
+
+  it('scales drift turning smoothly between normal grip and full handbrake', () => {
+    const wide = wideTrack()
+    const start = wide.pointAt(0, 0)
+    const turnAfterOneStep = (strength: number): number => {
+      const car = new OwnCar()
+      car.place(start.x, start.z, start.yaw)
+      car.vx = Math.sin(start.yaw) * 24
+      car.vz = Math.cos(start.yaw) * 24
+      car.forward = 24
+      car.step(STEP, {
+        ...IDLE_INPUT, steer: 0.8, handbrake: true, handbrakeStrength: strength,
+      }, wide, rules)
+      return car.yaw - start.yaw
+    }
+
+    const normal = turnAfterOneStep(0)
+    const gentle = turnAfterOneStep(0.35)
+    const full = turnAfterOneStep(1)
+    expect(gentle).toBeGreaterThan(normal)
+    expect(gentle).toBeLessThan(full)
   })
 
   it('stores drift charge and spends it when boost is pressed', () => {

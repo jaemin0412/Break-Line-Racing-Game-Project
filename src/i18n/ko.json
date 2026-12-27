@@ -9,7 +9,7 @@
   "menu.play": "경주 시작",
   "menu.timeAttack": "혼자 타임어택",
   "menu.settings": "설정",
-  "menu.note": "혼자 타임어택에 도전하거나, 방 코드로 친구와 경주하세요. W/↑ 가속 · S/↓ 브레이크 · D/← 왼쪽 · A/→ 오른쪽 · Shift+조향 드리프트 충전 · Ctrl 슬롯 부스터(1회 2초, 최대 3개) · R 복귀",
+  "menu.note": "혼자 타임어택에 도전하거나, 방 코드로 친구와 경주하세요. W/↑ 가속 · S/↓ 브레이크 · D/← 왼쪽 · A/→ 오른쪽 · Shift를 길게 누를수록 드리프트가 강해집니다(패드는 LT 압력 조절) · Ctrl 슬롯 부스터(1회 2초, 최대 3개) · R 복귀",
   "menu.track": "타임어택 코스",
   "menu.track.stars": "난이도 별 {difficulty}개",
   "menu.lapGuide": "2랩 완주",
@@ -81,6 +81,6 @@
   "settings.off": "꺼짐",
   "prompt.select": "선택",
   "prompt.back": "뒤로",
-  "hint.move": "{keys} 가속 · D/← 왼쪽 · A/→ 오른쪽 · Shift+조향 드리프트 · Ctrl 부스터 · R 복귀",
+  "hint.move": "{keys} 가속 · D/← 왼쪽 · A/→ 오른쪽 · Shift 유지 시간/패드 LT 압력으로 드리프트 조절 · Ctrl 부스터 · R 복귀",
   "credits.fonts": "폰트 ManusCC0 (CC0 1.0)"
 }
