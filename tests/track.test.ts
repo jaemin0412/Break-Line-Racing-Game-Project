@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
 import { TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
+import { checkpointsForShortcut } from '../src/game/progression'
 
 const track = new Track(DEFAULT_TRACK)
 
@@ -87,23 +88,31 @@ describe('track sampling', () => {
     }
   })
 
-  it('gives every time-attack course a driveable shortcut between adjacent checkpoints', () => {
+  it('gives each time-attack course a narrowed shortcut saving at least 20% over 2–3 checkpoints', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       expect(course.shortcuts.length, data.id).toBeGreaterThan(0)
       for (const shortcut of course.shortcuts) {
-        const mainSegmentLength = course.length / course.checkpoints
-        expect(shortcut.toCheckpoint, data.id).toBe((shortcut.fromCheckpoint + 1) % course.checkpoints)
-        expect(shortcut.length, `${data.id}/${shortcut.id} must be shorter than the main route`).toBeLessThan(mainSegmentLength * 0.92)
+        const checkpointSpan = (shortcut.toCheckpoint - shortcut.fromCheckpoint + course.checkpoints) % course.checkpoints
+        const replacedMainLength = (course.length / course.checkpoints) * checkpointSpan
+        expect(checkpointSpan, data.id).toBeGreaterThanOrEqual(2)
+        expect(checkpointSpan, data.id).toBeLessThanOrEqual(3)
+        expect(shortcut.length, `${data.id}/${shortcut.id} should save at least 20%`).toBeLessThan(replacedMainLength * 0.8)
+        expect(shortcut.width, data.id).toBeLessThan(course.width)
+        expect(shortcut.width, data.id).toBeGreaterThan(course.width * 0.65)
         expect(shortcut.samples.length, data.id).toBeGreaterThan(20)
         const middle = shortcut.samples[Math.floor(shortcut.samples.length / 2)]
         const nearest = course.nearest(middle.x, middle.z)
         expect(nearest.pathId, data.id).toBe(shortcut.id)
         expect(nearest.distance, data.id).toBeLessThan(0.5)
+        expect(nearest.halfWidth, data.id).toBeCloseTo(shortcut.width / 2)
         const entry = course.checkpoint(shortcut.fromCheckpoint)
         const exit = course.checkpoint(shortcut.toCheckpoint)
         expect(course.distanceToCheckpoint(entry.x, entry.z, shortcut.fromCheckpoint), data.id).toBeCloseTo(0)
         expect(course.distanceToCheckpoint(exit.x, exit.z, shortcut.toCheckpoint), data.id).toBeCloseTo(0)
+        const credited = checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, course.checkpoints)
+        expect(credited, data.id).toHaveLength(checkpointSpan)
+        expect(credited.at(-1), data.id).toBe(shortcut.toCheckpoint)
       }
     }
   })

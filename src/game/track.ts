@@ -11,7 +11,7 @@ export type TrackData = {
   points: [number, number][]
   /** Optional elevation at each control point, in metres; omitted profiles are flat. */
   heights?: number[]
-  /** Optional offline route branches joining adjacent checkpoints on the main circuit. */
+  /** Optional offline route branches joining forward checkpoints on the main circuit. */
   shortcuts?: TrackShortcutData[]
 }
 
@@ -23,6 +23,8 @@ export type TrackShortcutData = {
   toCheckpoint: number
   /** Optional approach/exit tangent handle in metres; defaults to 8. */
   handle?: number
+  /** Optional road width in metres; narrower than the main circuit by default. */
+  width?: number
   /** Interior world-space control points; endpoints and tangent handles come from the main route. */
   points: [number, number][]
 }
@@ -59,7 +61,7 @@ export type TrackSample = {
   s: number
 }
 
-export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number }
+export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number }
 
 export const DEFAULT_TRACK = trackJson as TrackData
 
@@ -256,7 +258,10 @@ export class Track {
 
   /** Closest point on any usable road centreline, including shortcut branches. */
   nearest(x: number, z: number): TrackNearest {
-    const paths = [{ id: this.id, samples: this.samples, closed: true }, ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false }))]
+    const paths = [
+      { id: this.id, samples: this.samples, closed: true, halfWidth: this.halfWidth },
+      ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, halfWidth: shortcut.width / 2 })),
+    ]
     let bestSamples = this.samples
     let bestClosed = true
     let pathId = this.id
@@ -268,6 +273,7 @@ export class Track {
     let bestTx = this.samples[0].tx
     let bestTz = this.samples[0].tz
     let bestLateral = 0
+    let bestHalfWidth = this.halfWidth
     let bestT = 0
     let bestDistance = Infinity
     for (const path of paths) {
@@ -302,6 +308,7 @@ export class Track {
           bestTx = tx
           bestTz = tz
           bestLateral = ox * rx + oz * rz
+          bestHalfWidth = path.halfWidth
           bestT = t
         }
       }
@@ -322,7 +329,7 @@ export class Track {
       tz: bestTz,
       y: a.y + (b.y - a.y) * bestT,
       grade: a.grade + (b.grade - a.grade) * bestT,
-      halfWidth: this.halfWidth,
+      halfWidth: bestHalfWidth,
       pathId,
     }
   }
@@ -358,9 +365,11 @@ export class Track {
   private buildShortcut(shortcut: TrackShortcutData): TrackShortcut {
     const { id, name, fromCheckpoint, toCheckpoint, points } = shortcut
     const handle = shortcut.handle ?? 8
+    const width = shortcut.width ?? this.width * 0.78
     if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
-      || toCheckpoint !== (fromCheckpoint + 1) % this.checkpoints || points.length > 4
+      || !Number.isInteger(toCheckpoint) || toCheckpoint < 0 || toCheckpoint >= this.checkpoints || toCheckpoint === fromCheckpoint || points.length > 4
       || !Number.isFinite(handle) || handle < 0 || handle > 8
+      || !Number.isFinite(width) || width < 6 || width > this.width
       || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
       throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
     }
@@ -381,6 +390,6 @@ export class Track {
     const controlLength = controlDistances[controlDistances.length - 1]
     const heights = controlDistances.map(distance => from.y + (to.y - from.y) * (distance / Math.max(1e-6, controlLength)))
     const samples = openSamples(controls, heights)
-    return { ...shortcut, samples, length: samples[samples.length - 1].s }
+    return { ...shortcut, width, samples, length: samples[samples.length - 1].s }
   }
 }

@@ -9,6 +9,7 @@ import { CONFIG } from './config'
 import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { RemoteCar } from './remoteCar'
 import { DEFAULT_TRACK, Track, type TrackData } from './track'
+import { checkpointsForShortcut } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
 import { DEFAULT_VEHICLE_ID } from './vehicles'
@@ -86,6 +87,7 @@ export class Game {
   private timeAttackElapsedMs = 0
   private timeAttackLapStartedMs = 0
   private timeAttackStartCrossed = false
+  private activeTimeAttackShortcut: string | null = null
   private timeAttackBestMs = 0
   private timeAttackPaused = false
   private timeAttackFinished = false
@@ -175,6 +177,7 @@ export class Game {
     this.timeAttackElapsedMs = 0
     this.timeAttackLapStartedMs = 0
     this.timeAttackStartCrossed = false
+    this.activeTimeAttackShortcut = null
     this.timeAttackBestMs = bestLapMs
     this.timeAttackPaused = false
     this.timeAttackFinished = false
@@ -277,6 +280,7 @@ export class Game {
     this.timeAttackPaused = false
     this.timeAttackCountdownMs = 0
     this.timeAttackFinished = false
+    this.activeTimeAttackShortcut = null
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.finalTime = 0
     this.raceStartedAt = 0
@@ -427,8 +431,29 @@ export class Game {
 
   private updateTimeAttackProgress(): void {
     if (this.timeAttackFinished) return
+    const shortcut = this.track.shortcuts.find(route => route.fromCheckpoint === this.progress.cp)
+    if (shortcut) {
+      if (this.track.nearest(this.own.x, this.own.z).pathId === shortcut.id) this.activeTimeAttackShortcut = shortcut.id
+      if (this.activeTimeAttackShortcut === shortcut.id
+        && this.track.distanceToCheckpoint(this.own.x, this.own.z, shortcut.toCheckpoint) <= CHECKPOINT_REACH) {
+        for (const checkpoint of checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, this.track.checkpoints)) {
+          this.advanceTimeAttackCheckpoint(checkpoint)
+          if (this.timeAttackFinished) return
+        }
+        this.activeTimeAttackShortcut = null
+        return
+      }
+    } else {
+      this.activeTimeAttackShortcut = null
+    }
+
     const next = (this.progress.cp + 1) % this.track.checkpoints
     if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
+    this.activeTimeAttackShortcut = null
+    this.advanceTimeAttackCheckpoint(next)
+  }
+
+  private advanceTimeAttackCheckpoint(next: number): void {
     this.progress.cp = next
     this.urgent = true
     if (next !== 0) return

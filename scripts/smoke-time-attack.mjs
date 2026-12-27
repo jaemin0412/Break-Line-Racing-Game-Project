@@ -76,10 +76,40 @@ try {
     const branch = track.shortcuts[0]
     const middle = branch.samples[Math.floor(branch.samples.length / 2)]
     const nearest = track.nearest(middle.x, middle.z)
-    return { count: track.shortcuts.length, id: branch.id, pathId: nearest.pathId, distance: nearest.distance }
+    const span = (branch.toCheckpoint - branch.fromCheckpoint + track.checkpoints) % track.checkpoints
+    return {
+      count: track.shortcuts.length,
+      id: branch.id,
+      pathId: nearest.pathId,
+      distance: nearest.distance,
+      span,
+      ratio: branch.length / (track.length / track.checkpoints * span),
+      width: branch.width,
+      mainWidth: track.width,
+    }
   })()`)
-  if (shortcut.count !== 1 || shortcut.pathId !== shortcut.id || shortcut.distance > 0.5) {
+  if (shortcut.count !== 1 || shortcut.pathId !== shortcut.id || shortcut.distance > 0.5
+    || shortcut.span < 2 || shortcut.span > 3 || shortcut.ratio >= 0.8 || shortcut.width >= shortcut.mainWidth) {
     throw new Error(`time-attack shortcut was not loaded as a driveable path: ${JSON.stringify(shortcut)}`)
+  }
+  const branchProgress = await page.evaluate(`(() => {
+    const { game } = window.__game
+    const route = game.track.shortcuts[0]
+    const middle = route.samples[Math.floor(route.samples.length / 2)]
+    game.progress = { lap: 0, cp: route.fromCheckpoint }
+    game.activeTimeAttackShortcut = null
+    game.own.x = middle.x
+    game.own.z = middle.z
+    game.updateTimeAttackProgress()
+    const cpAfterEntering = game.progress.cp
+    const exit = game.track.checkpoint(route.toCheckpoint)
+    game.own.x = exit.x
+    game.own.z = exit.z
+    game.updateTimeAttackProgress()
+    return { from: route.fromCheckpoint, to: route.toCheckpoint, cpAfterEntering, cpAtExit: game.progress.cp, lap: game.progress.lap }
+  })()`)
+  if (branchProgress.cpAfterEntering !== branchProgress.from || branchProgress.cpAtExit !== branchProgress.to || branchProgress.lap !== 0) {
+    throw new Error(`shortcut did not credit skipped checkpoints at its exit: ${JSON.stringify(branchProgress)}`)
   }
   const start = await page.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
   await page.keyboard.down('KeyW')
@@ -99,6 +129,13 @@ try {
   if (result.connection !== 'stopped' || sockets.length !== 0) throw new Error(`time attack opened a network connection: ${JSON.stringify({ result, sockets })}`)
   if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 3) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
   if (!result.best) throw new Error('time-attack best-lap HUD is missing')
+  await page.evaluate(`(() => {
+    const { game } = window.__game
+    const point = game.track.pointAt(game.track.length * 0.08, 0)
+    game.own.place(point.x, point.z, point.yaw)
+    game.own.vx = Math.sin(point.yaw) * 15
+    game.own.vz = Math.cos(point.yaw) * 15
+  })()`)
   const yawBeforeRight = await page.evaluate('window.__game.game.own.yaw')
   await page.keyboard.down('ArrowRight')
   await new Promise(resolveSleep => setTimeout(resolveSleep, 350))
@@ -146,7 +183,7 @@ try {
   const retryTrack = await page.evaluate('window.__game.game.track.id')
   if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
   if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
-  console.log('time-attack smoke: OK — shortcut loaded, arrows steered in screen directions, offline two-lap results and retry passed')
+  console.log('time-attack smoke: OK — shortcut savings/skip progression, screen-direction steering, offline two-lap results and retry passed')
 } finally {
   await browser?.close().catch(() => {})
   await new Promise(resolveClose => server.close(() => resolveClose()))

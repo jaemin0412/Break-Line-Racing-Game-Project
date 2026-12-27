@@ -11,9 +11,11 @@ function paint(color: string): THREE.MeshStandardMaterial {
 }
 
 const DARK = new THREE.MeshStandardMaterial({ color: '#171a24', metalness: 0.3, roughness: 0.72 })
-const GLASS = new THREE.MeshStandardMaterial({ color: '#0c1524', metalness: 0.85, roughness: 0.12 })
 const TYRE = new THREE.MeshStandardMaterial({ color: '#0d0e12', roughness: 0.95 })
 const RIM = new THREE.MeshStandardMaterial({ color: '#aebbd0', metalness: 0.9, roughness: 0.28 })
+const SEAT = new THREE.MeshStandardMaterial({ color: '#252a34', roughness: 0.9 })
+const HELMET = new THREE.MeshStandardMaterial({ color: '#f2f3ef', metalness: 0.28, roughness: 0.32 })
+const VISOR = new THREE.MeshStandardMaterial({ color: '#172d42', metalness: 0.72, roughness: 0.18 })
 const HEAD = new THREE.MeshStandardMaterial({ color: '#fff8dd', emissive: '#fff1b8', emissiveIntensity: 2.4, toneMapped: false })
 const TAIL = new THREE.MeshStandardMaterial({ color: '#ff3654', emissive: '#ff2244', emissiveIntensity: 2.6, toneMapped: false })
 const SHADOW = new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.34, depthWrite: false })
@@ -29,6 +31,15 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, m
   mesh.position.set(x, y, z)
   mesh.castShadow = true
   return mesh
+}
+
+function limb(parent: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, radius: number, material: THREE.Material): void {
+  const delta = to.clone().sub(from)
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.84, radius, delta.length(), 8), material)
+  mesh.position.copy(from).add(to).multiplyScalar(0.5)
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize())
+  mesh.castShadow = true
+  parent.add(mesh)
 }
 
 type DriftPuff = { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; age: number; life: number; vx: number; vz: number; vy: number }
@@ -73,12 +84,18 @@ export class CarView {
     this.shell.add(box(1.7, 0.14, 0.42, 0, 0.32, -2.02, DARK))
     this.shell.add(box(0.1, 0.14, 2.2, 0.93, 0.32, 0, DARK))
     this.shell.add(box(0.1, 0.14, 2.2, -0.93, 0.32, 0, DARK))
+    this.shell.add(box(1.3, 0.2, 0.92, 0, 0.68, 1.48, body))
+    this.shell.add(box(0.42, 0.28, 1.2, 0.78, 0.58, 0.18, body))
+    this.shell.add(box(0.42, 0.28, 1.2, -0.78, 0.58, 0.18, body))
+    this.shell.add(box(0.88, 0.16, 0.72, 0, 0.78, -0.55, SEAT))
+    this.shell.add(box(0.84, 0.56, 0.2, 0, 1.02, -0.86, SEAT))
+    this.shell.add(box(0.16, 0.5, 0.16, 0, 1.02, 0.45, RIM))
+    const kartWheel = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 8, 18), DARK)
+    kartWheel.position.set(0, 1.28, 0.72)
+    this.shell.add(kartWheel)
+    this.buildRider(this.shell, 'kart', body)
 
     for (const x of [-0.56, 0.56]) this.addExhaust(this.shell, x, 0.34, -2.13)
-
-    // Cabin is glass; the roof panel keeps the silhouette readable from above.
-    this.shell.add(box(1.5, 0.44, 1.9, 0, 0.95, -0.22, GLASS))
-    this.shell.add(box(1.36, 0.08, 1.62, 0, 1.2, -0.3, body))
 
     // Rear wing.
     this.shell.add(box(0.07, 0.32, 0.12, 0.62, 1.12, -1.96, DARK))
@@ -117,8 +134,14 @@ export class CarView {
     shadow.position.y = 0.02
     this.root.add(shadow)
 
-    if (vehicleId === 'bike') this.buildBike(body)
-    if (vehicleId === 'atv') this.buildAtv(body)
+    if (vehicleId === 'bike') {
+      this.buildBike(body)
+      this.buildRider(this.alternate, 'bike', body)
+    }
+    if (vehicleId === 'atv') {
+      this.buildAtv(body)
+      this.buildRider(this.alternate, 'atv', body)
+    }
     this.shell.visible = vehicleId === 'kart'
     this.alternate.visible = vehicleId !== 'kart'
   }
@@ -173,9 +196,6 @@ export class CarView {
     handle.add(box(0.12, 0.18, 0.12, 0, 0.08, 0, body))
     this.alternate.add(handle)
     this.altSteering = handle
-    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), GLASS)
-    helmet.position.set(0, 1.54, 0.44)
-    this.alternate.add(helmet)
     this.alternate.add(box(0.34, 0.12, 0.18, 0, 0.82, 1.12, HEAD))
     this.addExhaust(this.alternate, 0.32, 0.4, -1.17)
   }
@@ -209,6 +229,72 @@ export class CarView {
     this.alternate.add(handle)
     this.altSteering = handle
     for (const x of [-0.36, 0.36]) this.addExhaust(this.alternate, x, 0.44, -0.89)
+  }
+
+  private buildRider(parent: THREE.Group, pose: VehicleId, body: THREE.MeshStandardMaterial): void {
+    const suit = new THREE.MeshStandardMaterial({ color: body.color.clone().offsetHSL(0, -0.12, -0.28), roughness: 0.82 })
+    const torsoGeo = new THREE.SphereGeometry(1, 14, 10)
+    const torso = new THREE.Mesh(torsoGeo, suit)
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 14, 10), HELMET)
+    const visor = box(0.42, 0.13, 0.1, 0, 0, 0, VISOR)
+    const gloves = paint('#242a32')
+    let shoulderY = 1.35
+    let shoulderZ = -0.12
+    let headY = 1.72
+    let headZ = -0.1
+    let handY = 1.3
+    let handZ = 0.85
+    let hipY = 0.92
+    let hipZ = -0.42
+    let kneeY = 0.64
+    let kneeZ = 0.08
+    let footY = 0.42
+    let footZ = 0.57
+    if (pose === 'bike') {
+      shoulderY = 1.4; shoulderZ = 0.02; headY = 1.66; headZ = 0.38
+      handY = 1.36; handZ = 0.9; hipY = 1.0; hipZ = -0.2
+      kneeY = 0.78; kneeZ = -0.55; footY = 0.63; footZ = -0.84
+      torso.position.set(0, 1.24, 0.02)
+      torso.rotation.x = 0.28
+    } else if (pose === 'atv') {
+      shoulderY = 1.55; shoulderZ = -0.1; headY = 2.0; headZ = -0.1
+      handY = 1.2; handZ = 0.78; hipY = 1.12; hipZ = -0.25
+      kneeY = 0.78; kneeZ = -0.48; footY = 0.55; footZ = -0.58
+      torso.position.set(0, 1.5, -0.14)
+    } else {
+      torso.position.set(0, 1.2, -0.24)
+    }
+    if (pose === 'kart') torso.scale.set(0.37, 0.48, 0.31)
+    else if (pose === 'bike') torso.scale.set(0.34, 0.46, 0.3)
+    else torso.scale.set(0.39, 0.48, 0.32)
+    torso.castShadow = true
+    parent.add(torso)
+
+    head.position.set(0, headY, headZ)
+    head.castShadow = true
+    parent.add(head)
+    visor.position.set(0, headY - 0.015, headZ + 0.255)
+    parent.add(visor)
+    parent.add(box(0.48, 0.055, 0.08, 0, headY + 0.2, headZ + 0.015, body))
+
+    for (const side of [-1, 1]) {
+      const shoulder = new THREE.Vector3(side * 0.27, shoulderY, shoulderZ)
+      const elbow = new THREE.Vector3(side * 0.43, handY + 0.06, handZ - 0.28)
+      const hand = new THREE.Vector3(side * (pose === 'atv' ? 0.48 : 0.37), handY, handZ)
+      limb(parent, shoulder, elbow, 0.12, suit)
+      limb(parent, elbow, hand, 0.095, suit)
+      const glove = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), gloves)
+      glove.position.copy(hand)
+      parent.add(glove)
+
+      const hip = new THREE.Vector3(side * 0.19, hipY, hipZ)
+      const knee = new THREE.Vector3(side * (pose === 'bike' ? 0.34 : 0.26), kneeY, kneeZ)
+      const foot = new THREE.Vector3(side * (pose === 'atv' ? 0.62 : pose === 'bike' ? 0.39 : 0.24), footY, footZ)
+      limb(parent, hip, knee, 0.15, suit)
+      limb(parent, knee, foot, 0.12, DARK)
+      const boot = box(0.22, 0.14, 0.34, foot.x, foot.y - 0.04, foot.z + 0.08, DARK)
+      parent.add(boot)
+    }
   }
 
   setVisible(visible: boolean): void {
@@ -283,7 +369,7 @@ export class CarView {
   dispose(): void {
     const sharedGeometries = new Set([PUFF_GEOMETRY, BOOST_OUTER_GEOMETRY, BOOST_CORE_GEOMETRY])
     const sharedMaterials = new Set<THREE.Material>([
-      ...Object.values(PAINT), DARK, GLASS, TYRE, RIM, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL,
+      ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HELMET, VISOR, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL,
     ])
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
