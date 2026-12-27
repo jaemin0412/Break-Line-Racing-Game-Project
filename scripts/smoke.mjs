@@ -68,9 +68,11 @@ try {
   writeFileSync(join(site, 'multiplayer/bootstrap.json'), JSON.stringify({ version: 1, build: 'brakeline-v2', signalingUrl: `ws://127.0.0.1:${port}/ws` }))
 
   browser = await chromium.launch({ args: ['--ignore-gpu-blocklist'] })
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
+  const contexts = []
   const players = []
-  for (const name of ['p1', 'p2']) {
+  for (const [index, name] of ['p1', 'p2'].entries()) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
+    contexts.push(context)
     const page = await context.newPage()
     page.on('console', message => { if (message.type() === 'error') errors.push(`${name}: ${message.text()}`) })
     page.on('pageerror', error => errors.push(`${name}: ${error.message}`))
@@ -78,6 +80,9 @@ try {
     // Background tabs throttle rAF and timers; each player must be the active tab while used.
     await page.bringToFront()
     await page.waitForFunction("document.querySelector('.screen-title')?.classList.contains('is-active')", null, { timeout: 30000 })
+    await page.selectOption('.vehicle-select', index === 0 ? 'bike' : 'atv')
+    const storedVehicle = await page.evaluate(() => localStorage.getItem('brakeline.vehicle'))
+    if (storedVehicle !== (index === 0 ? 'bike' : 'atv')) await fail(`${name}: vehicle preference was not saved (${storedVehicle})`)
     await page.click('[data-action="play"]')
     await page.waitForFunction("document.querySelector('.screen-hud')?.classList.contains('is-active')", null, { timeout: 15000 })
     players.push(page)
@@ -85,6 +90,18 @@ try {
   const [p1, p2] = players
   await p1.bringToFront()
   await until(p1, "window.__game?.game.state?.phase === 'live'", 'the race to go live', 20000)
+  const ownVehicles = await Promise.all(players.map(page => page.evaluate('({ seat: window.__game.game.role, vehicle: window.__game.game.views[window.__game.game.role].vehicleId })')))
+  if (ownVehicles[0].seat !== 'p1' || ownVehicles[0].vehicle !== 'bike' || ownVehicles[1].seat !== 'p2' || ownVehicles[1].vehicle !== 'atv') {
+    await fail(`selected vehicle was not applied to each player's car: ${JSON.stringify(ownVehicles)}`)
+  }
+
+  await p1.keyboard.down('ArrowLeft')
+  await until(p1, 'window.__game.game.steerVisual < -0.3', 'ArrowLeft to steer left', 3000)
+  await p1.keyboard.up('ArrowLeft')
+  await p1.waitForTimeout(100)
+  await p1.keyboard.down('ArrowRight')
+  await until(p1, 'window.__game.game.steerVisual > 0.3', 'ArrowRight to steer right', 3000)
+  await p1.keyboard.up('ArrowRight')
   await p1.screenshot({ path: join(out, 'smoke-p1-start.png') })
 
   const start = await p1.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
@@ -108,6 +125,8 @@ try {
   await p1.keyboard.up('ControlLeft')
   await p2.bringToFront()
   await until(p2, 'window.__game.game.remote.p1.boosting === true', 'the opponent boost effect')
+  await until(p2, "window.__game.game.remote.p1.vehicle === 'bike' && window.__game.game.views.p1.vehicleId === 'bike'", 'the opponent vehicle appearance')
+  await until(p2, "window.__game.game.views.p2.vehicleId === 'atv'", 'the local ATV model')
   await sleep(200)
   const seen = await p2.evaluate('({ x: window.__game.game.remote.p1.x, z: window.__game.game.remote.p1.z })')
   await p1.bringToFront()

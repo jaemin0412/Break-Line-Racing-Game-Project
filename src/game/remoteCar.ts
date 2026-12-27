@@ -1,6 +1,7 @@
-import type { Pose } from '../net/protocol'
+import type { Pose, VehicleId } from '../net/protocol'
 import { CONFIG } from './config'
 import type { Motion } from './localCar'
+import { DEFAULT_VEHICLE_ID } from './vehicles'
 
 /** Shortest signed angle from `from` to `to`, in radians. */
 export function angleDelta(from: number, to: number): number {
@@ -27,6 +28,7 @@ export class RemoteCar implements Motion {
   vx = 0
   vz = 0
   boosting = false
+  vehicle: VehicleId = DEFAULT_VEHICLE_ID
   private last: (Motion & { at: number; lead: number; seq: number }) | null = null
   private offsetX = 0
   private offsetZ = 0
@@ -47,6 +49,7 @@ export class RemoteCar implements Motion {
     const previous = this.last
     if (previous && pose.seq <= previous.seq) return
     this.boosting = pose.boosting ?? false
+    this.vehicle = pose.vehicle ?? DEFAULT_VEHICLE_ID
     const shown = previous ? this.estimate(previous, now) : { x: this.x, z: this.z }
     const shownX = shown.x + (previous ? this.offsetX : 0)
     const shownZ = shown.z + (previous ? this.offsetZ : 0)

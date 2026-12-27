@@ -30,4 +30,17 @@ describe('remote car boost visual state', () => {
     car.push(pose(1), 0, 0)
     expect(car.boosting).toBe(false)
   })
+
+  it('syncs vehicle appearance from ordered poses and defaults legacy poses to a kart', () => {
+    const car = new RemoteCar()
+    expect(car.vehicle).toBe('kart')
+    car.push({ ...pose(1), vehicle: 'bike' }, 0, 0)
+    expect(car.vehicle).toBe('bike')
+    car.push({ ...pose(2), vehicle: 'atv' }, 0, 0.1)
+    expect(car.vehicle).toBe('atv')
+    car.push({ ...pose(1), vehicle: 'kart' }, 0, 0.2)
+    expect(car.vehicle).toBe('atv')
+    car.push(pose(3), 0, 0.3)
+    expect(car.vehicle).toBe('kart')
+  })
 })

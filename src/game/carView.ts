@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import type { VehicleId } from './vehicles'
 
 export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff' } as const
 
@@ -40,19 +41,24 @@ const PUFF_GEOMETRY = new THREE.SphereGeometry(0.24, 7, 5)
 export class CarView {
   readonly root = new THREE.Group()
   readonly effects = new THREE.Group()
+  readonly vehicleId: VehicleId
   private readonly shell = new THREE.Group()
+  private readonly alternate = new THREE.Group()
   private readonly wheels: THREE.Mesh[] = []
   private readonly steered: THREE.Group[] = []
   private readonly puffs: DriftPuff[] = []
   private readonly boostFlames: THREE.Mesh[] = []
+  private altSteering: THREE.Group | null = null
   private puffClock = 0
   private puffIndex = 0
   private spin = 0
   private boostTime = 0
 
-  constructor(color: string) {
+  constructor(color: string, vehicleId: VehicleId = 'kart') {
+    this.vehicleId = vehicleId
     const body = paint(color)
     this.root.add(this.shell)
+    this.root.add(this.alternate)
     for (let i = 0; i < 28; i += 1) {
       const material = new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? '#b9f7ff' : '#f7f2e6', transparent: true, opacity: 0, depthWrite: false })
       const mesh = new THREE.Mesh(PUFF_GEOMETRY, material)
@@ -68,28 +74,7 @@ export class CarView {
     this.shell.add(box(0.1, 0.14, 2.2, 0.93, 0.32, 0, DARK))
     this.shell.add(box(0.1, 0.14, 2.2, -0.93, 0.32, 0, DARK))
 
-    const exhaustGeometry = new THREE.CylinderGeometry(0.1, 0.1, 0.22, 12)
-    exhaustGeometry.rotateX(Math.PI / 2)
-    for (const x of [-0.56, 0.56]) {
-      const exhaust = new THREE.Mesh(exhaustGeometry, DARK)
-      exhaust.position.set(x, 0.34, -2.13)
-      exhaust.castShadow = false
-      this.shell.add(exhaust)
-
-      const outer = new THREE.Mesh(BOOST_OUTER_GEOMETRY, BOOST_OUTER_MATERIAL)
-      outer.position.set(x, 0.38, -2.63)
-      outer.visible = false
-      outer.renderOrder = 2
-      this.shell.add(outer)
-      this.boostFlames.push(outer)
-
-      const core = new THREE.Mesh(BOOST_CORE_GEOMETRY, BOOST_CORE_MATERIAL)
-      core.position.set(x, 0.38, -2.48)
-      core.visible = false
-      core.renderOrder = 3
-      this.shell.add(core)
-      this.boostFlames.push(core)
-    }
+    for (const x of [-0.56, 0.56]) this.addExhaust(this.shell, x, 0.34, -2.13)
 
     // Cabin is glass; the roof panel keeps the silhouette readable from above.
     this.shell.add(box(1.5, 0.44, 1.9, 0, 0.95, -0.22, GLASS))
@@ -131,6 +116,99 @@ export class CarView {
     shadow.rotation.x = -Math.PI / 2
     shadow.position.y = 0.02
     this.root.add(shadow)
+
+    if (vehicleId === 'bike') this.buildBike(body)
+    if (vehicleId === 'atv') this.buildAtv(body)
+    this.shell.visible = vehicleId === 'kart'
+    this.alternate.visible = vehicleId !== 'kart'
+  }
+
+  private addExhaust(parent: THREE.Group, x: number, y: number, z: number): void {
+    const geometry = new THREE.CylinderGeometry(0.1, 0.1, 0.22, 12)
+    geometry.rotateX(Math.PI / 2)
+    const pipe = new THREE.Mesh(geometry, DARK)
+    pipe.position.set(x, y - 0.04, z)
+    pipe.castShadow = false
+    parent.add(pipe)
+
+    const outer = new THREE.Mesh(BOOST_OUTER_GEOMETRY, BOOST_OUTER_MATERIAL)
+    outer.position.set(x, y + 0.04, z - 0.5)
+    outer.visible = false
+    outer.renderOrder = 2
+    parent.add(outer)
+    this.boostFlames.push(outer)
+
+    const core = new THREE.Mesh(BOOST_CORE_GEOMETRY, BOOST_CORE_MATERIAL)
+    core.position.set(x, y + 0.04, z - 0.35)
+    core.visible = false
+    core.renderOrder = 3
+    parent.add(core)
+    this.boostFlames.push(core)
+  }
+
+  private buildBike(body: THREE.MeshStandardMaterial): void {
+    const tireGeometry = new THREE.CylinderGeometry(0.48, 0.48, 0.18, 20)
+    tireGeometry.rotateZ(Math.PI / 2)
+    const rimGeometry = new THREE.CylinderGeometry(0.2, 0.2, 0.2, 14)
+    rimGeometry.rotateZ(Math.PI / 2)
+    for (const [z, front] of [[1.12, true], [-1.16, false]] as const) {
+      const holder = new THREE.Group()
+      holder.position.set(0, 0.5, z)
+      const tire = new THREE.Mesh(tireGeometry, TYRE)
+      const rim = new THREE.Mesh(rimGeometry, RIM)
+      tire.add(rim)
+      tire.castShadow = true
+      holder.add(tire)
+      this.alternate.add(holder)
+      this.wheels.push(tire)
+      if (front) this.steered.push(holder)
+    }
+    this.alternate.add(box(0.34, 0.2, 1.45, 0, 0.72, -0.02, DARK))
+    this.alternate.add(box(0.56, 0.32, 0.7, 0, 0.93, 0.15, body))
+    this.alternate.add(box(0.46, 0.15, 0.68, 0, 1.02, -0.62, DARK))
+    this.alternate.add(box(0.16, 0.55, 0.14, 0, 0.88, 0.87, RIM))
+    const handle = new THREE.Group()
+    handle.position.set(0, 1.36, 0.92)
+    handle.add(box(1.0, 0.08, 0.1, 0, 0, 0, DARK))
+    handle.add(box(0.12, 0.18, 0.12, 0, 0.08, 0, body))
+    this.alternate.add(handle)
+    this.altSteering = handle
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), GLASS)
+    helmet.position.set(0, 1.54, 0.44)
+    this.alternate.add(helmet)
+    this.alternate.add(box(0.34, 0.12, 0.18, 0, 0.82, 1.12, HEAD))
+    this.addExhaust(this.alternate, 0.32, 0.4, -1.17)
+  }
+
+  private buildAtv(body: THREE.MeshStandardMaterial): void {
+    const tireGeometry = new THREE.CylinderGeometry(0.46, 0.46, 0.32, 16)
+    tireGeometry.rotateZ(Math.PI / 2)
+    const rimGeometry = new THREE.CylinderGeometry(0.2, 0.2, 0.34, 12)
+    rimGeometry.rotateZ(Math.PI / 2)
+    for (const [x, z, front] of [[-0.88, 0.82, true], [0.88, 0.82, true], [-0.88, -0.82, false], [0.88, -0.82, false]] as const) {
+      const holder = new THREE.Group()
+      holder.position.set(x, 0.46, z)
+      const tire = new THREE.Mesh(tireGeometry, TYRE)
+      tire.add(new THREE.Mesh(rimGeometry, RIM))
+      tire.castShadow = true
+      holder.add(tire)
+      this.alternate.add(holder)
+      this.wheels.push(tire)
+      if (front) this.steered.push(holder)
+    }
+    this.alternate.add(box(1.42, 0.32, 1.56, 0, 0.72, 0, body))
+    this.alternate.add(box(1.16, 0.3, 0.68, 0, 0.94, 0.56, body))
+    this.alternate.add(box(0.72, 0.16, 0.66, 0, 0.99, -0.45, DARK))
+    this.alternate.add(box(0.16, 0.12, 1.28, 0.94, 0.91, 0, DARK))
+    this.alternate.add(box(0.16, 0.12, 1.28, -0.94, 0.91, 0, DARK))
+    this.alternate.add(box(1.6, 0.12, 0.22, 0, 0.9, 0.82, body))
+    this.alternate.add(box(1.6, 0.12, 0.22, 0, 0.86, -0.82, body))
+    const handle = new THREE.Group()
+    handle.position.set(0, 1.18, 0.82)
+    handle.add(box(1.0, 0.08, 0.1, 0, 0, 0, DARK))
+    this.alternate.add(handle)
+    this.altSteering = handle
+    for (const x of [-0.36, 0.36]) this.addExhaust(this.alternate, x, 0.44, -0.89)
   }
 
   setVisible(visible: boolean): void {
@@ -152,9 +230,13 @@ export class CarView {
     this.spin = (this.spin + (speed * seconds) / 0.36) % (Math.PI * 2)
     for (const wheel of this.wheels) wheel.rotation.x = this.spin
     for (const holder of this.steered) holder.rotation.y = steer * 0.42
+    if (this.altSteering) this.altSteering.rotation.y = steer * 0.3
     // Lateral speed in the car's own frame tilts the body into the slide.
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
     this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)
+    const alternateLean = Math.max(-0.24, Math.min(0.24, -lateral * (this.vehicleId === 'bike' ? 0.035 : 0.018)))
+    this.alternate.rotation.z += (alternateLean - this.alternate.rotation.z) * Math.min(1, seconds * 10)
+    this.alternate.rotation.x += (-Math.atan(grade) - this.alternate.rotation.x) * Math.min(1, seconds * 10)
     this.updatePuffs(x, z, y, yaw, vx, vz, lateral, slide, seconds)
     this.updateBoostFlames(seconds, boosting)
   }
@@ -196,6 +278,25 @@ export class CarView {
       puff.material.opacity = 0.52 * (1 - life)
       if (life >= 1) puff.mesh.visible = false
     }
+  }
+
+  dispose(): void {
+    const sharedGeometries = new Set([PUFF_GEOMETRY, BOOST_OUTER_GEOMETRY, BOOST_CORE_GEOMETRY])
+    const sharedMaterials = new Set<THREE.Material>([
+      ...Object.values(PAINT), DARK, GLASS, TYRE, RIM, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL,
+    ])
+    const geometries = new Set<THREE.BufferGeometry>()
+    const materials = new Set<THREE.Material>()
+    for (const group of [this.root, this.effects]) group.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return
+      if (!sharedGeometries.has(object.geometry)) geometries.add(object.geometry)
+      const list = Array.isArray(object.material) ? object.material : [object.material]
+      for (const material of list) if (!sharedMaterials.has(material)) materials.add(material)
+    })
+    for (const geometry of geometries) geometry.dispose()
+    for (const material of materials) material.dispose()
+    this.root.removeFromParent()
+    this.effects.removeFromParent()
   }
 
   private emitPuff(x: number, z: number, y: number, yaw: number, vx: number, vz: number, lateral: number, wheelSide: number): void {

@@ -5,6 +5,7 @@ import type { Quality, SaveData, SaveStore } from '../engine/save'
 import { SEAT_COLORS } from '../game/carView'
 import { MAX_BOOST_SLOTS } from '../game/localCar'
 import type { TimeAttackTrack } from '../game/tracks'
+import { VEHICLES, writeVehiclePreference, type VehicleId } from '../game/vehicles'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 
 export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results'
@@ -14,6 +15,7 @@ export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update'
 export type UiActions = {
   play(room: string): void
   timeAttack(trackId: string): void
+  vehicle(id: VehicleId): void
   /** Open or close the in-match menu. The race keeps running on the server either way. */
   menu(open: boolean): void
   leave(): void
@@ -75,6 +77,7 @@ export class Ui {
   private goUntil = 0
   private copiedUntil = 0
   private selectedTrackId = ''
+  private selectedVehicleId: VehicleId
 
   constructor(
     private readonly i18n: I18n,
@@ -83,13 +86,16 @@ export class Ui {
     private readonly input: Input,
     private readonly actions: UiActions,
     private readonly tracks: readonly TimeAttackTrack[],
+    initialVehicleId: VehicleId,
   ) {
     this.root = document.getElementById('ui')!
+    this.selectedVehicleId = initialVehicleId
     let savedTrack: string | null = null
     try { savedTrack = localStorage.getItem('brakeline.timeAttackTrack') } catch {}
     this.selectedTrackId = tracks.some(track => track.id === savedTrack) ? savedTrack! : tracks[0].id
     this.root.innerHTML = this.template()
     this.renderTrackOptions()
+    this.renderVehicleOptions()
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
@@ -303,6 +309,15 @@ export class Ui {
       this.renderTrackMeta()
       return
     }
+    if (el.matches('.vehicle-select')) {
+      const choice = VEHICLES.find(vehicle => vehicle.id === el.value)
+      if (!choice) return
+      this.selectedVehicleId = choice.id
+      writeVehiclePreference(choice.id)
+      this.actions.vehicle(choice.id)
+      this.renderVehicleMeta()
+      return
+    }
     if (el.matches('.room-input')) {
       el.value = sanitizeRoom(el.value)
       el.classList.remove('is-invalid')
@@ -315,7 +330,7 @@ export class Ui {
 
   private onKey(e: KeyboardEvent): void {
     if (this.screen === 'hud' || this.screen === 'boot') return
-    if ((e.target as HTMLElement).matches('.track-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
+    if ((e.target as HTMLElement).matches('.track-select, .vehicle-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
     const typing = (e.target as HTMLElement).matches?.('input[type="text"]')
     if (typing && e.code === 'Enter' && this.screen === 'title') {
       e.preventDefault()
@@ -358,7 +373,7 @@ export class Ui {
     if (Math.abs(y) > 0.6 && this.navRepeat <= 0) {
       this.moveFocus(y < 0 ? 1 : -1)
       this.navRepeat = 0.22
-    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('.track-select')) {
+    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('.track-select, .vehicle-select')) {
       const select = active as HTMLSelectElement
       const count = select.options.length
       select.selectedIndex = (select.selectedIndex + Math.sign(x) + count) % count
@@ -376,7 +391,7 @@ export class Ui {
     } else if (Math.abs(y) < 0.3 && Math.abs(x) < 0.3) {
       this.navRepeat = 0
     }
-    if (this.input.consume('confirm') && !active?.matches('.track-select')) active?.click()
+    if (this.input.consume('confirm') && !active?.matches('.track-select, .vehicle-select')) active?.click()
     if (this.input.consume('back') && this.screen !== 'title') this.back()
   }
 
@@ -410,6 +425,7 @@ export class Ui {
     this.renderPrompts()
     this.renderHint()
     this.renderTrackMeta()
+    this.renderVehicleOptions()
     this.hudCache.clear()
     document.title = this.i18n.t('game.title')
   }
@@ -431,6 +447,23 @@ export class Ui {
     }))
     select.value = this.selectedTrackId
     this.renderTrackMeta()
+  }
+
+  private renderVehicleOptions(): void {
+    const select = this.q<HTMLSelectElement>('.vehicle-select')
+    select.replaceChildren(...VEHICLES.map(vehicle => {
+      const option = document.createElement('option')
+      option.value = vehicle.id
+      option.textContent = this.i18n.t(vehicle.label)
+      return option
+    }))
+    select.value = this.selectedVehicleId
+    this.renderVehicleMeta()
+  }
+
+  private renderVehicleMeta(): void {
+    const vehicle = VEHICLES.find(item => item.id === this.selectedVehicleId) ?? VEHICLES[0]
+    this.q('.vehicle-description').textContent = this.i18n.t(vehicle.description)
   }
 
   private renderTrackMeta(): void {
@@ -483,6 +516,11 @@ export class Ui {
     <label class="room-row"><span data-i18n="menu.room"></span>
       <input data-nav class="room-input" type="text" maxlength="8" autocomplete="off" spellcheck="false" autocapitalize="characters" data-i18n-placeholder="menu.room.placeholder">
     </label>
+    <div class="vehicle-picker">
+      <label id="vehicle-select-label" for="vehicle-select" data-i18n="menu.vehicle"></label>
+      <select data-nav class="vehicle-select" id="vehicle-select" aria-labelledby="vehicle-select-label"></select>
+      <p class="vehicle-description"></p>
+    </div>
     <div class="track-picker">
       <label for="track-select" data-i18n="menu.track"></label>
       <select data-nav class="track-select" id="track-select" aria-label="타임어택 코스"></select>

@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { SEATS, type EventKind, type GridPoint, type Impact, type Pose, type Role, type RoomState, type Rules, type Seat, type Welcome } from '../net/protocol'
+import { SEATS, type EventKind, type GridPoint, type Impact, type Pose, type Role, type RoomState, type Rules, type Seat, type VehicleId, type Welcome } from '../net/protocol'
 import { ChaseCamera } from './camera'
 import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
@@ -11,6 +11,7 @@ import { RemoteCar } from './remoteCar'
 import { DEFAULT_TRACK, Track } from './track'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
+import { DEFAULT_VEHICLE_ID } from './vehicles'
 import rulesJson from '../../shared/rules.json'
 
 export type Mode = 'attract' | 'online' | 'time-attack'
@@ -23,7 +24,7 @@ export type GameHooks = {
   timeAttackFinish(totalMs: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
-export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; boosting: boolean; urgent: boolean }
+export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; boosting: boolean; vehicle: VehicleId; urgent: boolean }
 
 /** Grid slots are this far behind the start line, so the first crossing is never instant. */
 const GRID_OFFSETS = [-24, -31]
@@ -65,6 +66,7 @@ export class Game {
   private readonly own = new OwnCar()
   private readonly remote = {} as Record<Seat, RemoteCar>
   private readonly views = {} as Record<Seat, CarView>
+  private localVehicle: VehicleId
   private grid: Record<Seat, GridPoint>
   private progress = { lap: 0, cp: 0 }
   private input: CarInput = { ...IDLE_INPUT }
@@ -88,13 +90,14 @@ export class Game {
   private timeAttackPaused = false
   private timeAttackFinished = false
 
-  constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks) {
+  constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks, initialVehicle: VehicleId = DEFAULT_VEHICLE_ID) {
+    this.localVehicle = initialVehicle
     this.track = new Track(DEFAULT_TRACK)
     this.world = new World(this.track, renderer.shadowMapSize)
     this.grid = gridFor(this.track)
     for (const seat of SEATS) {
       this.remote[seat] = new RemoteCar()
-      this.views[seat] = new CarView(SEAT_COLORS[seat])
+      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID)
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
@@ -152,9 +155,17 @@ export class Game {
   get drifting(): boolean { return this.own.drifting }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
 
+  setVehicle(vehicle: VehicleId): void {
+    this.localVehicle = vehicle
+    const seat = this.mode === 'online' && this.role !== 'spectator' ? this.role : 'p1'
+    this.replaceView(seat, vehicle)
+  }
+
   startTimeAttack(trackData: TimeAttackTrack, bestLapMs: number): void {
     this.mode = 'time-attack'
     this.role = 'p1'
+    this.replaceView('p1', this.localVehicle)
+    this.replaceView('p2', DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = timeAttackRules(trackData)
     this.rebuild(this.rules)
@@ -179,6 +190,7 @@ export class Game {
   welcome(message: Welcome): void {
     this.mode = 'online'
     this.role = message.role
+    for (const seat of SEATS) this.replaceView(seat, seat === message.role ? this.localVehicle : DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = message.rules
     this.lastEventSeq = -1
@@ -231,6 +243,7 @@ export class Game {
   pose(pose: Pose, latency: number, nowMs: number): void {
     if (!this.state || pose.round !== this.state.round || pose.seat === this.role) return
     this.remote[pose.seat].push(pose, latency, nowMs / 1000)
+    this.replaceView(pose.seat, this.remote[pose.seat].vehicle)
   }
 
   impact(event: Impact): void {
@@ -246,7 +259,7 @@ export class Game {
   ownPose(): OwnPose | null {
     if (!this.state || !this.ownsLiveCar()) return null
     const { x, z, vx, vz, yaw } = this.own
-    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, boosting: this.own.boostRemaining > 0, urgent: this.urgent }
+    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, boosting: this.own.boostRemaining > 0, vehicle: this.localVehicle, urgent: this.urgent }
   }
 
   posted(): void {
@@ -257,6 +270,8 @@ export class Game {
   leave(): void {
     this.mode = 'attract'
     this.role = 'spectator'
+    this.replaceView('p1', this.localVehicle)
+    this.replaceView('p2', DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = null
     this.timeAttackPaused = false
@@ -464,6 +479,22 @@ export class Game {
     }
     this.urgent = false
     this.steerVisual = 0
+  }
+
+  private replaceView(seat: Seat, vehicle: VehicleId): void {
+    const current = this.views[seat]
+    if (!current || current.vehicleId === vehicle) return
+    const position = current.root.position.clone()
+    const rotation = current.root.rotation.clone()
+    const visible = current.root.visible
+    current.dispose()
+    const next = new CarView(SEAT_COLORS[seat], vehicle)
+    next.root.position.copy(position)
+    next.root.rotation.copy(rotation)
+    next.setVisible(visible)
+    this.views[seat] = next
+    this.world.scene.add(next.root)
+    next.setEffectsScene(this.world.scene)
   }
 
   private rebuild(rules: Rules): void {

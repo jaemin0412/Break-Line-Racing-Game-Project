@@ -30,6 +30,7 @@ const GRID_LANES = [3.6, -3.6];
 const CHECKPOINT_REACH = 14;
 const TRACK_MARGIN = 10;
 const MAX_LATENCY_MS = 1000;
+const VEHICLE_IDS = new Set(['kart', 'bike', 'atv']);
 const MAX_MESSAGES_PER_SECOND = 90;
 const SILENT_MS = 4000;
 const POSE_POSITION_LIMIT = 500;
@@ -252,7 +253,7 @@ class Room {
       type: 'pose', marker: MARKER, room: this.code, seat: side, round: this.round, seq: pose.seq,
       x: pose.x, z: pose.z, vx: pose.vx, vz: pose.vz, yaw: pose.yaw,
       // The relayed lap and checkpoint are the validated ones, never the sender's claim.
-      lap: this.seats[side].lap, cp: this.seats[side].cp, lat: pose.lat, boosting: pose.boosting,
+      lap: this.seats[side].lap, cp: this.seats[side].cp, lat: pose.lat, boosting: pose.boosting, vehicle: pose.vehicle,
     };
   }
 
@@ -260,9 +261,10 @@ class Room {
     const seat = this.seats[side];
     if (this.phase !== 'live' || !seat.playing || seat.finished || message.round !== this.round) return;
     if (!Number.isSafeInteger(message.seq) || message.seq <= seat.poseSeq) return;
-    const { x, z, vx, vz, yaw, lap, cp, lat, boosting } = message;
+    const { x, z, vx, vz, yaw, lap, cp, lat, boosting, vehicle } = message;
     if (![x, z, vx, vz, yaw].every(finite) || Math.abs(x) > POSE_POSITION_LIMIT || Math.abs(z) > POSE_POSITION_LIMIT) return;
     if (boosting !== undefined && typeof boosting !== 'boolean') return;
+    if (vehicle !== undefined && !VEHICLE_IDS.has(vehicle)) return;
     if (Math.hypot(vx, vz) > CAR.maxSpeed * 1.6 || Math.abs(yaw) > 20) return;
     if (!Number.isSafeInteger(lap) || lap < 0 || lap > TRACK.laps + 1) return;
     if (!Number.isSafeInteger(cp) || cp < 0 || cp >= TRACK.checkpoints) return;
@@ -270,7 +272,7 @@ class Room {
     // A car that reports a position far off the circuit is not racing; drop the report.
     if (distanceToCenter(x, z) > TRACK.width / 2 + TRACK_MARGIN) return;
     seat.poseSeq = message.seq;
-    seat.pose = { seq: message.seq, x, z, vx, vz, yaw, lat, boosting };
+    seat.pose = { seq: message.seq, x, z, vx, vz, yaw, lat, boosting, vehicle };
     seat.poseAt = Date.now();
     this.lastActivity = seat.poseAt;
     const text = JSON.stringify(this.poseMessage(side, seat.pose));

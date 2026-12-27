@@ -13,6 +13,7 @@ import { Ui, type NetStatus } from './ui/ui'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestLap, recordBestLap } from './game/timeAttackRecord'
+import { readVehiclePreference } from './game/vehicles'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
 const POSE_INTERVAL_MS = 33
@@ -29,6 +30,7 @@ async function boot(): Promise<void> {
   const i18n = new I18n()
   const input = new Input()
   const audio = new Audio()
+  let selectedVehicle = readVehiclePreference()
   let game: Game | undefined
   let room = resolveRoom()
   let status: NetStatus = 'connecting'
@@ -126,8 +128,8 @@ async function boot(): Promise<void> {
     if (!pose || nowMs - lastPoseAt < (pose.urgent ? POSE_URGENT_MS : POSE_INTERVAL_MS)) return
     const seq = poseSeq + 1
     const lat = Math.min(Math.round(Math.max(latency, 0) * 1000), MAX_LATENCY_MS)
-    const { round, x, z, vx, vz, yaw, lap, cp, boosting } = pose
-    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, yaw, lap, cp, boosting, lat }))) return
+    const { round, x, z, vx, vz, yaw, lap, cp, boosting, vehicle } = pose
+    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, yaw, lap, cp, boosting, vehicle, lat }))) return
     poseSeq = seq
     lastPoseAt = nowMs
     g.posted()
@@ -150,6 +152,10 @@ async function boot(): Promise<void> {
 
   const ui = new Ui(i18n, save, audio, input, {
     play,
+    vehicle: id => {
+      selectedVehicle = id
+      game?.setVehicle(id)
+    },
     timeAttack: trackId => {
       if (!game) return
       const track = getTimeAttackTrack(trackId)
@@ -187,7 +193,7 @@ async function boot(): Promise<void> {
       applySettings(save.data)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
-  }, TIME_ATTACK_TRACKS)
+  }, TIME_ATTACK_TRACKS, selectedVehicle)
   ui.show('boot')
   ui.setRoom(room)
   applySettings(save.data)
@@ -217,7 +223,7 @@ async function boot(): Promise<void> {
     timeAttackStart: () => ui.go(),
     timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(timeAttackTrackId, lapMs)),
     timeAttackFinish: totalMs => ui.showTimeAttackResults(timeAttackTrackId, totalMs, game?.timeAttackBestLapMs ?? 0),
-  })
+  }, selectedVehicle)
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {
     const [{ registerGameTuning }, { tuning }] = await Promise.all([

@@ -152,6 +152,13 @@ describe('pose', () => {
     expect(decode(pose(), ROOM, 0)).not.toBeNull()
   })
 
+  it('accepts known cosmetic vehicle IDs and rejects unknown values', () => {
+    expect((decode(pose({ vehicle: 'bike' }), ROOM, 0) as Pose).vehicle).toBe('bike')
+    expect((decode(pose({ vehicle: 'atv' }), ROOM, 0) as Pose).vehicle).toBe('atv')
+    expect(decode(pose({ vehicle: 'truck' }), ROOM, 0)).toBeNull()
+    expect(decode(pose(), ROOM, 0)).not.toBeNull()
+  })
+
   it('rejects values a car cannot produce', () => {
     expect(decode(pose({ vx: 900 }), ROOM, 0)).toBeNull()
     expect(decode(pose({ x: 9000 }), ROOM, 0)).toBeNull()

@@ -10,6 +10,7 @@ export const MAX_MESSAGE_BYTES = 4096
 
 export type Seat = 'p1' | 'p2'
 export type Role = Seat | 'spectator'
+export type VehicleId = 'kart' | 'bike' | 'atv'
 export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: the race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: the race is over. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
@@ -91,6 +92,8 @@ export type Pose = {
   lat: number
   /** Cosmetic only: lets other clients render the exhaust effect while this car boosts. */
   boosting?: boolean
+  /** Cosmetic only; every vehicle uses the same race physics. */
+  vehicle?: VehicleId
 }
 export type Impact = { type: 'impact'; marker: string; room: string; round: number; id: number; cars: Record<Seat, { dx: number; dz: number; dvx: number; dvz: number }> }
 export type Pong = { type: 'pong'; marker: string; room: string; t: number }
@@ -101,6 +104,7 @@ export const SEATS: readonly Seat[] = ['p1', 'p2']
 const PHASES: readonly string[] = ['waiting', 'countdown', 'live', 'finished']
 const EVENTS: readonly string[] = ['', 'start', 'lap', 'finish', 'race']
 const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'impact', 'pong', 'error']
+const VEHICLE_IDS: readonly string[] = ['kart', 'bike', 'atv']
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const WORLD_LIMIT = 500
 const SPEED_LIMIT = 200
@@ -212,6 +216,7 @@ export function decode(text: string, room: string, lastSeq: number): Message | n
       && within(raw.yaw, 20) && isUint(raw.lap) && raw.lap <= 99 && isUint(raw.cp) && raw.cp <= 31
       && isUint(raw.lat) && raw.lat <= MAX_LATENCY_MS
       && (raw.boosting === undefined || typeof raw.boosting === 'boolean')
+      && (raw.vehicle === undefined || VEHICLE_IDS.includes(raw.vehicle as string))
     return valid ? (raw as Pose) : null
   }
   if (raw.type === 'impact') {

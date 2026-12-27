@@ -115,13 +115,14 @@ test('poses are relayed with the referee progress and invalid reports are droppe
     const started = await p2.wait(live);
     const round = started.round;
     const grid = p1.welcome.grid.p1;
-    p1.pose({ round, x: grid.x, z: grid.z, cp: TRACK.checkpoints - 1, lap: 0, boosting: true });
+    p1.pose({ round, x: grid.x, z: grid.z, cp: TRACK.checkpoints - 1, lap: 0, boosting: true, vehicle: 'bike' });
     const relayed = await p2.wait(poseFrom('p1'));
     assert.equal(relayed.round, round);
     assert.equal(relayed.lap, 0);
     assert.equal(relayed.cp, TRACK.checkpoints - 1);
     assert.equal(relayed.x, grid.x);
     assert.equal(relayed.boosting, true);
+    assert.equal(relayed.vehicle, 'bike');
     assert.equal(p1.messages.some(poseFrom('p1')), false, 'the owner never receives its own pose');
     // A stale sequence, a wild speed, a wild heading, a bad lap and an off-track position are ignored.
     for (const fields of [
@@ -131,6 +132,7 @@ test('poses are relayed with the referee progress and invalid reports are droppe
       { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 99 },
       { seq: 2, x: 400, z: 400, cp: 11, lap: 0 },
       { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 0, boosting: 'yes' },
+      { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 0, vehicle: 'truck' },
     ]) {
       p1.send({ type: 'pose', vx: 0, vz: 0, yaw: 0, lat: 10, round, ...fields });
     }
