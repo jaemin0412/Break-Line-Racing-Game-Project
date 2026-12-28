@@ -273,6 +273,20 @@ export class World {
       }), asphalt)
       branchRoad.receiveShadow = true
       this.scene.add(branchRoad)
+      if ((shortcut.bridgeLift ?? 0) > 0) {
+        const supportMaterial = new THREE.MeshStandardMaterial({ color: '#59616e', roughness: 0.86, metalness: 0.12 })
+        for (let i = 18; i < shortcut.samples.length - 18; i += 26) {
+          const sample = shortcut.samples[i]
+          const height = Math.max(0.5, sample.y - 0.3)
+          for (const side of [-1, 1]) {
+            const pier = new THREE.Mesh(new THREE.BoxGeometry(0.95, height, 0.95), supportMaterial)
+            pier.position.set(sample.x + sample.rx * side * (branchHalfWidth * 0.68), height / 2, sample.z + sample.rz * side * (branchHalfWidth * 0.68))
+            pier.castShadow = true
+            pier.receiveShadow = true
+            this.scene.add(pier)
+          }
+        }
+      }
       for (const side of [-1, 1]) {
         this.scene.add(new THREE.Mesh(strip(track, {
           ...openPath,

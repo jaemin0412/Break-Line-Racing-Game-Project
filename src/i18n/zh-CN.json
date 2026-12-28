@@ -48,6 +48,7 @@
   "status.waiting.sub": "复制邀请链接，发给 1 到 3 位朋友",
   "status.watching": "观战中，等待玩家加入",
   "status.go": "开始！",
+  "status.launchBoost": "起步冲刺！",
   "status.out": "你出局了！观看本回合剩余部分",
   "status.ringout": "出界！",
   "status.point": "{player} 得分",

@@ -225,6 +225,23 @@ describe('own car', () => {
     expect(car.boostRemaining).toBeCloseTo(2 - STEP, 5)
   })
 
+  it('keeps a launch boost for three seconds without spending stored slots', () => {
+    const wide = wideTrack()
+    const car = new OwnCar()
+    const start = wide.pointAt(0, 0)
+    car.place(start.x, start.z, start.yaw)
+    car.boostSlots = 2
+    car.activateLaunchBoost()
+    car.step(STEP, throttle(), wide, rules)
+    expect(car.boostRemaining).toBeCloseTo(3 - STEP, 5)
+    expect(car.boostSlots).toBe(2)
+    for (let t = STEP; t < 2.95; t += STEP) car.step(STEP, throttle(), wide, rules)
+    expect(car.boostRemaining).toBeGreaterThan(0)
+    for (let t = 0; t < 0.12; t += STEP) car.step(STEP, throttle(), wide, rules)
+    expect(car.boostRemaining).toBe(0)
+    expect(car.boostSlots).toBe(2)
+  })
+
   it('keeps the car inside the walls and reports the hit', () => {
     const car = onGrid(track.halfWidth + 4)
     const wall = car.step(STEP, IDLE_INPUT, track, rules)

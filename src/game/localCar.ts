@@ -14,6 +14,7 @@ const DRIFT_CHARGE_RATE = 3.5
 const MIN_DRIFT_RELEASE_CHARGE = 0.15
 export const MAX_BOOST_SLOTS = 3
 const BOOST_DURATION = 2
+export const LAUNCH_BOOST_DURATION = 3
 
 /**
  * The player's own car. This client owns its movement: input acts immediately, the car slides on
@@ -63,21 +64,26 @@ export class OwnCar implements Motion {
     this.place(near.cx, near.cz, Math.atan2(near.tx, near.tz))
   }
 
+  /** A clean start boost: it uses the existing effect without spending a drift-earned slot. */
+  activateLaunchBoost(): void {
+    this.boostRemaining = Math.max(this.boostRemaining, LAUNCH_BOOST_DURATION)
+  }
+
   /**
    * Advances one fixed step. Returns the outward speed lost to a wall (0 when there was no hit),
    * so the caller can shake the camera and play a scrape.
    */
-  step(seconds: number, input: CarInput, track: Track, rules: CarRules): number {
+  step(seconds: number, input: CarInput, track: Track, rules: CarRules, preferredPathId?: string): number {
     const dt = Math.min(Math.max(seconds, 0), MAX_STEP)
     if (dt <= 0) return 0
     const count = Math.max(1, Math.ceil(dt / MAX_SUBSTEP))
     const substep = dt / count
     let wall = 0
-    for (let i = 0; i < count; i += 1) wall = Math.max(wall, this.stepSubstep(substep, input, track, rules))
+    for (let i = 0; i < count; i += 1) wall = Math.max(wall, this.stepSubstep(substep, input, track, rules, preferredPathId))
     return wall
   }
 
-  private stepSubstep(dt: number, input: CarInput, track: Track, rules: CarRules): number {
+  private stepSubstep(dt: number, input: CarInput, track: Track, rules: CarRules, preferredPathId?: string): number {
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
     let vf = this.vx * sin + this.vz * cos
@@ -98,7 +104,7 @@ export class OwnCar implements Motion {
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
     // Gravity opposes climbs and assists descents; online/default tracks remain flat.
-    vf -= track.nearest(this.x, this.z).grade * 9.81 * dt
+    vf -= track.nearest(this.x, this.z, preferredPathId).grade * 9.81 * dt
     // Drift turn, grip loss and charge all scale continuously with how firmly the brake is held.
     const wasDrifting = this.drifting
     const handbrakeStrength = input.handbrake ? Math.max(0, Math.min(1, input.handbrakeStrength)) : 0
@@ -165,12 +171,12 @@ export class OwnCar implements Motion {
     this.z += this.vz * dt
     this.distance += Math.hypot(this.vx, this.vz) * dt
 
-    return this.collide(track, rules)
+    return this.collide(track, rules, preferredPathId)
   }
 
   /** Keeps the car inside the track walls; returns the outward speed that was removed. */
-  private collide(track: Track, rules: CarRules): number {
-    const near = track.nearest(this.x, this.z)
+  private collide(track: Track, rules: CarRules, preferredPathId?: string): number {
+    const near = track.nearest(this.x, this.z, preferredPathId)
     const limit = Math.max(0.5, near.halfWidth - rules.carRadius)
     const overshoot = Math.abs(near.lateral) - limit
     if (overshoot <= 0) return 0

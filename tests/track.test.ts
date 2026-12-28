@@ -133,6 +133,27 @@ describe('track sampling', () => {
     }
   })
 
+  it('raises shortcut crossings into a bridge and returns smoothly to both road joins', () => {
+    let raisedRoutes = 0
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      for (const shortcut of course.shortcuts) {
+        if (!(shortcut.bridgeLift && shortcut.bridgeLift > 0)) continue
+        raisedRoutes += 1
+        const first = shortcut.samples[0]
+        const middle = shortcut.samples[Math.floor(shortcut.samples.length / 2)]
+        const last = shortcut.samples[shortcut.samples.length - 1]
+        const entryY = course.pointAt(shortcut.fromCheckpoint / course.checkpoints * course.length, 0).y
+        const exitY = course.pointAt(shortcut.toCheckpoint / course.checkpoints * course.length, 0).y
+        expect(first.y, `${data.id}/${shortcut.id} entry`).toBeCloseTo(entryY, 1)
+        expect(last.y, `${data.id}/${shortcut.id} exit`).toBeCloseTo(exitY, 1)
+        expect(middle.y, `${data.id}/${shortcut.id} clearance`).toBeGreaterThan((entryY + exitY) / 2 + shortcut.bridgeLift * 0.98)
+        expect(course.nearest(middle.x, middle.z, shortcut.id).pathId, data.id).toBe(shortcut.id)
+      }
+    }
+    expect(raisedRoutes).toBe(4)
+  })
+
   it('contains sustained near-right-angle turns and broad hairpins', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)

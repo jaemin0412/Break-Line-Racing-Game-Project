@@ -75,6 +75,7 @@ export class Ui {
   private navRepeat = 0
   private lastMethod = ''
   private goUntil = 0
+  private launchBoostUntil = 0
   private copiedUntil = 0
   private selectedTrackId = ''
   private selectedVehicleId: VehicleId
@@ -157,6 +158,11 @@ export class Ui {
     this.goUntil = performance.now() + 800
   }
 
+  launchBoost(): void {
+    this.launchBoostUntil = performance.now() + 1000
+    this.audio.play('go')
+  }
+
   copied(): void {
     this.copiedUntil = performance.now() + 1500
   }
@@ -210,7 +216,8 @@ export class Ui {
 
     let banner = ''
     let sub = ''
-    if (timeAttack && view.phaseSeconds > 0) banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
+    if (performance.now() < this.launchBoostUntil) banner = t('status.launchBoost')
+    else if (timeAttack && view.phaseSeconds > 0) banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
     else if (timeAttack && performance.now() < this.goUntil) banner = t('status.go')
     else if (timeAttack) banner = ''
     else if (view.status !== 'online') banner = t(`status.${view.status}`)

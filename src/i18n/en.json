@@ -51,6 +51,7 @@
   "status.waiting.sub": "Copy the invite link and send it to 1 to 3 friends",
   "status.watching": "Watching — waiting for players",
   "status.go": "GO!",
+  "status.launchBoost": "LAUNCH BOOST!",
   "status.out": "You're out! Watch the rest of the round",
   "status.ringout": "RING OUT!",
   "status.point": "{player} scores",

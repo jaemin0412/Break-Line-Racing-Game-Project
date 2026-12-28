@@ -20,6 +20,7 @@ export type GameHooks = {
   /** A new server event (race start, lap, finish, race end) for the HUD. */
   event(kind: EventKind, state: RoomState): void
   contact(round: number): void
+  launchBoost(): void
   timeAttackStart(): void
   timeAttackLap(lapMs: number): void
   timeAttackFinish(totalMs: number): void
@@ -84,6 +85,8 @@ export class Game {
   private contactCooldown = 0
   private time = 0
   private timeAttackCountdownMs = 0
+  private onlineLaunchWindowMs = 0
+  private timeAttackLaunchArmed = false
   private timeAttackElapsedMs = 0
   private timeAttackLapStartedMs = 0
   private timeAttackStartCrossed = false
@@ -174,6 +177,8 @@ export class Game {
     this.round = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.timeAttackCountdownMs = this.rules.countdown_ms
+    this.timeAttackLaunchArmed = true
+    this.onlineLaunchWindowMs = 0
     this.timeAttackElapsedMs = 0
     this.timeAttackLapStartedMs = 0
     this.timeAttackStartCrossed = false
@@ -215,6 +220,7 @@ export class Game {
     if (state.round !== this.round) {
       // A new race: everyone returns to the grid.
       this.round = state.round
+      this.onlineLaunchWindowMs = 0
       this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
       this.raceStartedAt = 0
       this.raceElapsed = 0
@@ -227,6 +233,7 @@ export class Game {
       this.raceElapsed = 0
       this.lastCount = 0
     }
+    if (state.phase === 'live' && previous?.phase === 'countdown' && this.role !== 'spectator') this.onlineLaunchWindowMs = 350
     // The server owns the race clock; keep the local one in step after a reconnect or a stall.
     if (state.phase === 'live') {
       const local = this.raceStartedAt > 0 ? nowMs - this.raceStartedAt : 0
@@ -279,6 +286,8 @@ export class Game {
     this.rules = null
     this.timeAttackPaused = false
     this.timeAttackCountdownMs = 0
+    this.onlineLaunchWindowMs = 0
+    this.timeAttackLaunchArmed = false
     this.timeAttackFinished = false
     this.activeTimeAttackShortcut = null
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
@@ -314,9 +323,13 @@ export class Game {
     this.contactCooldown = Math.max(0, this.contactCooldown - seconds)
     const racing = this.ownsLiveCar()
     const coasting = this.state?.phase === 'live' && this.role !== 'spectator' && this.state.seats[this.role].finished
+    if (this.onlineLaunchWindowMs > 0) {
+      if (this.input.throttle > 0 && this.role !== 'spectator') this.triggerLaunchBoost()
+      this.onlineLaunchWindowMs = Math.max(0, this.onlineLaunchWindowMs - seconds * 1000)
+    }
     if (!racing && !coasting) return
     const input = racing ? this.input : IDLE_INPUT
-    const wall = this.own.step(seconds, input, this.track, this.rules!.car)
+    const wall = this.own.step(seconds, input, this.track, this.rules!.car, this.track.id)
     this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
       this.wallCooldown = 0.25
@@ -352,13 +365,14 @@ export class Game {
       this.audio.setEngine(0, 0)
     } else {
       const now = performance.now() / 1000
+      const preferredOwnPath = timeAttack ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
       for (const seat of SEATS) {
         const seatState = state?.seats[seat]
         const shown = timeAttack ? seat === 'p1' : !!seatState && (seatState.playing || (state!.phase === 'countdown' && seatState.connected))
         this.views[seat].setVisible(shown)
         if (!shown) continue
         if (seat === this.role) {
-          const surface = this.track.nearest(this.own.x, this.own.z)
+          const surface = this.track.nearest(this.own.x, this.own.z, preferredOwnPath)
           this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.driftStrength, surface.y, surface.grade, this.own.boostRemaining > 0)
         } else {
           this.remote[seat].update(now, frameSeconds)
@@ -368,7 +382,7 @@ export class Game {
         }
       }
       const focus = this.role === 'spectator' ? this.remote.p1 : this.own
-      const focusY = this.track.nearest(focus.x, focus.z).y
+      const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
       this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       this.world.updateSun(this.own.x, this.own.z)
       this.audio.setEngine(this.speedRatio(), this.input.throttle)
@@ -413,12 +427,14 @@ export class Game {
     if (this.timeAttackCountdownMs > 0) {
       this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
       if (this.timeAttackCountdownMs === 0) {
+        if (this.timeAttackLaunchArmed && this.input.throttle > 0) this.triggerLaunchBoost()
+        this.timeAttackLaunchArmed = false
         this.audio.startEngine()
         this.hooks.timeAttackStart()
       }
       return
     }
-    const wall = this.own.step(seconds, this.input, this.track, this.rules!.car)
+    const wall = this.own.step(seconds, this.input, this.track, this.rules!.car, this.activeTimeAttackShortcut ?? this.track.id)
     this.steerVisual += (this.input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
       this.wallCooldown = 0.25
@@ -433,7 +449,7 @@ export class Game {
     if (this.timeAttackFinished) return
     const shortcut = this.track.shortcuts.find(route => route.fromCheckpoint === this.progress.cp)
     if (shortcut) {
-      if (this.track.nearest(this.own.x, this.own.z).pathId === shortcut.id) this.activeTimeAttackShortcut = shortcut.id
+      if (this.track.nearest(this.own.x, this.own.z, this.activeTimeAttackShortcut ?? this.track.id).pathId === shortcut.id) this.activeTimeAttackShortcut = shortcut.id
       if (this.activeTimeAttackShortcut === shortcut.id
         && this.track.distanceToCheckpoint(this.own.x, this.own.z, shortcut.toCheckpoint) <= CHECKPOINT_REACH) {
         for (const checkpoint of checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, this.track.checkpoints)) {
@@ -477,6 +493,13 @@ export class Game {
       return
     }
     this.timeAttackLapStartedMs = this.timeAttackElapsedMs
+  }
+
+  private triggerLaunchBoost(): void {
+    this.own.activateLaunchBoost()
+    this.hooks.launchBoost()
+    this.onlineLaunchWindowMs = 0
+    this.timeAttackLaunchArmed = false
   }
 
   private rank(seat: Seat): number {

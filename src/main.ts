@@ -220,6 +220,7 @@ async function boot(): Promise<void> {
       if (kind === 'race' && active && state.phase === 'finished') ui.show('hud')
     },
     contact: round => { connection.send(JSON.stringify({ type: 'contact', round })) },
+    launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
     timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(timeAttackTrackId, lapMs)),
     timeAttackFinish: totalMs => ui.showTimeAttackResults(timeAttackTrackId, totalMs, game?.timeAttackBestLapMs ?? 0),

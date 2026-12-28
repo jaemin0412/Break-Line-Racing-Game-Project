@@ -25,6 +25,8 @@ export type TrackShortcutData = {
   handle?: number
   /** Optional road width in metres; narrower than the main circuit by default. */
   width?: number
+  /** Raised centre span for a grade-separated overpass, returning smoothly to both joins. */
+  bridgeLift?: number
   /** Interior world-space control points; endpoints and tangent handles come from the main route. */
   points: [number, number][]
 }
@@ -257,7 +259,7 @@ export class Track {
   }
 
   /** Closest point on any usable road centreline, including shortcut branches. */
-  nearest(x: number, z: number): TrackNearest {
+  nearest(x: number, z: number, preferredPathId?: string): TrackNearest {
     const paths = [
       { id: this.id, samples: this.samples, closed: true, halfWidth: this.halfWidth },
       ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, halfWidth: shortcut.width / 2 })),
@@ -276,6 +278,7 @@ export class Track {
     let bestHalfWidth = this.halfWidth
     let bestT = 0
     let bestDistance = Infinity
+    let bestScore = Infinity
     for (const path of paths) {
       const segmentCount = path.closed ? path.samples.length : path.samples.length - 1
       for (let i = 0; i < segmentCount; i += 1) {
@@ -295,7 +298,11 @@ export class Track {
         const ox = x - cx
         const oz = z - cz
         const distance = ox * ox + oz * oz
-        if (distance < bestDistance) {
+        // At a grade-separated crossing, keep the car on the route it entered rather than
+        // snapping between the bridge deck and the lower road solely because their XY centres cross.
+        const score = Math.max(0, Math.sqrt(distance) - (path.id === preferredPathId ? 3.5 : 0))
+        if (score < bestScore) {
+          bestScore = score
           bestDistance = distance
           bestSamples = path.samples
           bestClosed = path.closed
@@ -366,10 +373,12 @@ export class Track {
     const { id, name, fromCheckpoint, toCheckpoint, points } = shortcut
     const handle = shortcut.handle ?? 8
     const width = shortcut.width ?? this.width * 0.78
+    const bridgeLift = shortcut.bridgeLift ?? 0
     if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
       || !Number.isInteger(toCheckpoint) || toCheckpoint < 0 || toCheckpoint >= this.checkpoints || toCheckpoint === fromCheckpoint || points.length > 4
       || !Number.isFinite(handle) || handle < 0 || handle > 8
       || !Number.isFinite(width) || width < 6 || width > this.width
+      || !Number.isFinite(bridgeLift) || bridgeLift < 0 || bridgeLift > 18
       || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
       throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
     }
@@ -388,8 +397,23 @@ export class Track {
     const controlDistances = [0]
     for (let i = 1; i < controls.length; i += 1) controlDistances.push(controlDistances[i - 1] + Math.hypot(controls[i][0] - controls[i - 1][0], controls[i][1] - controls[i - 1][1]))
     const controlLength = controlDistances[controlDistances.length - 1]
-    const heights = controlDistances.map(distance => from.y + (to.y - from.y) * (distance / Math.max(1e-6, controlLength)))
+    const heights = controlDistances.map(distance => {
+      const progress = distance / Math.max(1e-6, controlLength)
+      return from.y + (to.y - from.y) * progress
+    })
     const samples = openSamples(controls, heights)
+    if (bridgeLift > 0) {
+      const routeLength = samples[samples.length - 1].s
+      for (const sample of samples) {
+        const progress = sample.s / Math.max(1e-6, routeLength)
+        sample.y += bridgeLift * Math.sin(Math.PI * progress) ** 2
+      }
+      for (let i = 0; i < samples.length; i += 1) {
+        const previous = samples[Math.max(0, i - 1)]
+        const next = samples[Math.min(samples.length - 1, i + 1)]
+        samples[i].grade = (next.y - previous.y) / Math.max(1e-6, next.s - previous.s)
+      }
+    }
     return { ...shortcut, width, samples, length: samples[samples.length - 1].s }
   }
 }
