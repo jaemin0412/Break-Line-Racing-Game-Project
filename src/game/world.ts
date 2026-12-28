@@ -215,6 +215,8 @@ export class World {
 
     this.scene.add(this.sky())
     this.scene.add(this.ground())
+    this.scene.add(this.horizonLandmarks())
+    this.scene.add(this.roadsideLights())
 
     const joinGaps = shortcutJoinGaps(track)
     const asphalt = new THREE.MeshStandardMaterial({ map: asphaltTexture(), roughness: 0.94, metalness: 0.02 })
@@ -241,6 +243,16 @@ export class World {
     const red = new THREE.Color('#e8455f')
     const white = new THREE.Color('#eef1f6')
     for (const side of [-1, 1]) {
+      const runoffColor = track.id === 'glacier-crown' ? '#7fabbc'
+        : track.id === 'canyon-switchback' ? '#bd8054'
+          : track.id === 'sunset-coast' ? '#baa27d'
+            : track.id === 'neon-jetty' ? '#293954' : '#78847a'
+      const runoff = new THREE.Mesh(
+        strip(track, { from: side * (track.halfWidth + 1.3), to: side * (track.halfWidth + 4.2), yFrom: 0.018, yTo: 0.018, uvLength: 14, omitRanges: joinGaps }),
+        new THREE.MeshStandardMaterial({ color: runoffColor, roughness: 1 }),
+      )
+      runoff.receiveShadow = true
+      this.scene.add(runoff)
       const geometry = strip(track, {
         from: side * track.halfWidth,
         to: side * (track.halfWidth + 1.3),
@@ -338,6 +350,106 @@ export class World {
     this.sun.position.set(x + 70, y + 95, z + 45)
     this.sun.target.position.set(x, y, z)
     this.sun.target.updateMatrixWorld()
+  }
+
+  /** Low-poly silhouettes add depth beyond the circuit without placing props on the racing line. */
+  private horizonLandmarks(): THREE.Group {
+    const group = new THREE.Group()
+    const urban = this.track.id === 'neon-jetty' || this.track.id === 'harbor-tech-loop'
+    const glacier = this.track.id === 'glacier-crown'
+    const baseColor = this.track.id === 'canyon-switchback' ? '#8d573f'
+      : glacier ? '#8db9c8'
+        : this.track.id === 'sunset-coast' ? '#a76760'
+          : this.track.id === 'neon-jetty' ? '#18233f' : '#52636a'
+    const material = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 1, flatShading: true })
+    const capMaterial = new THREE.MeshStandardMaterial({ color: '#eaf8fc', roughness: 0.9, flatShading: true })
+    const accentMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
+    const windowMaterial = new THREE.MeshBasicMaterial({ color: this.track.id === 'neon-jetty' ? '#79dfff' : '#f3c67b', toneMapped: false })
+    const count = 30
+    for (let i = 0; i < count; i += 1) {
+      const angle = (i / count) * Math.PI * 2
+      const distance = 300 + (i % 4) * 18
+      const x = Math.cos(angle) * distance
+      const z = Math.sin(angle) * distance
+      if (urban) {
+        const width = 12 + (i % 5) * 3
+        const depth = 12 + (i % 3) * 4
+        const height = 20 + ((i * 17) % 43)
+        const building = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material)
+        building.position.set(x, height / 2 - 2, z)
+        group.add(building)
+        if (i % 2 === 0) {
+          const windows = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, 0.45, 0.22), windowMaterial)
+          windows.position.set(x, height * 0.58 - 2, z + depth / 2 + 0.16)
+          group.add(windows)
+        }
+        if (this.track.id === 'neon-jetty' && i % 3 === 0) {
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(0.35, height * 0.68, 0.3), accentMaterial)
+          strip.position.set(x + width * 0.28, height * 0.45 - 2, z + depth / 2 + 0.2)
+          group.add(strip)
+        }
+      } else {
+        const height = 34 + ((i * 23) % 58)
+        const radius = 22 + (i % 4) * 7
+        const foothill = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), material)
+        foothill.scale.set(radius * 1.35, height * 0.22, radius * 0.82)
+        foothill.position.set(x, height * 0.06 - 4, z)
+        foothill.rotation.y = angle * 0.65
+        group.add(foothill)
+        const peak = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 5), material)
+        peak.position.set(x, height / 2 - 3, z)
+        peak.rotation.y = angle * 0.7
+        group.add(peak)
+        if (glacier) {
+          const cap = new THREE.Mesh(new THREE.ConeGeometry(radius * 0.34, height * 0.3, 5), capMaterial)
+          cap.position.set(x, height * 0.84 - 3, z)
+          cap.rotation.y = angle * 0.7
+          group.add(cap)
+        }
+      }
+    }
+    return group
+  }
+
+  /** Repeated roadside lights add close-range detail while two instanced meshes keep draw calls low. */
+  private roadsideLights(): THREE.Group {
+    const group = new THREE.Group()
+    const stride = Math.max(1, Math.round(54 / (this.track.length / this.track.samples.length)))
+    const placements: { x: number; y: number; z: number }[] = []
+    for (let i = 0; i < this.track.samples.length; i += stride) {
+      const sample = this.track.samples[i]
+      for (const side of [-1, 1]) {
+        const lateral = side * (this.track.halfWidth + 7.2)
+        placements.push({
+          x: sample.x + sample.rx * lateral,
+          y: sample.y,
+          z: sample.z + sample.rz * lateral,
+        })
+      }
+    }
+    const poleMaterial = new THREE.MeshStandardMaterial({ color: '#27313c', roughness: 0.68, metalness: 0.28 })
+    const glowColor = this.track.id === 'neon-jetty' ? '#43dfff'
+      : this.track.id === 'glacier-crown' ? '#d4f6ff'
+        : this.track.id === 'sunset-coast' ? '#ffb47c' : '#ffd47e'
+    const glowMaterial = new THREE.MeshBasicMaterial({ color: glowColor, toneMapped: false })
+    const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.13, 0.22, 5.4, 6), poleMaterial, placements.length)
+    const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.8, 0.28, 0.62), glowMaterial, placements.length)
+    const transform = new THREE.Object3D()
+    for (let i = 0; i < placements.length; i += 1) {
+      const point = placements[i]
+      transform.position.set(point.x, point.y + 2.7, point.z)
+      transform.updateMatrix()
+      poles.setMatrixAt(i, transform.matrix)
+      transform.position.set(point.x, point.y + 5.35, point.z)
+      transform.updateMatrix()
+      lamps.setMatrixAt(i, transform.matrix)
+    }
+    poles.instanceMatrix.needsUpdate = true
+    lamps.instanceMatrix.needsUpdate = true
+    poles.castShadow = lamps.castShadow = false
+    poles.receiveShadow = lamps.receiveShadow = false
+    group.add(poles, lamps)
+    return group
   }
 
   private sky(): THREE.Mesh {

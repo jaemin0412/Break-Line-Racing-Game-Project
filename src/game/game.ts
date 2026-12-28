@@ -28,8 +28,8 @@ export type GameHooks = {
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
 export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; boosting: boolean; vehicle: VehicleId; urgent: boolean }
 
-/** Grid slots are this far behind the start line, so the first crossing is never instant. */
-const GRID_OFFSETS = [-24, -31]
+/** Two staggered slots close to the start line, but outside the 14 m checkpoint trigger. */
+const GRID_OFFSETS = [-16, -22]
 const GRID_LANES = [3.6, -3.6]
 /** A checkpoint counts when the car passes this close to its centre. */
 const CHECKPOINT_REACH = 14

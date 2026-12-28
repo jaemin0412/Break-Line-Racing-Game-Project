@@ -94,6 +94,12 @@ test('two players take the seats and the race starts', { timeout: 15000 }, async
     assert.equal(p1.welcome.progress.cp, TRACK.checkpoints - 1, 'the line is the next checkpoint');
     assert.notEqual(p1.welcome.resume_token, p2.welcome.resume_token);
     assert.notDeepEqual(p1.welcome.grid.p1, p1.welcome.grid.p2);
+    const line = CHECKPOINTS[0];
+    for (const seat of ['p1', 'p2']) {
+      const grid = p1.welcome.grid[seat];
+      const distance = Math.hypot(grid.x - line.x, grid.z - line.z);
+      assert.ok(distance > 14 && distance < 27, `${seat} should start close to, but outside, the finish checkpoint trigger`);
+    }
     const countdown = await p2.wait(value => value.type === 'room' && value.phase === 'countdown');
     assert.equal(countdown.round, 1);
     const started = await p1.wait(live);

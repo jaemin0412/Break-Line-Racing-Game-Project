@@ -23,7 +23,7 @@ const track = JSON.parse(readFileSync(resolve(HERE, '../shared/track.json'), 'ut
 const sampled = sampleTrack(track);
 const checkpoints = checkpointPoints(sampled, track.checkpoints);
 const LENGTH = sampled.length;
-const GRID_BACK = 24;
+const GRID_BACK = 16;
 
 const base = (process.argv.slice(2).find(arg => arg !== '--') || process.env.BRAKELINE_WS_URL || 'ws://127.0.0.1:8787/ws').replace(/\/$/, '');
 const room = (process.env.BRAKELINE_TEST_ROOM || randomRoom()).toUpperCase();

@@ -24,8 +24,8 @@ const MIN_PLAYERS = 2;
 const FINISHED_MS = timing('FINISHED_MS', 9000, 0, 60_000);
 const MIN_LAP_MS = timing('MIN_LAP_MS', 6000, 0, 60_000);
 const SEATS = ['p1', 'p2'];
-// Grid slots are behind the start line so the first crossing is never instant.
-const GRID_OFFSETS = [-24, -31];
+// Grid slots sit just before the start line, beyond the 14 m checkpoint trigger.
+const GRID_OFFSETS = [-16, -22];
 const GRID_LANES = [3.6, -3.6];
 const CHECKPOINT_REACH = 14;
 const TRACK_MARGIN = 10;
