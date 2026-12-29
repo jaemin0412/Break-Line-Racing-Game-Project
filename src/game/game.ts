@@ -68,6 +68,9 @@ export class Game {
   private readonly own = new OwnCar()
   private readonly remote = {} as Record<Seat, RemoteCar>
   private readonly views = {} as Record<Seat, CarView>
+  private readonly hudMapCache: { track: Track; own: { x: number; z: number; yaw: number }; opponent: { x: number; z: number; yaw: number } | null } = {
+    track: null as unknown as Track, own: this.own, opponent: null,
+  }
   private localVehicle: VehicleId
   private grid: Record<Seat, GridPoint>
   private progress = { lap: 0, cp: 0 }
@@ -102,15 +105,32 @@ export class Game {
     this.grid = gridFor(this.track)
     for (const seat of SEATS) {
       this.remote[seat] = new RemoteCar()
-      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID)
+      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID, renderer.particleLimit)
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
     this.placeAll()
+    void this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
   }
 
   get camera(): THREE.PerspectiveCamera {
     return this.cam.camera
+  }
+
+  /** Stable, read-only world references used by the 2D HUD minimap. */
+  get hudMapData(): typeof this.hudMapCache {
+    this.hudMapCache.track = this.track
+    if (this.mode === 'time-attack') {
+      this.hudMapCache.own = this.own
+      this.hudMapCache.opponent = null
+    } else if (this.role === 'spectator') {
+      this.hudMapCache.own = this.remote.p1
+      this.hudMapCache.opponent = this.remote.p2
+    } else {
+      this.hudMapCache.own = this.own
+      this.hudMapCache.opponent = this.remote[this.role === 'p1' ? 'p2' : 'p1']
+    }
+    return this.hudMapCache
   }
 
   get totalLaps(): number {
@@ -312,6 +332,7 @@ export class Game {
   setQuality(quality: Quality): void {
     this.renderer.applyQuality(quality)
     this.world.setQuality(this.renderer.shadowMapSize)
+    for (const seat of SEATS) this.views[seat].setParticleLimit(this.renderer.particleLimit)
   }
 
   step(seconds: number): void {
@@ -363,6 +384,8 @@ export class Game {
       }
       this.world.updateSun(this.world.start.x, this.world.start.z)
       this.audio.setEngine(0, 0)
+      this.audio.setDrift(0)
+      this.audio.setBoost(false)
     } else {
       const now = performance.now() / 1000
       const preferredOwnPath = timeAttack ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
@@ -373,7 +396,7 @@ export class Game {
         if (!shown) continue
         if (seat === this.role) {
           const surface = this.track.nearest(this.own.x, this.own.z, preferredOwnPath)
-          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.driftStrength, surface.y, surface.grade, this.own.boostRemaining > 0)
+          this.views[seat].update(this.own.x, this.own.z, this.own.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.driftStrength, surface.y, surface.grade, this.own.boostRemaining > 0, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
@@ -386,6 +409,13 @@ export class Game {
       this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       this.world.updateSun(this.own.x, this.own.z)
       this.audio.setEngine(this.speedRatio(), this.input.throttle)
+      const speed = Math.abs(this.own.forward)
+      const slipAngle = Math.atan2(Math.abs(this.own.lateral), Math.max(1, speed))
+      const slipIntensity = speed > 3 ? Math.min(1, Math.max(0, (slipAngle - 0.07) / 0.65)) : 0
+      const brakeIntensity = this.input.brake * Math.min(1, speed / 18) * 0.55
+      const skidIntensity = this.role === 'spectator' ? 0 : Math.max(this.own.driftStrength, slipIntensity, brakeIntensity)
+      this.audio.setDrift(skidIntensity)
+      this.audio.setBoost(this.role !== 'spectator' && this.own.boostRemaining > 0)
       if (state) this.countdownBeep(state)
     }
     this.renderer.render(this.world.scene, this.cam.camera)
@@ -536,7 +566,7 @@ export class Game {
     const rotation = current.root.rotation.clone()
     const visible = current.root.visible
     current.dispose()
-    const next = new CarView(SEAT_COLORS[seat], vehicle)
+    const next = new CarView(SEAT_COLORS[seat], vehicle, this.renderer.particleLimit)
     next.root.position.copy(position)
     next.root.rotation.copy(rotation)
     next.setVisible(visible)

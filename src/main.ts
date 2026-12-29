@@ -244,6 +244,7 @@ async function boot(): Promise<void> {
       handbrake: input.held('handbrake'),
       handbrakeStrength: input.handbrakeStrength,
       boost: input.held('boost'),
+      brakeLightOverride: input.brakeLightOverride,
     }
   }
 
@@ -259,6 +260,7 @@ async function boot(): Promise<void> {
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
+      audio.setPaused(active && ui.screen !== 'hud')
       connection.poll(frameSeconds)
       g.render(frameSeconds)
       publish(performance.now())
@@ -281,6 +283,7 @@ async function boot(): Promise<void> {
           boostSlots: g.boostSlots,
           drifting: g.drifting,
           boosting: g.boosting,
+          map: g.hudMapData,
         })
       }
       input.endFrame()

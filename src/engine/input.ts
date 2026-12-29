@@ -32,6 +32,11 @@ export class Input {
   /** Continuous drift pressure: keyboard ramps with hold time; gamepad reads LT pressure. */
   handbrakeStrength = 0
 
+  /** Space is a visual brake-light override only; it does not alter driving or braking physics. */
+  get brakeLightOverride(): boolean {
+    return this.keys.has('Space')
+  }
+
   private keys = new Set<string>()
   private held_ = new Set<Action>()
   private pressed_ = new Set<Action>()

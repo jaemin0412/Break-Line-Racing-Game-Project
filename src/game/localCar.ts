@@ -4,7 +4,7 @@ import type { Track } from './track'
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
 export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
 
-export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean }
+export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean; brakeLightOverride?: boolean }
 export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, handbrakeStrength: 0, boost: false }
 
 /** Longest step the own car takes at once, so a resumed tab does not jump. */

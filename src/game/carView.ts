@@ -1,12 +1,16 @@
 import * as THREE from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import type { VehicleId } from './vehicles'
 
 export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff' } as const
 
-const PAINT: Record<string, THREE.MeshStandardMaterial> = {}
+const PAINT: Record<string, THREE.MeshPhysicalMaterial> = {}
 
-function paint(color: string): THREE.MeshStandardMaterial {
-  if (!PAINT[color]) PAINT[color] = new THREE.MeshStandardMaterial({ color, metalness: 0.45, roughness: 0.34 })
+function paint(color: string): THREE.MeshPhysicalMaterial {
+  if (!PAINT[color]) PAINT[color] = new THREE.MeshPhysicalMaterial({
+    color, metalness: 0.85, roughness: 0.15, clearcoat: 0.92, clearcoatRoughness: 0.12,
+  })
   return PAINT[color]
 }
 
@@ -42,8 +46,64 @@ function limb(parent: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, radiu
   parent.add(mesh)
 }
 
-type DriftPuff = { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; age: number; life: number; vx: number; vz: number; vy: number }
+type DriftPuff = { age: number; life: number; x: number; y: number; z: number; vx: number; vz: number; vy: number }
+const PUFF_POOL_SIZE = 28
 const PUFF_GEOMETRY = new THREE.SphereGeometry(0.24, 7, 5)
+
+/** GLB forward is expected to be local +Z. Change to PI/2 or PI for other model conventions. */
+export const MODEL_YAW_OFFSET = 0
+export type WheelPosition = 'frontLeft' | 'frontRight' | 'rearLeft' | 'rearRight'
+/** Fill an entry with an exact GLB node name when automatic wheel-name matching is insufficient. */
+export const MANUAL_WHEEL_NODE_NAMES: Partial<Record<WheelPosition, string>> = {}
+
+type ExternalModelAsset = { scene: THREE.Group; filename: string }
+type ModelWheel = { node: THREE.Object3D; pivot: THREE.Group; rollPivot: THREE.Group; rollAxis: 'x' | 'y' | 'z'; radius: number; front: boolean }
+type VehicleLightRole = 'brake' | 'head' | null
+const modelLoader = new GLTFLoader()
+let externalModelPromise: Promise<ExternalModelAsset | null> | null = null
+const loggedWheelLists = new Set<string>()
+const loggedLightLists = new Set<string>()
+
+function vehicleLightRole(meshName: string, materialName: string): VehicleLightRole {
+  const labels = `${meshName} ${materialName}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ')
+  if (/brake|tail|stop|rear light|rearlight/.test(labels)) return 'brake'
+  if (/head|front light|frontlight|beam|lamp/.test(labels)) return 'head'
+  return null
+}
+
+function loadExternalModel(): Promise<ExternalModelAsset | null> {
+  if (!externalModelPromise) {
+    externalModelPromise = fetch('/models/manifest.json')
+      .then(response => {
+        if (!response.ok) throw new Error(`model manifest request failed (${response.status})`)
+        return response.json() as Promise<{ playerVehicle?: unknown }>
+      })
+      .then(async manifest => {
+        const filename = manifest.playerVehicle
+        if (typeof filename !== 'string' || !/^[a-z0-9][a-z0-9._-]*\.glb$/i.test(filename)) {
+          console.warn('[CarModel] No playerVehicle GLB is configured in public/models/manifest.json; keeping the built-in vehicle.')
+          return null
+        }
+        const gltf = await modelLoader.loadAsync(`/models/${filename}`)
+        return { scene: gltf.scene, filename }
+      })
+      .catch(error => {
+        console.error('[CarModel] GLB load failed; keeping the built-in vehicle.', error)
+        return null
+      })
+  }
+  return externalModelPromise
+}
+
+function isWheelName(name: string): boolean {
+  const tokens = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  return tokens.some(token => ['wheel', 'tire', 'tyre', 'rim', 'fl', 'fr', 'rl', 'rr'].includes(token))
+    || /^(fl|fr|rl|rr)(?:wheel|tire|tyre|rim|$)/i.test(name.replace(/[^a-z0-9]/gi, ''))
+}
+
+function wheelAxisName(index: number): 'x' | 'y' | 'z' {
+  return index === 0 ? 'x' : index === 1 ? 'y' : 'z'
+}
 
 /**
  * One car body. Local +Z is forward, matching the physics yaw (`forward = (sin yaw, cos yaw)`).
@@ -53,30 +113,89 @@ export class CarView {
   readonly root = new THREE.Group()
   readonly effects = new THREE.Group()
   readonly vehicleId: VehicleId
+  readonly vehicleRoot = new THREE.Group()
   private readonly shell = new THREE.Group()
   private readonly alternate = new THREE.Group()
+  private readonly rider = new THREE.Group()
   private readonly wheels: THREE.Mesh[] = []
   private readonly steered: THREE.Group[] = []
+  private readonly modelWheels: ModelWheel[] = []
+  private readonly externalObjects = new Set<THREE.Object3D>()
+  private readonly externalMaterials = new Set<THREE.Material>()
+  private readonly brakeMaterials = new Set<THREE.MeshStandardMaterial>()
+  private readonly headlightMaterials = new Set<THREE.MeshStandardMaterial>()
+  private readonly discoveredBrakeNames = new Set<string>()
+  private readonly discoveredHeadlightNames = new Set<string>()
   private readonly puffs: DriftPuff[] = []
+  private readonly puffMesh: THREE.InstancedMesh
+  private readonly puffOpacity: Float32Array
+  private readonly puffOpacityAttribute: THREE.InstancedBufferAttribute
+  private readonly puffMatrix = new THREE.Matrix4()
+  private readonly puffPosition = new THREE.Vector3()
+  private readonly puffScale = new THREE.Vector3(1, 1, 1)
+  private readonly puffRotation = new THREE.Quaternion()
+  private particleLimit = PUFF_POOL_SIZE
   private readonly boostFlames: THREE.Mesh[] = []
+  private fallbackBrakeMaterial!: THREE.MeshStandardMaterial
+  private fallbackHeadlightMaterial!: THREE.MeshStandardMaterial
   private altSteering: THREE.Group | null = null
   private puffClock = 0
   private puffIndex = 0
   private spin = 0
   private boostTime = 0
+  private modelSteering = 0
+  private seatColor = '#ffffff'
+  private previousForwardSpeed = 0
+  private brakeEmissiveIntensity = 0.5
+  private hasModelBrakeLights = false
+  private hasModelHeadlights = false
+  private disposed = false
 
-  constructor(color: string, vehicleId: VehicleId = 'kart') {
+  constructor(color: string, vehicleId: VehicleId = 'kart', particleLimit = PUFF_POOL_SIZE) {
     this.vehicleId = vehicleId
+    this.seatColor = color
     const body = paint(color)
+    this.fallbackHeadlightMaterial = HEAD.clone()
+    this.fallbackHeadlightMaterial.color.set('#eef6ff')
+    this.fallbackHeadlightMaterial.emissive.set('#eef6ff')
+    this.fallbackHeadlightMaterial.emissiveIntensity = 2.4
+    this.fallbackHeadlightMaterial.toneMapped = false
+    this.headlightMaterials.add(this.fallbackHeadlightMaterial)
+    this.fallbackBrakeMaterial = TAIL.clone()
+    this.fallbackBrakeMaterial.color.set('#ff1a1a')
+    this.fallbackBrakeMaterial.emissive.set('#ff1a1a')
+    this.fallbackBrakeMaterial.emissiveIntensity = 0.5
+    this.fallbackBrakeMaterial.toneMapped = false
+    this.brakeMaterials.add(this.fallbackBrakeMaterial)
     this.root.add(this.shell)
     this.root.add(this.alternate)
-    for (let i = 0; i < 28; i += 1) {
-      const material = new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? '#b9f7ff' : '#f7f2e6', transparent: true, opacity: 0, depthWrite: false })
-      const mesh = new THREE.Mesh(PUFF_GEOMETRY, material)
-      mesh.visible = false
-      this.effects.add(mesh)
-      this.puffs.push({ mesh, material, age: 1, life: 0.55, vx: 0, vz: 0, vy: 0 })
+    this.root.add(this.vehicleRoot)
+    this.vehicleRoot.visible = false
+    for (let i = 0; i < PUFF_POOL_SIZE; i += 1) {
+      this.puffs.push({ age: 1, life: 0.55, x: 0, y: 0, z: 0, vx: 0, vz: 0, vy: 0 })
     }
+    const puffGeometry = PUFF_GEOMETRY.clone()
+    this.puffOpacity = new Float32Array(PUFF_POOL_SIZE)
+    this.puffOpacityAttribute = new THREE.InstancedBufferAttribute(this.puffOpacity, 1).setUsage(THREE.DynamicDrawUsage)
+    puffGeometry.setAttribute('instanceOpacity', this.puffOpacityAttribute)
+    const puffMaterial = new THREE.MeshBasicMaterial({ color: '#f7f2e6', transparent: true, opacity: 0.52, depthWrite: false })
+    puffMaterial.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float instanceOpacity;\nvarying float vInstanceOpacity;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvInstanceOpacity = instanceOpacity;')
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vInstanceOpacity;')
+        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vInstanceOpacity;')
+    }
+    puffMaterial.customProgramCacheKey = () => 'drift-puff-instance-opacity-v1'
+    this.puffMesh = new THREE.InstancedMesh(puffGeometry, puffMaterial, PUFF_POOL_SIZE)
+    this.puffMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    this.puffMesh.matrixAutoUpdate = false
+    const hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0)
+    for (let i = 0; i < PUFF_POOL_SIZE; i += 1) this.puffMesh.setMatrixAt(i, hiddenMatrix)
+    this.puffMesh.instanceMatrix.needsUpdate = true
+    this.effects.add(this.puffMesh)
+    this.setParticleLimit(particleLimit)
 
     this.shell.add(box(1.86, 0.4, 4.15, 0, 0.54, 0, body))
     this.shell.add(box(1.72, 0.2, 1.3, 0, 0.78, 1.35, body))
@@ -93,7 +212,10 @@ export class CarView {
     const kartWheel = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 8, 18), DARK)
     kartWheel.position.set(0, 1.28, 0.72)
     this.shell.add(kartWheel)
-    this.buildRider(this.shell, 'kart', body)
+    if (vehicleId === 'kart') {
+      this.shell.add(this.rider)
+      this.buildRider(this.rider, 'kart', body)
+    }
 
     for (const x of [-0.56, 0.56]) this.addExhaust(this.shell, x, 0.34, -2.13)
 
@@ -102,10 +224,10 @@ export class CarView {
     this.shell.add(box(0.07, 0.32, 0.12, -0.62, 1.12, -1.96, DARK))
     this.shell.add(box(1.66, 0.07, 0.44, 0, 1.3, -2.0, body))
 
-    this.shell.add(box(0.44, 0.11, 0.07, 0.58, 0.72, 2.09, HEAD))
-    this.shell.add(box(0.44, 0.11, 0.07, -0.58, 0.72, 2.09, HEAD))
-    this.shell.add(box(0.5, 0.1, 0.06, 0.55, 0.7, -2.09, TAIL))
-    this.shell.add(box(0.5, 0.1, 0.06, -0.55, 0.7, -2.09, TAIL))
+    this.shell.add(box(0.44, 0.11, 0.07, 0.58, 0.72, 2.09, this.fallbackHeadlightMaterial))
+    this.shell.add(box(0.44, 0.11, 0.07, -0.58, 0.72, 2.09, this.fallbackHeadlightMaterial))
+    this.shell.add(box(0.5, 0.1, 0.06, 0.55, 0.7, -2.09, this.fallbackBrakeMaterial))
+    this.shell.add(box(0.5, 0.1, 0.06, -0.55, 0.7, -2.09, this.fallbackBrakeMaterial))
 
     // Side accent in the seat colour, so the two cars read apart at a distance.
     const accent = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, toneMapped: false })
@@ -136,14 +258,358 @@ export class CarView {
 
     if (vehicleId === 'bike') {
       this.buildBike(body)
-      this.buildRider(this.alternate, 'bike', body)
+      this.alternate.add(this.rider)
+      this.buildRider(this.rider, 'bike', body)
     }
     if (vehicleId === 'atv') {
       this.buildAtv(body)
-      this.buildRider(this.alternate, 'atv', body)
+      this.alternate.add(this.rider)
+      this.buildRider(this.rider, 'atv', body)
     }
     this.shell.visible = vehicleId === 'kart'
     this.alternate.visible = vehicleId !== 'kart'
+    void this.attachExternalModel()
+  }
+
+  private async attachExternalModel(): Promise<void> {
+    const asset = await loadExternalModel()
+    if (!asset || this.disposed) return
+
+    let hasSkinnedMesh = false
+    asset.scene.traverse(object => { if (object instanceof THREE.SkinnedMesh) hasSkinnedMesh = true })
+    const model = hasSkinnedMesh ? cloneSkinned(asset.scene) as THREE.Group : asset.scene.clone(true)
+    const diagnostics = this.prepareModelMaterials(model)
+    const fitted = this.normalizeModel(model)
+    const modelBounds = new THREE.Box3().setFromObject(model)
+
+    this.vehicleRoot.rotation.y = MODEL_YAW_OFFSET
+    this.vehicleRoot.add(model)
+    this.vehicleRoot.updateWorldMatrix(true, true)
+    model.traverse(object => this.externalObjects.add(object))
+    this.collectModelWheels(model, asset.filename)
+    this.brakeMaterials.delete(this.fallbackBrakeMaterial)
+    this.headlightMaterials.delete(this.fallbackHeadlightMaterial)
+    if (!this.hasModelBrakeLights) this.addDummyLightBars(modelBounds, 'brake')
+    if (!this.hasModelHeadlights) this.addDummyLightBars(modelBounds, 'head')
+    this.moveSelectedBoostFlames()
+    if (this.rider.parent !== this.root) this.root.attach(this.rider)
+    this.vehicleRoot.visible = true
+
+    this.disposeFallbackGroup(this.shell)
+    this.disposeFallbackGroup(this.alternate)
+    this.wheels.length = 0
+    this.steered.length = 0
+    this.altSteering = null
+
+    const lightLogKey = `${asset.filename}:${[...this.discoveredBrakeNames, ...this.discoveredHeadlightNames].join('|')}`
+    if (!loggedLightLists.has(lightLogKey)) {
+      loggedLightLists.add(lightLogKey)
+      console.info(`[CarModel] Brake-light nodes in ${asset.filename}: ${[...this.discoveredBrakeNames].join(', ') || '(none; LED bars added)'}`)
+      console.info(`[CarModel] Headlight nodes in ${asset.filename}: ${[...this.discoveredHeadlightNames].join(', ') || '(none; LED bars added)'}`)
+    }
+    console.info(`[CarModel] Loaded /models/${asset.filename}; ${diagnostics.meshes} meshes, ${diagnostics.triangles.toLocaleString()} triangles; scale ${fitted.scale.toFixed(3)}, floor offset ${fitted.floorOffset.toFixed(3)}.`, {
+      maxTextureEdge: diagnostics.maxTextureEdge,
+      wheelNodes: this.modelWheels.map(wheel => wheel.node.name),
+    })
+    if (diagnostics.triangles > 50000) console.warn(`[CarModel] Model is relatively dense (${diagnostics.triangles.toLocaleString()} triangles); consider simplifying it if frame rate drops.`)
+    if (diagnostics.maxTextureEdge > 2048) console.warn(`[CarModel] Model texture edge reaches ${diagnostics.maxTextureEdge}px; consider reducing oversized textures if frame rate drops.`)
+  }
+
+  private normalizeModel(model: THREE.Group): { scale: number; floorOffset: number } {
+    model.updateMatrixWorld(true)
+    const sourceBounds = new THREE.Box3().setFromObject(model)
+    const sourceSize = sourceBounds.getSize(new THREE.Vector3())
+    const targetGroup = this.vehicleId === 'kart' ? this.shell : this.alternate
+    targetGroup.updateMatrixWorld(true)
+    const targetSize = new THREE.Box3().setFromObject(targetGroup).getSize(new THREE.Vector3())
+    const sourceLong = Math.max(sourceSize.x, sourceSize.z)
+    const sourceShort = Math.min(sourceSize.x, sourceSize.z)
+    const targetLong = Math.max(targetSize.x, targetSize.z)
+    const targetShort = Math.min(targetSize.x, targetSize.z)
+    const ratios = [
+      sourceLong > 1e-6 ? targetLong / sourceLong : 1,
+      sourceShort > 1e-6 ? targetShort / sourceShort : 1,
+      sourceSize.y > 1e-6 ? targetSize.y / sourceSize.y : 1,
+    ].filter(value => Number.isFinite(value) && value > 0)
+    const scale = Math.min(...ratios)
+    model.scale.multiplyScalar(scale)
+    model.updateMatrixWorld(true)
+
+    const scaledBounds = new THREE.Box3().setFromObject(model)
+    const center = scaledBounds.getCenter(new THREE.Vector3())
+    const floorOffset = scaledBounds.min.y
+    model.position.x -= center.x
+    model.position.y -= floorOffset
+    model.position.z -= center.z
+    model.updateMatrixWorld(true)
+    return { scale, floorOffset }
+  }
+
+  private prepareModelMaterials(model: THREE.Group): { meshes: number; triangles: number; maxTextureEdge: number } {
+    this.hasModelBrakeLights = false
+    this.hasModelHeadlights = false
+    this.discoveredBrakeNames.clear()
+    this.discoveredHeadlightNames.clear()
+    const meshes: THREE.Mesh[] = []
+    let dominant: THREE.Mesh | null = null
+    let dominantVolume = -1
+    model.updateMatrixWorld(true)
+    model.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return
+      meshes.push(object)
+      const size = new THREE.Box3().setFromObject(object).getSize(new THREE.Vector3())
+      const volume = size.x * size.y * size.z
+      if (!isWheelName(object.name) && volume > dominantVolume) {
+        dominant = object
+        dominantVolume = volume
+      }
+    })
+
+    const materialCache = new Map<string, THREE.Material>()
+    let triangles = 0
+    let maxTextureEdge = 0
+    for (const mesh of meshes) {
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      const geometry = mesh.geometry
+      triangles += Math.floor((geometry.index?.count ?? geometry.getAttribute('position')?.count ?? 0) / 3)
+      const originalMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      const styled = originalMaterials.map(source => {
+        const labels = `${mesh.name} ${source.name}`.toLowerCase()
+        const lightRole = vehicleLightRole(mesh.name, source.name)
+        if (lightRole === 'brake') {
+          this.hasModelBrakeLights = true
+          this.discoveredBrakeNames.add(mesh.name || source.name || '(unnamed)')
+        } else if (lightRole === 'head') {
+          this.hasModelHeadlights = true
+          this.discoveredHeadlightNames.add(mesh.name || source.name || '(unnamed)')
+        }
+        const glass = /glass|window|windshield|windscreen|visor/.test(labels)
+        const wheel = /wheel|tire|tyre|rim|rubber/.test(labels)
+        const body = /body|paint|chassis|bodywork|car.?shell/.test(labels) || (mesh === dominant && !glass && !wheel)
+        const role = lightRole ?? (glass ? 'glass' : body ? 'body' : 'default')
+        const cacheKey = `${source.uuid}:${role}`
+        const cached = materialCache.get(cacheKey)
+        if (cached) return cached
+
+        let material: THREE.Material
+        if (role === 'brake' || role === 'head') {
+          const cloned = source.clone()
+          if (cloned instanceof THREE.MeshStandardMaterial) {
+            material = cloned
+          } else {
+            const standard = new THREE.MeshStandardMaterial()
+            const simple = cloned as THREE.Material & { color?: THREE.Color; map?: THREE.Texture | null; opacity?: number; transparent?: boolean; side?: THREE.Side }
+            if (simple.color) standard.color.copy(simple.color)
+            if (simple.map) standard.map = simple.map
+            if (simple.opacity !== undefined) standard.opacity = simple.opacity
+            if (simple.transparent !== undefined) standard.transparent = simple.transparent
+            if (simple.side !== undefined) standard.side = simple.side
+            cloned.dispose()
+            material = standard
+          }
+          const lightMaterial = material as THREE.MeshStandardMaterial
+          const lightColor = role === 'brake' ? '#ff1a1a' : '#eef6ff'
+          lightMaterial.color.set(lightColor)
+          lightMaterial.emissive.set(lightColor)
+          lightMaterial.emissiveIntensity = role === 'brake' ? 0.5 : 2.4
+          lightMaterial.toneMapped = false
+          if (role === 'brake') this.brakeMaterials.add(lightMaterial)
+          else this.headlightMaterials.add(lightMaterial)
+        } else if (role === 'body' || role === 'glass') {
+          const physical = new THREE.MeshPhysicalMaterial()
+          if (source instanceof THREE.MeshStandardMaterial) physical.copy(source)
+          else {
+            const simple = source as THREE.Material & { color?: THREE.Color; map?: THREE.Texture | null; opacity?: number; transparent?: boolean; side?: THREE.Side }
+            if (simple.color) physical.color.copy(simple.color)
+            if (simple.map) physical.map = simple.map
+            if (simple.opacity !== undefined) physical.opacity = simple.opacity
+            if (simple.transparent !== undefined) physical.transparent = simple.transparent
+            if (simple.side !== undefined) physical.side = simple.side
+          }
+          if (glass) {
+            physical.transparent = true
+            physical.opacity = Math.min(physical.opacity, 0.46)
+            physical.depthWrite = false
+            physical.metalness = 0.12
+            physical.roughness = 0.16
+            physical.clearcoat = 1
+            physical.clearcoatRoughness = 0.08
+            physical.transmission = 0.08
+          } else {
+            physical.color.set(this.seatColor)
+            physical.metalness = 0.78
+            physical.roughness = 0.2
+            physical.clearcoat = 1
+            physical.clearcoatRoughness = 0.08
+          }
+          material = physical
+        } else {
+          material = source.clone()
+        }
+        this.externalMaterials.add(material)
+        materialCache.set(cacheKey, material)
+
+        if (material instanceof THREE.MeshStandardMaterial) {
+          if (material.map) material.map.colorSpace = THREE.SRGBColorSpace
+          if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.SRGBColorSpace
+          for (const texture of [material.map, material.emissiveMap]) {
+            const image = texture?.image as { width?: number; height?: number } | undefined
+            maxTextureEdge = Math.max(maxTextureEdge, image?.width ?? 0, image?.height ?? 0)
+          }
+        }
+        return material
+      })
+      mesh.material = Array.isArray(mesh.material) ? styled : styled[0]
+    }
+    return { meshes: meshes.length, triangles, maxTextureEdge }
+  }
+
+  private addDummyLightBars(bounds: THREE.Box3, role: 'brake' | 'head'): void {
+    if (bounds.isEmpty()) return
+    const size = bounds.getSize(new THREE.Vector3())
+    const center = bounds.getCenter(new THREE.Vector3())
+    const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -MODEL_YAW_OFFSET)
+    const side = new THREE.Vector3(forward.z, 0, -forward.x)
+    const halfLength = Math.abs(forward.x) * size.x / 2 + Math.abs(forward.z) * size.z / 2
+    const halfWidth = Math.abs(side.x) * size.x / 2 + Math.abs(side.z) * size.z / 2
+    const barWidth = Math.max(0.12, Math.min(0.42, halfWidth * 0.26))
+    const barHeight = Math.max(0.045, size.y * 0.035)
+    const barDepth = Math.max(0.04, Math.max(size.x, size.z) * 0.014)
+    const geometry = new THREE.BoxGeometry(barWidth, barHeight, barDepth)
+    const color = role === 'brake' ? '#ff1a1a' : '#eef6ff'
+    const material = new THREE.MeshStandardMaterial({
+      color, emissive: color, emissiveIntensity: role === 'brake' ? 0.5 : 2.4,
+      metalness: 0.08, roughness: 0.22, toneMapped: false,
+    })
+    const angle = Math.atan2(-side.z, side.x)
+    const forwardSign = role === 'head' ? 1 : -1
+    const y = bounds.min.y + size.y * (role === 'head' ? 0.4 : 0.32)
+    for (const sideSign of [-1, 1]) {
+      const light = new THREE.Mesh(geometry, material)
+      light.position.copy(center)
+        .addScaledVector(forward, forwardSign * Math.max(0, halfLength - barDepth * 0.45))
+        .addScaledVector(side, sideSign * halfWidth * 0.62)
+      light.position.y = y
+      light.rotation.y = angle
+      light.castShadow = false
+      light.receiveShadow = false
+      this.vehicleRoot.add(light)
+    }
+    if (role === 'brake') this.brakeMaterials.add(material)
+    else this.headlightMaterials.add(material)
+  }
+
+  private collectModelWheels(model: THREE.Group, filename: string): void {
+    model.updateWorldMatrix(true, true)
+    this.root.updateWorldMatrix(true, false)
+    const candidates: THREE.Object3D[] = []
+    model.traverse(object => { if (object !== model && isWheelName(object.name)) candidates.push(object) })
+    const candidateSet = new Set(candidates)
+    const topLevel = candidates.filter(object => {
+      let parent = object.parent
+      while (parent && parent !== model) {
+        if (candidateSet.has(parent)) return false
+        parent = parent.parent
+      }
+      return true
+    })
+    const overrides = Object.entries(MANUAL_WHEEL_NODE_NAMES).filter((entry): entry is [WheelPosition, string] => Boolean(entry[1]))
+    const namedWheels = new Map<string, THREE.Object3D>()
+    model.traverse(object => namedWheels.set(object.name.toLowerCase(), object))
+    const selected: Array<{ position?: WheelPosition; node: THREE.Object3D }> = []
+    const selectedNodes = new Set<THREE.Object3D>()
+    for (const [position, name] of overrides) {
+      const node = namedWheels.get(name.toLowerCase())
+      if (node && !selectedNodes.has(node)) {
+        selected.push({ position, node })
+        selectedNodes.add(node)
+      }
+    }
+    for (const node of topLevel) {
+      if (selected.length >= 4) break
+      if (!selectedNodes.has(node)) {
+        selected.push({ node })
+        selectedNodes.add(node)
+      }
+    }
+
+    const wheelNames: string[] = []
+    for (const { position, node } of selected) {
+      const parent = node.parent
+      if (!parent) continue
+      const bounds = new THREE.Box3().setFromObject(node)
+      if (bounds.isEmpty()) continue
+      const center = bounds.getCenter(new THREE.Vector3())
+      const size = bounds.getSize(new THREE.Vector3())
+      const dimensions = [size.x, size.y, size.z]
+      const axleIndex = dimensions.indexOf(Math.min(...dimensions))
+      const axisPoint = center.clone()
+      if (axleIndex === 0) axisPoint.x += 1
+      else if (axleIndex === 1) axisPoint.y += 1
+      else axisPoint.z += 1
+      const radius = Math.max(...dimensions.filter((_, index) => index !== axleIndex)) / 2
+      const centerInCar = this.root.worldToLocal(center.clone())
+      const front = position ? position.startsWith('front') : centerInCar.z > 0
+
+      const pivot = new THREE.Group()
+      parent.add(pivot)
+      pivot.position.copy(parent.worldToLocal(center.clone()))
+      pivot.updateWorldMatrix(true, false)
+      const rollPivot = new THREE.Group()
+      pivot.add(rollPivot)
+      rollPivot.updateWorldMatrix(true, false)
+      const localCenter = rollPivot.worldToLocal(center.clone())
+      const localAxis = rollPivot.worldToLocal(axisPoint).sub(localCenter)
+      const axisIndex = Math.abs(localAxis.x) >= Math.abs(localAxis.y) && Math.abs(localAxis.x) >= Math.abs(localAxis.z)
+        ? 0
+        : Math.abs(localAxis.y) >= Math.abs(localAxis.z) ? 1 : 2
+      rollPivot.attach(node)
+      this.modelWheels.push({ node, pivot, rollPivot, rollAxis: wheelAxisName(axisIndex), radius: Math.max(0.05, radius), front })
+      wheelNames.push(position ? `${position}:${node.name}` : node.name)
+      model.updateWorldMatrix(true, true)
+    }
+
+    const logKey = `${filename}:${wheelNames.join('|') || 'none'}`
+    if (!loggedWheelLists.has(logKey)) {
+      loggedWheelLists.add(logKey)
+      if (wheelNames.length) console.info(`[CarModel] Wheel nodes in ${filename}: ${wheelNames.join(', ')}`)
+      else console.warn(`[CarModel] No wheel nodes matched in ${filename}; check node names or set MANUAL_WHEEL_NODE_NAMES.`)
+    }
+    for (const [position, name] of overrides) {
+      if (!namedWheels.has(name.toLowerCase())) console.warn(`[CarModel] Manual ${position} wheel node "${name}" was not found in ${filename}.`)
+    }
+  }
+
+  private moveSelectedBoostFlames(): void {
+    const range = this.vehicleId === 'kart' ? [0, 4] : this.vehicleId === 'bike' ? [4, 6] : [6, 10]
+    const selected = this.boostFlames.slice(range[0], range[1])
+    const keep = new Set(selected)
+    this.root.updateWorldMatrix(true, true)
+    this.vehicleRoot.updateWorldMatrix(true, true)
+    for (const flame of this.boostFlames) {
+      if (keep.has(flame)) this.vehicleRoot.attach(flame)
+      else flame.removeFromParent()
+    }
+    this.boostFlames.splice(0, this.boostFlames.length, ...selected)
+  }
+
+  private disposeFallbackGroup(group: THREE.Group): void {
+    const sharedGeometries = new Set([PUFF_GEOMETRY, BOOST_OUTER_GEOMETRY, BOOST_CORE_GEOMETRY])
+    const sharedMaterials = new Set<THREE.Material>([
+      ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HELMET, VISOR, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL,
+    ])
+    const geometries = new Set<THREE.BufferGeometry>()
+    const materials = new Set<THREE.Material>()
+    group.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return
+      if (!sharedGeometries.has(object.geometry)) geometries.add(object.geometry)
+      const list = Array.isArray(object.material) ? object.material : [object.material]
+      for (const material of list) if (!sharedMaterials.has(material)) materials.add(material)
+    })
+    for (const geometry of geometries) geometry.dispose()
+    for (const material of materials) material.dispose()
+    group.removeFromParent()
   }
 
   private addExhaust(parent: THREE.Group, x: number, y: number, z: number): void {
@@ -196,7 +662,10 @@ export class CarView {
     handle.add(box(0.12, 0.18, 0.12, 0, 0.08, 0, body))
     this.alternate.add(handle)
     this.altSteering = handle
-    this.alternate.add(box(0.34, 0.12, 0.18, 0, 0.82, 1.12, HEAD))
+    this.alternate.add(box(0.34, 0.12, 0.18, 0, 0.82, 1.12, this.fallbackHeadlightMaterial))
+    const rearLight = box(0.28, 0.1, 0.08, 0, 0.78, -1.2, this.fallbackBrakeMaterial)
+    rearLight.castShadow = false
+    this.alternate.add(rearLight)
     this.addExhaust(this.alternate, 0.32, 0.4, -1.17)
   }
 
@@ -228,6 +697,11 @@ export class CarView {
     handle.add(box(1.0, 0.08, 0.1, 0, 0, 0, DARK))
     this.alternate.add(handle)
     this.altSteering = handle
+    const frontLight = box(0.42, 0.14, 0.08, 0, 0.83, 0.86, this.fallbackHeadlightMaterial)
+    const rearLight = box(0.42, 0.12, 0.08, 0, 0.81, -0.86, this.fallbackBrakeMaterial)
+    frontLight.castShadow = false
+    rearLight.castShadow = false
+    this.alternate.add(frontLight, rearLight)
     for (const x of [-0.36, 0.36]) this.addExhaust(this.alternate, x, 0.44, -0.89)
   }
 
@@ -302,21 +776,44 @@ export class CarView {
     this.effects.visible = visible
   }
 
+  setParticleLimit(limit: number): void {
+    this.particleLimit = Math.max(1, Math.min(PUFF_POOL_SIZE, Math.floor(limit)))
+    this.puffIndex %= this.particleLimit
+    this.puffMesh.count = this.particleLimit
+    for (let i = this.particleLimit; i < PUFF_POOL_SIZE; i += 1) {
+      this.puffs[i].age = this.puffs[i].life
+      this.puffOpacity[i] = 0
+      this.puffMesh.setMatrixAt(i, this.puffMatrix.makeScale(0, 0, 0))
+    }
+    this.puffMesh.instanceMatrix.needsUpdate = true
+    this.puffOpacityAttribute.needsUpdate = true
+  }
+
   setEffectsScene(scene: THREE.Scene): void {
     if (this.effects.parent !== scene) scene.add(this.effects)
   }
 
   /** Places the car and animates wheels, steering and a little body roll. */
-  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0, y = 0, grade = 0, boosting = false): void {
+  update(x: number, z: number, yaw: number, vx: number, vz: number, steer: number, seconds: number, drift = 0, y = 0, grade = 0, boosting = false, brakeInput = false): void {
     this.root.position.set(x, y, z)
     this.root.rotation.y = yaw
     const speed = Math.hypot(vx, vz)
+    const forwardSpeed = vx * Math.sin(yaw) + vz * Math.cos(yaw)
     const lateral = vx * Math.cos(yaw) - vz * Math.sin(yaw)
     const slide = Math.max(Math.min(1, Math.max(0, drift)), Math.min(1, Math.max(0, (Math.abs(lateral) - 2.2) / 5)))
     this.spin = (this.spin + (speed * seconds) / 0.36) % (Math.PI * 2)
     for (const wheel of this.wheels) wheel.rotation.x = this.spin
     for (const holder of this.steered) holder.rotation.y = -steer * 0.42
     if (this.altSteering) this.altSteering.rotation.y = -steer * 0.3
+    this.updateLights(seconds, brakeInput, forwardSpeed)
+    if (this.modelWheels.length) {
+      const steeringTarget = -Math.max(-1, Math.min(1, steer)) * 0.45
+      this.modelSteering += (steeringTarget - this.modelSteering) * Math.min(1, seconds * 12)
+      for (const wheel of this.modelWheels) {
+        if (wheel.front) wheel.pivot.rotation.y = this.modelSteering
+        wheel.rollPivot.rotation[wheel.rollAxis] += (forwardSpeed * seconds) / wheel.radius
+      }
+    }
     // Lateral speed in the car's own frame tilts the body into the slide.
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
     this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)
@@ -325,6 +822,18 @@ export class CarView {
     this.alternate.rotation.x += (-Math.atan(grade) - this.alternate.rotation.x) * Math.min(1, seconds * 10)
     this.updatePuffs(x, z, y, yaw, vx, vz, lateral, slide, seconds)
     this.updateBoostFlames(seconds, boosting)
+  }
+
+  private updateLights(seconds: number, brakeInput: boolean, forwardSpeed: number): void {
+    const deceleration = seconds > 0.001 ? (this.previousForwardSpeed - forwardSpeed) / seconds : 0
+    if (brakeInput || forwardSpeed < -0.15 || deceleration > 9) {
+      this.brakeEmissiveIntensity = 3.8
+    } else {
+      this.brakeEmissiveIntensity += (0.5 - this.brakeEmissiveIntensity) * (1 - Math.exp(-Math.max(0, seconds) * 8))
+    }
+    this.previousForwardSpeed = forwardSpeed
+    for (const material of this.brakeMaterials) material.emissiveIntensity = this.brakeEmissiveIntensity
+    for (const material of this.headlightMaterials) material.emissiveIntensity = 2.4
   }
 
   private updateBoostFlames(seconds: number, boosting: boolean): void {
@@ -349,24 +858,37 @@ export class CarView {
     } else {
       this.puffClock = Math.min(this.puffClock, 0.045)
     }
-    for (const puff of this.puffs) {
+    for (let i = 0; i < this.particleLimit; i += 1) {
+      const puff = this.puffs[i]
       if (puff.age >= puff.life) {
-        puff.mesh.visible = false
+        this.puffOpacity[i] = 0
+        this.puffMesh.setMatrixAt(i, this.puffMatrix.makeScale(0, 0, 0))
         continue
       }
       puff.age += seconds
       const life = Math.min(1, puff.age / puff.life)
-      puff.mesh.position.x += puff.vx * seconds
-      puff.mesh.position.y += puff.vy * seconds
-      puff.mesh.position.z += puff.vz * seconds
+      puff.x += puff.vx * seconds
+      puff.y += puff.vy * seconds
+      puff.z += puff.vz * seconds
       puff.vy += 0.5 * seconds
-      puff.mesh.scale.setScalar(0.22 + life * 1.05)
-      puff.material.opacity = 0.52 * (1 - life)
-      if (life >= 1) puff.mesh.visible = false
+      if (life >= 1) {
+        this.puffOpacity[i] = 0
+        this.puffMesh.setMatrixAt(i, this.puffMatrix.makeScale(0, 0, 0))
+      } else {
+        this.puffOpacity[i] = 1 - life
+        this.puffPosition.set(puff.x, puff.y, puff.z)
+        this.puffScale.setScalar(0.22 + life * 1.05)
+        this.puffMatrix.compose(this.puffPosition, this.puffRotation, this.puffScale)
+        this.puffMesh.setMatrixAt(i, this.puffMatrix)
+      }
     }
+    this.puffMesh.instanceMatrix.needsUpdate = true
+    this.puffOpacityAttribute.needsUpdate = true
   }
 
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
     const sharedGeometries = new Set([PUFF_GEOMETRY, BOOST_OUTER_GEOMETRY, BOOST_CORE_GEOMETRY])
     const sharedMaterials = new Set<THREE.Material>([
       ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HELMET, VISOR, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL,
@@ -374,6 +896,7 @@ export class CarView {
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
     for (const group of [this.root, this.effects]) group.traverse(object => {
+      if (this.externalObjects.has(object)) return
       if (!(object instanceof THREE.Mesh)) return
       if (!sharedGeometries.has(object.geometry)) geometries.add(object.geometry)
       const list = Array.isArray(object.material) ? object.material : [object.material]
@@ -381,20 +904,22 @@ export class CarView {
     })
     for (const geometry of geometries) geometry.dispose()
     for (const material of materials) material.dispose()
+    for (const material of this.externalMaterials) material.dispose()
     this.root.removeFromParent()
     this.effects.removeFromParent()
   }
 
   private emitPuff(x: number, z: number, y: number, yaw: number, vx: number, vz: number, lateral: number, wheelSide: number): void {
     const puff = this.puffs[this.puffIndex]
-    this.puffIndex = (this.puffIndex + 1) % this.puffs.length
+    this.puffIndex = (this.puffIndex + 1) % this.particleLimit
     if (puff.age < puff.life * 0.6) return
     const lx = wheelSide * 0.9
     const lz = -1.58
     const sin = Math.sin(yaw)
     const cos = Math.cos(yaw)
-    puff.mesh.position.set(x + cos * lx + sin * lz, y + 0.28, z - sin * lx + cos * lz)
-    puff.mesh.visible = true
+    puff.x = x + cos * lx + sin * lz
+    puff.y = y + 0.28
+    puff.z = z - sin * lx + cos * lz
     puff.age = 0
     puff.life = 0.48 + Math.random() * 0.18
     const slip = Math.sign(lateral) || wheelSide
