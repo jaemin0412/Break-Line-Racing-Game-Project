@@ -1,0 +1,178 @@
+// End-to-end smoke test. Run `pnpm build` and `pnpm --dir server install` first.
+// Starts the authoritative server on a free port, serves a copy of dist/ with a loopback bootstrap,
+// opens two headless browsers in one room, starts the race, drives player 1, and checks that player 2
+// sees the car move. Fails on any console error and writes screenshots to ./shots/.
+import { spawn } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { chromium } from 'playwright'
+
+const ROOM = 'SMOKE1'
+const out = process.env.SHOTS_DIR ?? 'shots'
+mkdirSync(out, { recursive: true })
+if (!existsSync('dist/index.html')) throw new Error('smoke: run `pnpm build` first')
+if (!existsSync('server/node_modules/ws')) throw new Error('smoke: run `pnpm --dir server install` first')
+
+const site = mkdtempSync(join(tmpdir(), 'brakeline-smoke-'))
+cpSync('dist', site, { recursive: true })
+const server = spawn(process.execPath, ['server/authoritative_server.mjs'], {
+  env: { ...process.env, HOST: '127.0.0.1', PORT: '0', STATIC_ROOT: site, ALLOWED_ORIGINS: '', COUNTDOWN_MS: '1200' },
+  stdio: ['ignore', 'pipe', 'inherit'],
+})
+let browser
+const errors = []
+const guard = setTimeout(() => fail('timed out'), 120_000)
+
+function cleanup() {
+  clearTimeout(guard)
+  try { server.kill('SIGTERM') } catch {}
+  rmSync(site, { recursive: true, force: true })
+}
+
+async function fail(message) {
+  console.error(`smoke: FAIL — ${message}`)
+  if (errors.length) console.error(errors.join('\n'))
+  await browser?.close().catch(() => {})
+  cleanup()
+  process.exit(1)
+}
+
+/** The server prints one JSON line with its bound port before anything else. */
+function serverPort() {
+  return new Promise((resolve, reject) => {
+    const lines = createInterface({ input: server.stdout })
+    lines.once('line', line => {
+      try { resolve(JSON.parse(line).port) } catch (error) { reject(error) }
+    })
+    server.once('exit', code => reject(new Error(`server exited (${code})`)))
+  })
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** Polls a page-evaluated predicate until it is truthy. */
+async function until(page, script, label, timeout = 15000) {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (await page.evaluate(script).catch(() => false)) return
+    await sleep(100)
+  }
+  await fail(`waiting for ${label}`)
+}
+
+try {
+  const port = await serverPort()
+  const origin = `http://127.0.0.1:${port}`
+  writeFileSync(join(site, 'multiplayer/bootstrap.json'), JSON.stringify({ version: 1, build: 'brakeline-v2', signalingUrl: `ws://127.0.0.1:${port}/ws` }))
+
+  browser = await chromium.launch({ args: ['--ignore-gpu-blocklist'] })
+  const contexts = []
+  const players = []
+  for (const [index, name] of ['p1', 'p2'].entries()) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
+    contexts.push(context)
+    const page = await context.newPage()
+    page.on('console', message => { if (message.type() === 'error') errors.push(`${name}: ${message.text()}`) })
+    page.on('pageerror', error => errors.push(`${name}: ${error.message}`))
+    await page.goto(`${origin}/?room=${ROOM}`)
+    // Background tabs throttle rAF and timers; each player must be the active tab while used.
+    await page.bringToFront()
+    await page.waitForFunction("document.querySelector('.screen-title')?.classList.contains('is-active')", null, { timeout: 30000 })
+    await page.selectOption('.vehicle-select', index === 0 ? 'bike' : 'atv')
+    const storedVehicle = await page.evaluate(() => localStorage.getItem('brakeline.vehicle'))
+    if (storedVehicle !== (index === 0 ? 'bike' : 'atv')) await fail(`${name}: vehicle preference was not saved (${storedVehicle})`)
+    await page.click('[data-action="play"]')
+    await page.waitForFunction("document.querySelector('.screen-hud')?.classList.contains('is-active')", null, { timeout: 15000 })
+    players.push(page)
+  }
+  const [p1, p2] = players
+  await p1.bringToFront()
+  await until(p1, "window.__game?.game.state?.phase === 'live'", 'the race to go live', 20000)
+  const ownVehicles = await Promise.all(players.map(page => page.evaluate('({ seat: window.__game.game.role, vehicle: window.__game.game.views[window.__game.game.role].vehicleId })')))
+  if (ownVehicles[0].seat !== 'p1' || ownVehicles[0].vehicle !== 'bike' || ownVehicles[1].seat !== 'p2' || ownVehicles[1].vehicle !== 'atv') {
+    await fail(`selected vehicle was not applied to each player's car: ${JSON.stringify(ownVehicles)}`)
+  }
+
+  await p1.keyboard.down('Shift')
+  await p1.waitForTimeout(450)
+  const sustainedDrift = await p1.evaluate('window.__game.input.update(); window.__game.input.handbrakeStrength')
+  await p1.keyboard.up('Shift')
+  const releasedDrift = await p1.evaluate('window.__game.input.update(); window.__game.input.handbrakeStrength')
+  if (!(sustainedDrift > 0.99 && releasedDrift === 0)) {
+    await fail(`Shift pressure did not reach maximum and reset: ${JSON.stringify({ sustainedDrift, releasedDrift })}`)
+  }
+
+  await p1.keyboard.down('ArrowLeft')
+  await until(p1, 'window.__game.game.steerVisual < -0.3', 'ArrowLeft to steer left', 3000)
+  await p1.keyboard.up('ArrowLeft')
+  await p1.waitForTimeout(100)
+  await p1.keyboard.down('ArrowRight')
+  await until(p1, 'window.__game.game.steerVisual > 0.3', 'ArrowRight to steer right', 3000)
+  await p1.keyboard.up('ArrowRight')
+  await p1.screenshot({ path: join(out, 'smoke-p1-start.png') })
+
+  const start = await p1.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
+  await p1.keyboard.down('ArrowUp')
+  await sleep(1200)
+  // Read and capture while the throttle is held: the start straight is short, a wall stops the car,
+  // and a screenshot of the canvas can take long enough to hide that.
+  const own = await p1.evaluate(`({
+    x: window.__game.game.own.x, z: window.__game.game.own.z,
+    speed: window.__game.game.speedKmh, lap: window.__game.game.lapNumber,
+    hudSpeed: Number(document.querySelector('[data-slot="speed"]').textContent),
+    hudLap: document.querySelector('.hud-lap').textContent,
+  })`)
+  await p1.screenshot({ path: join(out, 'smoke-p1-driving.png') })
+  await p1.keyboard.up('ArrowUp')
+  // Seed one earned slot so the smoke can verify the real Ctrl action and both exhaust render paths.
+  await p1.evaluate('window.__game.game.own.boostSlots = 1')
+  await p1.keyboard.down('ControlLeft')
+  await until(p1, "window.__game.game.own.boostRemaining > 0 && window.__game.game.views.p1.boostFlames.some(flame => flame.visible)", 'the local exhaust flames')
+  await p1.screenshot({ path: join(out, 'smoke-p1-boost.png') })
+  await p1.keyboard.up('ControlLeft')
+  await p2.bringToFront()
+  await until(p2, 'window.__game.game.remote.p1.boosting === true', 'the opponent boost effect')
+  await until(p2, "window.__game.game.remote.p1.vehicle === 'bike' && window.__game.game.views.p1.vehicleId === 'bike'", 'the opponent vehicle appearance')
+  await until(p2, "window.__game.game.views.p2.vehicleId === 'atv'", 'the local ATV model')
+  await sleep(200)
+  const seen = await p2.evaluate('({ x: window.__game.game.remote.p1.x, z: window.__game.game.remote.p1.z })')
+  await p1.bringToFront()
+  const now = await p1.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
+  const diagnostics = await p1.evaluate(`({
+    move: window.__game.input.move, screen: window.__game.ui.screen,
+    phase: window.__game.game.state?.phase, role: window.__game.game.role,
+    playing: window.__game.game.state?.seats?.p1?.playing, own: { x: window.__game.game.own.x, z: window.__game.game.own.z },
+  })`)
+  if (own.speed < 12) await fail(`the car did not reach racing speed (${own.speed.toFixed(1)} km/h)`)
+  if (Math.hypot(now.x - start.x, now.z - start.z) < 6) await fail(`the car did not move on the track ${JSON.stringify({ start, own, now, diagnostics })}`)
+  if (own.hudSpeed < 10) await fail(`the HUD speed is wrong: ${own.hudSpeed}`)
+  if (!own.hudLap.includes('3')) await fail(`the HUD lap counter is wrong: ${own.hudLap}`)
+  // Player 2 sees player 1 through the relayed poses (a few metres of projection is expected).
+  if (Math.hypot(seen.x - now.x, seen.z - now.z) > 8) await fail(`the other car is not where it should be (${seen.x.toFixed(1)}, ${seen.z.toFixed(1)} vs ${now.x.toFixed(1)}, ${now.z.toFixed(1)})`)
+  await p1.bringToFront()
+  await p2.screenshot({ path: join(out, 'smoke-p2-view.png') })
+
+  // The pause menu opens and closes without leaving the race.
+  await p1.keyboard.press('Escape')
+  await p1.waitForSelector('.screen-menu.is-active')
+  await p1.screenshot({ path: join(out, 'smoke-p1-menu.png') })
+  await p1.keyboard.press('Escape')
+  await p1.waitForSelector('.screen-hud.is-active')
+
+  // Leaving closes the seat and returns to the title; the other player sees the seat go away.
+  await p1.keyboard.press('Escape')
+  await p1.waitForSelector('.screen-menu.is-active')
+  await p1.locator('.screen-menu.is-active [data-action="leave"]').click()
+  await p1.waitForSelector('.screen-title.is-active')
+  await until(p2, "document.querySelector('.hud-driver-p1').classList.contains('is-away')", 'player 1 to leave the room')
+
+  if (errors.length) await fail(`console errors:\n${errors.join('\n')}`)
+  console.log(`smoke: OK — two players raced in room ${ROOM}; screenshots in ${out}/`)
+  await browser.close()
+  cleanup()
+  process.exit(0)
+} catch (error) {
+  await fail(String(error?.stack ?? error))
+}

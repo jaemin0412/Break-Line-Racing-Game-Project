@@ -1,0 +1,24 @@
+{
+  "car": {
+    "accel": 26,
+    "brake": 42,
+    "reverseAccel": 12,
+    "maxSpeed": 92,
+    "maxReverse": 9,
+    "drag": 0.06,
+    "rolling": 2.2,
+    "grip": 7.5,
+    "driftGrip": 0.95,
+    "turnRate": 2.0,
+    "driftTurn": 1.55,
+    "carRadius": 1.15
+  },
+  "collision": {
+    "restitution": 0.28,
+    "max_impulse": 12,
+    "cooldown_ms": 250,
+    "pose_grace_ms": 180
+  },
+  "countdown_ms": 3000,
+  "race_timeout_ms": 45000
+}

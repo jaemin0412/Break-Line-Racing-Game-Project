@@ -5,11 +5,13 @@ node_modules/
 **/dist/
 **/build/
 **/coverage/
+dist/
 
 # Local environment variables and secrets
 **/.env
 **/.env.local
 **/.env.*.local
+.env.local
 
 # Logs
 *.log
@@ -20,3 +22,7 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# Local captures and Webdev preview identity
+shots/
+/.manus-webdev/preview-identity.json

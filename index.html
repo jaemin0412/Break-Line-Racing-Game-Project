@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#1b1838" />
+    <meta name="description" content="브레이크라인 — 방 코드로 만나 3랩을 겨루는 3D 아케이드 레이싱. 가속, 브레이크, 드리프트로 코스를 공략하세요." />
+    <title>브레이크라인</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preload" href="./fonts/ManusCC0-Bold.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="./fonts/ManusCC0-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <style>
+      /* Shown before the bundle and the UI exist, so a slow first load is not a black screen. */
+      html, body { margin: 0; height: 100%; background: #1b1838; color: #fff7e8; }
+      #boot-static { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; font: 800 15px/1.4 system-ui, sans-serif; letter-spacing: 0.3em; text-transform: uppercase; }
+      #boot-static b { font-size: clamp(30px, 7vw, 54px); font-style: italic; letter-spacing: 0.02em; color: #ffd35c; }
+      #boot-static i { display: block; width: min(300px, 68vw); height: 10px; border-radius: 5px; background: #2a2552; overflow: hidden; }
+      #boot-static i::after { content: ''; display: block; height: 100%; width: 40%; background: #ffd35c; animation: load 1.1s ease-in-out infinite alternate; }
+      @keyframes load { from { transform: translateX(-10%); } to { transform: translateX(160%); } }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="ui">
+      <div id="boot-static"><b>브레이크라인</b><i></i><span>시동 거는 중</span></div>
+    </div>
+    <noscript>이 게임은 자바스크립트가 필요합니다.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
