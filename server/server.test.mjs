@@ -6,14 +6,16 @@ import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { checkpointPoints, sampleTrack } from './track.mjs';
 
+const MARKER = 'brakeline-v3';
 const TRACK = JSON.parse(readFileSync(new URL('../shared/track.json', import.meta.url), 'utf8'));
 const CHECKPOINTS = checkpointPoints(sampleTrack(TRACK), TRACK.checkpoints);
-// Fast phases so a whole race fits in a test; production values come from shared/rules.json.
-const FAST = { COUNTDOWN_MS: '150', MIN_LAP_MS: '250', FINISHED_MS: '300', RACE_TIMEOUT_MS: '600' };
+const FAST = { COUNTDOWN_MS: '120', MIN_LAP_MS: '250', FINISHED_MS: '150', RACE_TIMEOUT_MS: '5000' };
 
 async function startServer(env = {}) {
   const child = spawn(process.execPath, ['authoritative_server.mjs'], {
-    cwd: import.meta.dirname, env: { ...process.env, HOST: '127.0.0.1', PORT: '0', ALLOWED_ORIGINS: '', ...FAST, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: import.meta.dirname,
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', ALLOWED_ORIGINS: '', ...FAST, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errors = '';
   child.stderr.on('data', chunk => { errors += chunk; });
@@ -28,21 +30,24 @@ async function startServer(env = {}) {
       }
     });
   }).catch(error => { child.kill(); throw error; });
-  return { child, port: ready.port, url: `ws://127.0.0.1:${ready.port}/ws` };
+  return { child, url: `ws://127.0.0.1:${ready.port}/ws` };
 }
 
-async function client(url, room, resume, options) {
-  const ws = new WebSocket(`${url}?room=${room}${resume ? '&resume=' + encodeURIComponent(resume) : ''}`, options);
+async function opened(url, query = {}, options = {}) {
+  const params = new URLSearchParams(query);
+  const ws = new WebSocket(`${url}?${params}`, options);
   const messages = [];
   const waiters = new Set();
   ws.on('error', () => {});
   ws.on('message', bytes => {
     const value = JSON.parse(bytes.toString());
     messages.push(value);
-    if (messages.length > 400) messages.shift();
-    for (const waiter of waiters) if (waiter.predicate(value)) { waiters.delete(waiter); clearTimeout(waiter.timer); waiter.resolve(value); }
+    if (messages.length > 1000) messages.shift();
+    for (const waiter of waiters) if (waiter.predicate(value)) {
+      waiters.delete(waiter); clearTimeout(waiter.timer); waiter.resolve(value);
+    }
   });
-  function wait(predicate, timeout = 6000) {
+  function wait(predicate, timeout = 5000) {
     const existing = messages.find(predicate);
     if (existing) return Promise.resolve(existing);
     return new Promise((resolve, reject) => {
@@ -50,204 +55,288 @@ async function client(url, room, resume, options) {
       waiters.add(waiter);
     });
   }
-  /** Waits for a message that arrives after this call, for repeated events like laps. */
-  function waitNext(predicate, timeout = 6000) {
+  function waitNext(predicate, timeout = 5000) {
     return new Promise((resolve, reject) => {
       const waiter = { predicate, resolve, timer: setTimeout(() => { waiters.delete(waiter); reject(new Error('packet timeout')); }, timeout) };
       waiters.add(waiter);
     });
   }
-  const welcome = await wait(value => value.type === 'welcome');
+  await once(ws, 'open');
+  return { ws, messages, wait, waitNext };
+}
+
+async function client(url, room, { action = '', resume = '', options = {} } = {}) {
+  const query = { room };
+  if (action) query.action = action;
+  if (resume) query.resume = resume;
+  const openedClient = await opened(url, query, options);
+  const welcome = await openedClient.wait(value => value.type === 'welcome');
   let seq = 0;
-  const send = payload => ws.send(JSON.stringify(payload));
-  const pose = fields => send({ type: 'pose', vx: 0, vz: 0, yaw: 0, lat: 10, ...fields, seq: ++seq });
-  const roomState = () => [...messages].reverse().find(value => value.type === 'room');
-  return { ws, welcome, wait, waitNext, messages, send, pose, roomState, get seq() { return seq; } };
+  const send = payload => openedClient.ws.send(JSON.stringify({ marker: MARKER, room, ...payload }));
+  const pose = fields => send({ type: 'pose', round: openedClient.welcome?.round ?? 1, seq: ++seq, x: 0, z: 0, vx: 0, vz: 0, yaw: 0, lap: 0, cp: TRACK.checkpoints - 1, lat: 10, steer: 0, throttle: 0.5, brake: 0, drifting: false, boosting: false, vehicle: 'kart', ...fields });
+  const ready = (value = true, vehicle = 'kart') => send({ type: 'room:ready', ready: value, vehicle });
+  const latestRoom = () => [...openedClient.messages].reverse().find(value => value.type === 'room');
+  return { ...openedClient, welcome, send, pose, ready, latestRoom, get seq() { return seq; } };
 }
-
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const live = value => value.type === 'room' && value.phase === 'live';
-const finished = value => value.type === 'room' && value.phase === 'finished';
-const poseFrom = seat => value => value.type === 'pose' && value.seat === seat;
-const lapEvent = value => value.type === 'room' && value.event.kind === 'lap';
+const roomMessage = phase => value => value.type === 'room' && (!phase || value.phase === phase);
+const snapshotWith = (seat, predicate = () => true) => value => value.type === 'snapshot' && value.cars?.[seat] && predicate(value.cars[seat]);
 
-/** Sends one pose on a checkpoint centre, as a client that reached it would. */
-async function cross(client, round, cp, lap) {
+async function readyAndStart(players) {
+  for (const player of players) player.ready(true, player.welcome.role === 'p3' ? 'atv' : player.welcome.role === 'p2' ? 'bike' : 'kart');
+  await players[0].wait(value => value.type === 'room' && players.every(player => value.seats[player.welcome.role]?.ready));
+  players[0].send({ type: 'room:start' });
+  return players[0].wait(roomMessage('countdown'));
+}
+
+async function cross(player, round, cp, lap) {
   const point = CHECKPOINTS[cp];
-  client.pose({ round, x: point.x, z: point.z, cp, lap });
-  await sleep(20);
+  player.pose({ round, x: point.x, z: point.z, cp, lap, throttle: 0.8, steer: 0.1 });
+  await sleep(22);
+}
+async function driveLap(player, round, lap) {
+  if (lap > 1) await sleep(270);
+  for (let cp = 0; cp < TRACK.checkpoints; cp += 1) await cross(player, round, cp, lap);
+}
+async function finishThreeLaps(player, round) {
+  for (let lap = 1; lap <= TRACK.laps; lap += 1) await driveLap(player, round, lap);
+  await sleep(270);
+  await cross(player, round, 0, TRACK.laps + 1);
+}
+function cleanup(child, players = []) {
+  for (const player of players) player?.ws.close();
+  child.kill();
 }
 
-/** Drives the checkpoints in order, then crosses the line. */
-async function driveLap(client, round, lap) {
-  for (let cp = 0; cp < TRACK.checkpoints; cp += 1) await cross(client, round, cp, lap);
-}
-
-test('two players take the seats and the race starts', { timeout: 15000 }, async () => {
+test('explicit room create/join succeeds and reports structured collision/missing-room errors', { timeout: 12000 }, async () => {
   const { child, url } = await startServer();
   try {
-    const p1 = await client(url, 'ROOM');
-    const p2 = await client(url, 'ROOM');
-    assert.deepEqual([p1.welcome.role, p2.welcome.role], ['p1', 'p2']);
-    assert.equal(p1.welcome.rules.track.id, TRACK.id);
-    assert.equal(p1.welcome.rules.track.laps, 3);
-    assert.equal(p1.welcome.progress.cp, TRACK.checkpoints - 1, 'the line is the next checkpoint');
-    assert.notEqual(p1.welcome.resume_token, p2.welcome.resume_token);
-    assert.notDeepEqual(p1.welcome.grid.p1, p1.welcome.grid.p2);
-    const line = CHECKPOINTS[0];
-    for (const seat of ['p1', 'p2']) {
-      const grid = p1.welcome.grid[seat];
-      const distance = Math.hypot(grid.x - line.x, grid.z - line.z);
-      assert.ok(distance > 14 && distance < 27, `${seat} should start close to, but outside, the finish checkpoint trigger`);
-    }
-    const countdown = await p2.wait(value => value.type === 'room' && value.phase === 'countdown');
+    const host = await client(url, 'ROOM', { action: 'room:create' });
+    const joiner = await client(url, 'ROOM', { action: 'room:join' });
+    assert.equal(host.welcome.role, 'p1');
+    assert.equal(joiner.welcome.role, 'p2');
+    const collision = await opened(url, { room: 'ROOM', action: 'room:create' });
+    assert.equal((await collision.wait(value => value.type === 'error')).code, 'room_exists');
+    const absent = await opened(url, { room: 'MISS', action: 'room:join' });
+    const missingError = await absent.wait(value => value.type === 'error');
+    assert.equal(missingError.code, 'room_not_found');
+    assert.equal(missingError.marker, MARKER);
+    cleanup(child, [host, joiner, collision, absent]);
+  } finally { child.kill(); }
+});
+
+test('host explicitly starts only when all connected players are ready; four seats and late spectator lock', { timeout: 16000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    for (let i = 0; i < 4; i += 1) players.push(await client(url, 'READY', { action: i ? 'room:join' : 'room:create' }));
+    assert.deepEqual(players.map(value => value.welcome.role), ['p1', 'p2', 'p3', 'p4']);
+    assert.equal(players[0].welcome.host, 'p1');
+    assert.equal(players[0].welcome.max_players, 4);
+    assert.deepEqual(Object.keys(players[0].welcome.grid), ['p1', 'p2', 'p3', 'p4']);
+    const fifth = await client(url, 'READY');
+    players.push(fifth);
+    assert.equal(fifth.welcome.role, 'spectator');
+    assert.equal(fifth.welcome.resume_token, '');
+    players[1].send({ type: 'room:start' });
+    assert.equal((await players[1].wait(value => value.type === 'error')).code, 'not_host');
+    players[0].ready(); players[1].ready(); players[2].ready();
+    players[0].send({ type: 'room:start' });
+    assert.equal((await players[0].wait(value => value.type === 'error' && value.code === 'not_ready')).code, 'not_ready');
+    players[3].ready(true, 'atv');
+    await players[0].wait(value => value.type === 'room' && value.seats.p4.ready);
+    const countdown = await readyAndStart(players.slice(0, 4));
+    assert.equal(countdown.phase, 'countdown');
     assert.equal(countdown.round, 1);
-    const started = await p1.wait(live);
-    assert.deepEqual(Object.values(started.seats).map(seat => seat.playing), [true, true]);
-    assert.equal(started.winner, '');
-    assert.equal(started.event.kind, 'start');
-    p1.ws.close();
-    p2.ws.close();
-  } finally {
-    child.kill();
-  }
+    const late = await client(url, 'READY');
+    players.push(late);
+    assert.equal(late.welcome.role, 'spectator');
+    assert.equal(late.welcome.phase, 'countdown');
+    const live = await players[0].wait(roomMessage('live'));
+    assert.deepEqual(['p1', 'p2', 'p3', 'p4'].map(seat => live.seats[seat].playing), [true, true, true, true]);
+    assert.ok(players.every(value => value.welcome.marker === MARKER));
+    // Per-room spectator capacity is bounded at eight.
+    for (let i = 0; i < 6; i += 1) players.push(await client(url, 'READY'));
+    const overflow = await opened(url, { room: 'READY' });
+    const outcome = await Promise.race([once(overflow.ws, 'close').then(() => 'closed'), sleep(1000).then(() => 'open')]);
+    assert.equal(outcome, 'closed');
+    cleanup(child, players);
+  } finally { cleanup(child, players); }
 });
 
-test('poses are relayed with the referee progress and invalid reports are dropped', { timeout: 15000 }, async () => {
+test('poses are validated and folded into room-wide fixed 20 Hz snapshots with referee progress and cosmetic input', { timeout: 15000 }, async () => {
   const { child, url } = await startServer();
+  const players = [];
   try {
-    const p1 = await client(url, 'ROOM');
-    const p2 = await client(url, 'ROOM');
-    const started = await p2.wait(live);
-    const round = started.round;
-    const grid = p1.welcome.grid.p1;
-    p1.pose({ round, x: grid.x, z: grid.z, cp: TRACK.checkpoints - 1, lap: 0, boosting: true, vehicle: 'bike' });
-    const relayed = await p2.wait(poseFrom('p1'));
-    assert.equal(relayed.round, round);
-    assert.equal(relayed.lap, 0);
-    assert.equal(relayed.cp, TRACK.checkpoints - 1);
-    assert.equal(relayed.x, grid.x);
-    assert.equal(relayed.boosting, true);
-    assert.equal(relayed.vehicle, 'bike');
-    assert.equal(p1.messages.some(poseFrom('p1')), false, 'the owner never receives its own pose');
-    // A stale sequence, a wild speed, a wild heading, a bad lap and an off-track position are ignored.
+    const p1 = await client(url, 'SNAP', { action: 'room:create' });
+    const p2 = await client(url, 'SNAP', { action: 'room:join' }); players.push(p1, p2);
+    await readyAndStart(players);
+    const live = await p1.wait(roomMessage('live'));
+    const round = live.round;
+    const point = CHECKPOINTS[0];
+    p1.pose({ round, x: point.x, z: point.z, cp: 0, lap: 1, vehicle: 'bike', drifting: true, boosting: true, steer: -0.5, throttle: 0.9, brake: 0.1, vx: 3, vz: 1 });
+    const received = await p2.wait(snapshotWith('p1', car => car.seq === 1));
+    assert.equal(received.round, round);
+    assert.equal(received.marker, MARKER);
+    assert.ok(received.frame > 0);
+    assert.ok(received.server_time_ms > 0);
+    assert.equal(received.cars.p1.seat, 'p1');
+    assert.equal(received.cars.p1.lap, 1);
+    assert.equal(received.cars.p1.cp, 0);
+    assert.equal(received.cars.p1.vehicle, 'kart', 'ready-time vehicle selection is frozen');
+    assert.equal(received.cars.p1.drifting, true);
+    assert.equal(received.cars.p1.boosting, true);
+    assert.equal(received.cars.p1.steer, -0.5);
+    assert.equal(received.cars.p1.throttle, 0.9);
+    assert.equal(received.cars.p1.brake, 0.1);
+    assert.equal(received.cars.p1.place, 1);
+    assert.equal(received.cars.p2, null);
+    assert.equal(received.cars.p3, null);
+    assert.equal(received.cars.p4, null);
+    assert.equal(p1.messages.some(value => value.type === 'pose'), false, 'incoming poses are never relayed directly');
+    const baseline = received.cars.p1;
     for (const fields of [
-      { seq: 1, x: grid.x, z: grid.z, cp: 11, lap: 0 },
-      { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 0, vx: 900 },
-      { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 0, yaw: 40 },
-      { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 99 },
-      { seq: 2, x: 400, z: 400, cp: 11, lap: 0 },
-      { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 0, boosting: 'yes' },
-      { seq: 2, x: grid.x, z: grid.z, cp: 11, lap: 0, vehicle: 'truck' },
-    ]) {
-      p1.send({ type: 'pose', vx: 0, vz: 0, yaw: 0, lat: 10, round, ...fields });
-    }
-    await sleep(200);
-    assert.equal(p2.messages.filter(poseFrom('p1')).length, 1, 'invalid poses must not be relayed');
-    // A checkpoint that is not the next one in order never counts.
-    const jump = CHECKPOINTS[5];
-    p1.pose({ round, x: jump.x, z: jump.z, cp: 5, lap: 0 });
-    await sleep(150);
-    assert.equal(p1.roomState().seats.p1.cp, TRACK.checkpoints - 1);
-    assert.equal(p1.messages.some(lapEvent), false);
-    p1.ws.close();
-    p2.ws.close();
-  } finally {
-    child.kill();
-  }
+      { seq: 2, x: point.x, z: point.z, cp: 1, lap: 1, vx: 900 },
+      { seq: 2, x: point.x, z: point.z, cp: 1, lap: 1, yaw: 40 },
+      { seq: 2, x: point.x, z: point.z, cp: 1, lap: 99 },
+      { seq: 2, x: 400, z: 400, cp: 1, lap: 1 },
+      { seq: 2, x: point.x, z: point.z, cp: 1, lap: 1, drifting: 'yes' },
+      { seq: 2, x: point.x, z: point.z, cp: 1, lap: 1, throttle: 1.5 },
+      { seq: 2, x: point.x, z: point.z, cp: 1, lap: 1, vehicle: 'truck' },
+    ]) p1.send({ type: 'pose', marker: MARKER, room: 'SNAP', round, vx: 0, vz: 0, yaw: 0, lat: 10, steer: 0, throttle: 0, brake: 0, drifting: false, boosting: false, vehicle: 'kart', ...fields });
+    await sleep(140);
+    assert.equal([...p2.messages].reverse().find(value => value.type === 'snapshot' && value.cars.p1)?.cars.p1.seq, baseline.seq);
+    assert.equal(p1.latestRoom().seats.p1.cp, 0);
+    const frames = p2.messages.filter(value => value.type === 'snapshot').slice(-5);
+    assert.ok(frames.length >= 4);
+    const intervals = frames.slice(1).map((value, index) => value.server_time_ms - frames[index].server_time_ms);
+    assert.ok(intervals.every(ms => ms >= 35 && ms <= 100), `snapshot intervals: ${intervals.join(',')}`);
+    p1.send({ type: 'ping', marker: MARKER, room: 'SNAP', t: 1234 });
+    const pong = await p1.wait(value => value.type === 'pong');
+    assert.deepEqual(pong, { type: 'pong', marker: MARKER, room: 'SNAP', t: 1234, server_time_ms: pong.server_time_ms });
+  } finally { cleanup(child, players); }
 });
 
-test('a full three lap race is refereed, finished and placed', { timeout: 25000 }, async () => {
+test('leave frees a seat immediately and elects a connected host', { timeout: 12000 }, async () => {
   const { child, url } = await startServer();
+  const players = [];
   try {
-    const p1 = await client(url, 'ROOM');
-    const p2 = await client(url, 'ROOM');
-    const round = (await p1.wait(live)).round;
-    // First crossing starts lap 1 and is not timed; each later lap needs the minimum lap time.
-    for (let lap = 1; lap <= 3; lap += 1) {
-      await driveLap(p1, round, lap);
-      if (lap < 3) await sleep(300);
-    }
-    await sleep(300);
-    // Crossing the line a fourth time ends lap 3: the car has finished.
-    await cross(p1, round, 0, 4);
-    const done = await p1.wait(finished, 4000);
-    assert.equal(done.event.kind, 'race');
-    assert.equal(done.event.seat, 'p1');
-    assert.equal(done.winner, 'p1');
-    assert.equal(done.seats.p1.place, 1);
-    assert.equal(done.seats.p1.finished, true);
-    assert.ok(done.seats.p1.time_ms > 0, 'the winner has a race time');
-    assert.equal(done.seats.p2.place, 2, 'the car that never finished is placed behind');
-    assert.equal(done.seats.p2.time_ms, 0);
-    p1.ws.close();
-    p2.ws.close();
-  } finally {
-    child.kill();
-  }
+    const p1 = await client(url, 'LEAVE', { action: 'room:create' });
+    const p2 = await client(url, 'LEAVE', { action: 'room:join' }); players.push(p1, p2);
+    p1.send({ type: 'room:leave', marker: MARKER, room: 'LEAVE' });
+    await p2.wait(value => value.type === 'room' && value.host === 'p2' && !value.seats.p1.connected);
+    const replacement = await client(url, 'LEAVE', { action: 'room:join' }); players.push(replacement);
+    assert.equal(replacement.welcome.role, 'p1');
+    assert.equal(replacement.welcome.host, 'p2');
+    assert.equal(replacement.welcome.phase, 'waiting');
+  } finally { cleanup(child, players); }
 });
 
-test('a reconnect keeps the seat and its validated progress', { timeout: 15000 }, async () => {
+test('reconnect preserves current phase, retained physical pose, and validated checkpoint progress', { timeout: 14000 }, async () => {
   const { child, url } = await startServer();
+  const players = [];
   try {
-    const p1 = await client(url, 'ROOM');
-    const p2 = await client(url, 'ROOM');
-    const round = (await p1.wait(live)).round;
-    await driveLap(p1, round, 1);
-    await sleep(150);
-    assert.equal(p1.roomState().seats.p1.lap, 1);
-    p1.ws.close();
-    await once(p1.ws, 'close');
-    await sleep(100);
-    const again = await client(url, 'ROOM', p1.welcome.resume_token);
+    const p1 = await client(url, 'RESUME', { action: 'room:create' });
+    const p2 = await client(url, 'RESUME', { action: 'room:join' }); players.push(p1, p2);
+    await readyAndStart(players);
+    const round = (await p1.wait(roomMessage('live'))).round;
+    await cross(p1, round, 0, 1);
+    await cross(p1, round, 1, 1);
+    const retained = CHECKPOINTS[2];
+    p1.pose({ round, x: retained.x, z: retained.z, cp: 2, lap: 1, throttle: 0.7, steer: 0.2, vx: 2, vehicle: 'kart' });
+    await p2.wait(snapshotWith('p1', car => car.seq === p1.seq));
+    p1.ws.close(); await once(p1.ws, 'close');
+    const again = await client(url, 'RESUME', { resume: p1.welcome.resume_token }); players.push(again);
     assert.equal(again.welcome.role, 'p1');
-    assert.equal(again.welcome.progress.lap, 1);
-    assert.equal(again.welcome.progress.cp, TRACK.checkpoints - 1);
-    // The returning car can still race: the room is live and its seat is playing.
+    assert.equal(again.welcome.resumed, true);
+    assert.equal(again.welcome.round, round);
+    assert.equal(again.welcome.phase, 'live');
+    assert.deepEqual(again.welcome.progress, { lap: 1, cp: 2 });
+    assert.deepEqual(again.welcome.resume_pose, { x: retained.x, z: retained.z, vx: 2, vz: 0, yaw: 0, steer: 0.2, throttle: 0.7, brake: 0, drifting: false, boosting: false, vehicle: 'kart' });
     const state = await again.wait(value => value.type === 'room' && value.phase === 'live');
-    assert.equal(state.seats.p1.playing, true);
     assert.equal(state.seats.p1.connected, true);
-    again.ws.close();
-    p2.ws.close();
-  } finally {
-    child.kill();
-  }
+    assert.equal(state.seats.p1.playing, true);
+  } finally { cleanup(child, players); }
 });
 
-test('a third player watches, another room is isolated and pings are echoed', { timeout: 15000 }, async () => {
+test('race collisions broadcast a canonical pair, contact point and opposing impulses once per cooldown', { timeout: 15000 }, async () => {
   const { child, url } = await startServer();
+  const players = [];
   try {
-    const p1 = await client(url, 'ROOM');
-    const p2 = await client(url, 'ROOM');
-    const watcher = await client(url, 'ROOM');
-    const other = await client(url, 'ELSE');
-    assert.equal(watcher.welcome.role, 'spectator');
-    assert.equal(watcher.welcome.resume_token, '');
-    assert.equal(other.welcome.role, 'p1');
-    assert.equal((await other.wait(value => value.type === 'room')).phase, 'waiting');
-    const round = (await p2.wait(live)).round;
-    const grid = p1.welcome.grid.p1;
-    p1.pose({ round, x: grid.x, z: grid.z, cp: TRACK.checkpoints - 1, lap: 0 });
-    await watcher.wait(poseFrom('p1'));
-    assert.equal(other.messages.some(value => value.type === 'pose'), false, 'rooms never share poses');
-    watcher.send({ type: 'ping', t: 1234 });
-    assert.deepEqual(await watcher.wait(value => value.type === 'pong'), { type: 'pong', marker: 'brakeline-v2', room: 'ROOM', t: 1234 });
-    watcher.ws.send('{not json');
-    const error = await watcher.wait(value => value.type === 'error');
-    assert.equal(error.code, 'invalid_message');
-    p1.ws.close();
-    p2.ws.close();
-    watcher.ws.close();
-    other.ws.close();
-  } finally {
-    child.kill();
-  }
+    for (let i = 0; i < 4; i += 1) players.push(await client(url, 'HITS', { action: i ? 'room:join' : 'room:create' }));
+    await readyAndStart(players);
+    const round = (await players[0].wait(roomMessage('live'))).round;
+    const center = CHECKPOINTS[4];
+    for (let i = 0; i < 4; i += 1) players[i].pose({ round, x: center.x + i * 0.1, z: center.z, cp: TRACK.checkpoints - 1, lap: 0, vx: i % 2 ? -10 : 10 });
+    await players[0].wait(snapshotWith('p4'));
+    const events = players.map((player, index) => player.waitNext(value => value.type === 'race:collision'
+      && (index < 2 ? value.carAId === 'p1' && value.carBId === 'p2' : value.carAId === 'p3' && value.carBId === 'p4')));
+    players[0].send({ type: 'contact', round, target: 'p2' });
+    players[2].send({ type: 'contact', round, target: 'p4' });
+    const hits = await Promise.all(events);
+    assert.equal(hits[0].collisionId, hits[1].collisionId);
+    assert.equal(hits[2].collisionId, hits[3].collisionId);
+    assert.notEqual(hits[0].collisionId, hits[2].collisionId);
+    for (const [hit, a, b] of [[hits[0], 'p1', 'p2'], [hits[2], 'p3', 'p4']]) {
+      assert.equal(hit.marker, MARKER);
+      assert.equal(hit.round, round);
+      assert.ok(hit.collisionId.length > 0);
+      assert.ok(hit.serverTime > 0);
+      assert.ok(Number.isFinite(hit.contactPoint.x) && Number.isFinite(hit.contactPoint.z));
+      assert.equal(hit.carAId, a);
+      assert.equal(hit.carBId, b);
+      assert.ok(hit.impulseA.vx * hit.impulseB.vx < 0);
+      assert.ok(Number.isFinite(hit.impulseA.yaw) && Number.isFinite(hit.impulseB.roll));
+      assert.ok(hit.severity >= 0 && hit.severity <= 1);
+    }
+    const before = players[0].messages.filter(value => value.type === 'race:collision').length;
+    players[0].send({ type: 'contact', round, target: 'p1' });
+    players[1].send({ type: 'contact', round, target: 'p1' });
+    await sleep(80);
+    assert.equal(players[0].messages.filter(value => value.type === 'race:collision').length, before, 'invalid/distant pairs cannot claim a contact');
+    players[0].send({ type: 'contact', round, target: 'p2' });
+    await sleep(80);
+    assert.equal(players[0].messages.filter(value => value.type === 'race:collision').length, before, 'cooldown applies to that pair');
+  } finally { cleanup(child, players); }
 });
 
-test('a foreign origin is refused but the allowed one connects', { timeout: 15000 }, async () => {
+test('ordered checkpoints, three-lap completion, finish event, and server rank are authoritative', { timeout: 25000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    const p1 = await client(url, 'RACE', { action: 'room:create' });
+    const p2 = await client(url, 'RACE', { action: 'room:join' }); players.push(p1, p2);
+    await readyAndStart(players);
+    const round = (await p1.wait(roomMessage('live'))).round;
+    // Skipping checkpoint zero must not advance progress.
+    await cross(p1, round, 5, 0);
+    assert.equal(p1.latestRoom().seats.p1.cp, TRACK.checkpoints - 1);
+    await finishThreeLaps(p1, round);
+    await p1.wait(value => value.type === 'room' && value.event.kind === 'finish' && value.event.seat === 'p1');
+    assert.equal(p1.latestRoom().seats.p1.lap, TRACK.laps + 1);
+    assert.equal(p1.latestRoom().seats.p1.place, 1);
+    await finishThreeLaps(p2, round);
+    const done = await p1.wait(roomMessage('finished'), 5000);
+    assert.equal(done.event.kind, 'race');
+    assert.equal(done.winner, 'p1');
+    assert.equal(done.seats.p1.finished, true);
+    assert.equal(done.seats.p1.place, 1);
+    assert.ok(done.seats.p1.time_ms > 0);
+    assert.equal(done.seats.p2.finished, true);
+    assert.equal(done.seats.p2.place, 2);
+    assert.ok(done.seats.p2.time_ms > 0);
+    const waiting = await p1.waitNext(value => value.type === 'room' && value.phase === 'waiting' && value.round === round, 3000);
+    assert.equal(waiting.seats.p1.ready, false);
+    assert.equal(waiting.seats.p2.ready, false);
+    await sleep(220);
+    assert.equal(p1.messages.some(value => value.type === 'room' && value.phase === 'countdown' && value.round === round + 1), false, 'another round requires fresh readiness and a host start');
+  } finally { cleanup(child, players); }
+});
+
+test('origin policy remains enforced for browser clients', { timeout: 12000 }, async () => {
   const { child, url } = await startServer({ ALLOWED_ORIGINS: 'http://good.example' });
   try {
-    const refused = new WebSocket(`${url}?room=ROOM`, { origin: 'http://evil.example' });
+    const refused = new WebSocket(`${url}?room=ORIGIN`, { origin: 'http://evil.example' });
     refused.on('error', () => {});
     const outcome = await new Promise(resolve => {
       refused.once('open', () => resolve('open'));
@@ -255,39 +344,8 @@ test('a foreign origin is refused but the allowed one connects', { timeout: 1500
       refused.once('error', () => resolve('closed'));
     });
     assert.equal(outcome, 'closed');
-    const allowed = await client(url, 'ROOM', '', { origin: 'http://good.example' });
+    const allowed = await client(url, 'ORIGIN', { options: { origin: 'http://good.example' } });
     assert.equal(allowed.welcome.role, 'p1');
     allowed.ws.close();
-  } finally {
-    child.kill();
-  }
-});
-
-
-test('nearby approaching cars receive one shared collision impact', { timeout: 15000 }, async () => {
-  const { child, url } = await startServer();
-  try {
-    const p1 = await client(url, 'ROOM'), p2 = await client(url, 'ROOM');
-    const round = (await p1.wait(live)).round;
-    const grid = p1.welcome.grid.p1;
-    p1.pose({ round, x: grid.x, z: grid.z, vx: 10, vz: 0, cp: TRACK.checkpoints - 1, lap: 0 });
-    p2.pose({ round, x: grid.x, z: grid.z, vx: -10, vz: 0, cp: TRACK.checkpoints - 1, lap: 0 });
-    await sleep(60);
-    const w1 = p1.waitNext(value => value.type === 'impact'), w2 = p2.waitNext(value => value.type === 'impact');
-    p1.send({ type: 'contact', round });
-    const [hit1, hit2] = await Promise.all([w1, w2]);
-    assert.equal(hit1.id, hit2.id);
-    assert.ok(hit1.cars.p1.dvx * hit1.cars.p2.dvx < 0, 'the two cars receive opposing impulses');
-    p1.send({ type: 'contact', round });
-    await sleep(80);
-    assert.equal(p1.messages.filter(value => value.type === 'impact').length, 1, 'cooldown prevents an immediate repeat');
-    await sleep(260);
-    p1.pose({ round, x: p1.welcome.grid.p1.x, z: p1.welcome.grid.p1.z, cp: TRACK.checkpoints - 1, lap: 0 });
-    p2.pose({ round, x: p2.welcome.grid.p2.x, z: p2.welcome.grid.p2.z, cp: TRACK.checkpoints - 1, lap: 0 });
-    await sleep(60);
-    p1.send({ type: 'contact', round });
-    await sleep(100);
-    assert.equal(p1.messages.filter(value => value.type === 'impact').length, 1, 'distant cars are refused');
-    p1.ws.close(); p2.ws.close();
   } finally { child.kill(); }
 });

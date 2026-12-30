@@ -11,7 +11,6 @@ export type ConnectionHooks = {
   lost(code: number, wasOpen: boolean): void
 }
 
-const ENDPOINT = /^wss:\/\/[^/@?#:]+(:[0-9]+)?\/ws$|^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?\/ws$/
 const IDLE_SECONDS = 10
 const DISCOVERY_TIMEOUT_MS = 10_000
 const MAX_BOOTSTRAP_BYTES = 4096
@@ -27,7 +26,19 @@ export function bootstrapUrl(href: string): string {
 }
 
 export function validEndpoint(value: string): boolean {
-  return ENDPOINT.test(value)
+  let endpoint: URL
+  try { endpoint = new URL(value) } catch { return false }
+  if (endpoint.pathname !== '/ws' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password) return false
+  if (endpoint.protocol === 'wss:') return endpoint.hostname.length > 0
+  if (endpoint.protocol !== 'ws:') return false
+
+  const host = endpoint.hostname.toLowerCase()
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') return true
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false
+  const octets = host.split('.').map(Number)
+  if (octets.some(value => value < 0 || value > 255)) return false
+  const [first, second] = octets
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)
 }
 
 export class Connection {

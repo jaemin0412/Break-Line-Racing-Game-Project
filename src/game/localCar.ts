@@ -31,6 +31,7 @@ export class OwnCar implements Motion {
   yaw = 0
   vx = 0
   vz = 0
+  yawVelocity = 0
   /** Forward speed in m/s (negative in reverse). */
   forward = 0
   /** Lateral speed in m/s, for the HUD and the tyre smoke. */
@@ -48,12 +49,13 @@ export class OwnCar implements Motion {
   private boostWasHeld = false
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, drifting: false, driftStrength: 0, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, drifting: false, driftStrength: 0, boostWasHeld: false })
   }
 
   /** Applies a server-approved position correction and collision impulse. */
-  applyImpact(delta: { dx: number; dz: number; dvx: number; dvz: number }): void {
-    this.x += delta.dx; this.z += delta.dz; this.vx += delta.dvx; this.vz += delta.dvz;
+  applyImpact(separation: { x: number; z: number }, impulse: { vx: number; vz: number; yaw: number }): void {
+    this.x += separation.x; this.z += separation.z; this.vx += impulse.vx; this.vz += impulse.vz;
+    this.yawVelocity = Math.max(-3, Math.min(3, this.yawVelocity + impulse.yaw))
     this.forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw);
     this.lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw);
   }
@@ -154,6 +156,8 @@ export class OwnCar implements Motion {
     // With local +Z forward, a Three.js camera behind the car sees positive world-X on screen-left.
     // Keep positive input as the player's screen-right intent by turning yaw in the opposite sign.
     this.yaw -= input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
+    this.yaw += this.yawVelocity * dt
+    this.yawVelocity *= Math.exp(-dt * 8)
 
     // New heading: keep the world velocity, then let the tyres remove the sideways part.
     const nsin = Math.sin(this.yaw)

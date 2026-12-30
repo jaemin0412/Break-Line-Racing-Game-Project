@@ -45,6 +45,10 @@ async function boot(): Promise<void> {
   let lastPingAt = 0
   /** Smoothed one-way latency to the server, in seconds (half the ping round trip). */
   let latency = -1
+  let clockOffsetMs = 0
+  let packetGapMs = -1
+  let packetsReceived = 0
+  let lastSnapshotAt = 0
 
   const applySettings = (d: SaveData) => {
     audio.setVolumes(d.musicVolume, d.sfxVolume, d.muted)
@@ -92,7 +96,7 @@ async function boot(): Promise<void> {
     const message = decode(text, room, lastSeq)
     if (!message) return
     if (message.type === 'error') {
-      reject('error')
+      reject(message.code === 'room_not_found' ? 'room-not-found' : message.code === 'room_exists' ? 'room-exists' : 'error')
       return
     }
     connection.confirmActivity()
@@ -110,32 +114,40 @@ async function boot(): Promise<void> {
     } else if (message.type === 'room') {
       lastSeq = message.seq
       g.room(message, performance.now())
-    } else if (message.type === 'pose') {
-      g.pose(message, Math.max(latency, 0), performance.now())
-    } else if (message.type === 'impact') {
-      g.impact(message)
+    } else if (message.type === 'race:collision') {
+      g.collision(message, clockOffsetMs, Date.now())
     } else if (message.type === 'pong') {
-      const sample = (performance.now() - message.t) / 2000
-      if (sample >= 0 && sample <= MAX_LATENCY_MS / 1000) latency = latency < 0 ? sample : latency + (sample - latency) * 0.2
+      const rtt = performance.now() - message.t
+      const sample = rtt / 2000
+      if (sample >= 0 && sample <= MAX_LATENCY_MS / 1000) {
+        latency = latency < 0 ? sample : latency + (sample - latency) * 0.2
+        clockOffsetMs = message.server_time_ms - Date.now() + rtt / 2
+      }
+    } else if (message.type === 'snapshot') {
+      const receivedAt = Date.now()
+      if (lastSnapshotAt > 0) packetGapMs = receivedAt - lastSnapshotAt
+      lastSnapshotAt = receivedAt
+      packetsReceived += 1
+      g.snapshot(message, clockOffsetMs, receivedAt)
     }
   }
 
   const publish = (nowMs: number) => {
     const g = game
     if (!g || !welcomed) return
-    if (nowMs - lastPingAt >= PING_INTERVAL_MS && connection.send(JSON.stringify({ type: 'ping', t: Math.floor(nowMs) }))) lastPingAt = nowMs
+    if (nowMs - lastPingAt >= PING_INTERVAL_MS && connection.send(JSON.stringify({ type: 'ping', marker: BUILD, room, t: Math.floor(nowMs) }))) lastPingAt = nowMs
     const pose = g.ownPose()
     if (!pose || nowMs - lastPoseAt < (pose.urgent ? POSE_URGENT_MS : POSE_INTERVAL_MS)) return
     const seq = poseSeq + 1
     const lat = Math.min(Math.round(Math.max(latency, 0) * 1000), MAX_LATENCY_MS)
-    const { round, x, z, vx, vz, yaw, lap, cp, boosting, vehicle } = pose
-    if (!connection.send(JSON.stringify({ type: 'pose', seq, round, x, z, vx, vz, yaw, lap, cp, boosting, vehicle, lat }))) return
+    const { round, x, z, vx, vz, yaw, lap, cp, steer, throttle, brake, drifting, boosting, vehicle } = pose
+    if (!connection.send(JSON.stringify({ type: 'pose', marker: BUILD, room, seq, round, x, z, vx, vz, yaw, lap, cp, steer, throttle, brake, drifting, boosting, vehicle, lat }))) return
     poseSeq = seq
     lastPoseAt = nowMs
     g.posted()
   }
 
-  const play = (requested: string) => {
+  const play = (requested: string, action: 'auto' | 'room:create' | 'room:join' = 'auto') => {
     if (!game) return
     room = requested || generateRoom()
     writeRoom(room)
@@ -147,11 +159,13 @@ async function boot(): Promise<void> {
     status = 'connecting'
     active = true
     ui.show('hud')
-    connection.discover(bootstrapUrl(location.href), BUILD, endpoint => socketUrl(endpoint, room, loadResume(room, endpoint)))
+    connection.discover(bootstrapUrl(location.href), BUILD, endpoint => socketUrl(endpoint, room, loadResume(room, endpoint), action))
   }
 
   const ui = new Ui(i18n, save, audio, input, {
     play,
+    ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle })),
+    startRace: () => connection.send(JSON.stringify({ type: 'room:start', marker: BUILD, room })),
     vehicle: id => {
       selectedVehicle = id
       game?.setVehicle(id)
@@ -219,7 +233,7 @@ async function boot(): Promise<void> {
       if (kind === 'start') ui.go()
       if (kind === 'race' && active && state.phase === 'finished') ui.show('hud')
     },
-    contact: round => { connection.send(JSON.stringify({ type: 'contact', round })) },
+    contact: (round, target) => { connection.send(JSON.stringify({ type: 'contact', marker: BUILD, room, round, target })) },
     launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
     timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(timeAttackTrackId, lapMs)),
@@ -283,6 +297,7 @@ async function boot(): Promise<void> {
           boostSlots: g.boostSlots,
           drifting: g.drifting,
           boosting: g.boosting,
+          net: { rttMs: latency < 0 ? -1 : latency * 2000, packetGapMs, packets: packetsReceived },
           map: g.hudMapData,
         })
       }

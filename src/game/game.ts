@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { SEATS, type EventKind, type GridPoint, type Impact, type Pose, type Role, type RoomState, type Rules, type Seat, type VehicleId, type Welcome } from '../net/protocol'
+import { SEATS, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
 import { ChaseCamera } from './camera'
 import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
@@ -19,18 +19,18 @@ export type Mode = 'attract' | 'online' | 'time-attack'
 export type GameHooks = {
   /** A new server event (race start, lap, finish, race end) for the HUD. */
   event(kind: EventKind, state: RoomState): void
-  contact(round: number): void
+  contact(round: number, target: Seat): void
   launchBoost(): void
   timeAttackStart(): void
   timeAttackLap(lapMs: number): void
   timeAttackFinish(totalMs: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
-export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; boosting: boolean; vehicle: VehicleId; urgent: boolean }
+export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; steer: number; throttle: number; brake: number; drifting: boolean; boosting: boolean; vehicle: VehicleId; urgent: boolean }
 
 /** Two staggered slots close to the start line, but outside the 14 m checkpoint trigger. */
-const GRID_OFFSETS = [-16, -22]
-const GRID_LANES = [3.6, -3.6]
+const GRID_OFFSETS = [-16, -22, -28, -34]
+const GRID_LANES = [3.6, -3.6, 7.2, -7.2]
 /** A checkpoint counts when the car passes this close to its centre. */
 const CHECKPOINT_REACH = 14
 function timeAttackRules(data: TimeAttackTrack): Rules {
@@ -48,6 +48,8 @@ export function gridFor(track: Track): Record<Seat, GridPoint> {
   return {
     p1: track.pointAt(GRID_OFFSETS[0], GRID_LANES[0]),
     p2: track.pointAt(GRID_OFFSETS[1], GRID_LANES[1]),
+    p3: track.pointAt(GRID_OFFSETS[2], GRID_LANES[2]),
+    p4: track.pointAt(GRID_OFFSETS[3], GRID_LANES[3]),
   }
 }
 
@@ -68,8 +70,8 @@ export class Game {
   private readonly own = new OwnCar()
   private readonly remote = {} as Record<Seat, RemoteCar>
   private readonly views = {} as Record<Seat, CarView>
-  private readonly hudMapCache: { track: Track; own: { x: number; z: number; yaw: number }; opponent: { x: number; z: number; yaw: number } | null } = {
-    track: null as unknown as Track, own: this.own, opponent: null,
+  private readonly hudMapCache: { track: Track; localSeat: Seat | null; players: Record<Seat, { x: number; z: number; yaw: number } | null> } = {
+    track: null as unknown as Track, localSeat: null, players: { p1: null, p2: null, p3: null, p4: null },
   }
   private localVehicle: VehicleId
   private grid: Record<Seat, GridPoint>
@@ -85,7 +87,10 @@ export class Game {
   private urgent = false
   private lastCount = 0
   private wallCooldown = 0
-  private contactCooldown = 0
+  private readonly contactCooldown: Record<Seat, number> = { p1: 0, p2: 0, p3: 0, p4: 0 }
+  private readonly collisionIds = new Set<string>()
+  private hitStopSeconds = 0
+  private lastSnapshotFrame = -1
   private time = 0
   private timeAttackCountdownMs = 0
   private onlineLaunchWindowMs = 0
@@ -101,7 +106,7 @@ export class Game {
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks, initialVehicle: VehicleId = DEFAULT_VEHICLE_ID) {
     this.localVehicle = initialVehicle
     this.track = new Track(DEFAULT_TRACK)
-    this.world = new World(this.track, renderer.shadowMapSize)
+    this.world = new World(this.track, renderer.shadowMapSize, renderer.gl)
     this.grid = gridFor(this.track)
     for (const seat of SEATS) {
       this.remote[seat] = new RemoteCar()
@@ -120,15 +125,15 @@ export class Game {
   /** Stable, read-only world references used by the 2D HUD minimap. */
   get hudMapData(): typeof this.hudMapCache {
     this.hudMapCache.track = this.track
-    if (this.mode === 'time-attack') {
-      this.hudMapCache.own = this.own
-      this.hudMapCache.opponent = null
-    } else if (this.role === 'spectator') {
-      this.hudMapCache.own = this.remote.p1
-      this.hudMapCache.opponent = this.remote.p2
-    } else {
-      this.hudMapCache.own = this.own
-      this.hudMapCache.opponent = this.remote[this.role === 'p1' ? 'p2' : 'p1']
+    const localSeat = this.mode === 'time-attack' ? 'p1' : this.role === 'spectator' ? null : this.role
+    this.hudMapCache.localSeat = localSeat
+    for (const seat of SEATS) {
+      if (this.mode === 'time-attack' && seat === 'p1') this.hudMapCache.players[seat] = this.own
+      else if (seat === localSeat) this.hudMapCache.players[seat] = this.own
+      else {
+        const state = this.state?.seats[seat]
+        this.hudMapCache.players[seat] = state && (state.connected || state.playing) && !this.remote[seat].isStale(Date.now()) ? this.remote[seat] : null
+      }
     }
     return this.hudMapCache
   }
@@ -154,16 +159,10 @@ export class Game {
     return this.raceElapsed
   }
 
-  /** 1 or 2, from validated lap/checkpoint progress of both cars. */
+  /** The server's current authoritative place, never a client-estimated rank. */
   get place(): number {
     if (this.role === 'spectator' || !this.state) return 0
-    const mine = this.rank(this.role)
-    let ahead = 0
-    for (const seat of SEATS) {
-      if (seat === this.role || !this.state.seats[seat].playing) continue
-      if (this.rank(seat) > mine) ahead += 1
-    }
-    return ahead + 1
+    return this.state.seats[this.role].place
   }
 
   /** Seconds left in the current timed phase (countdown). */
@@ -190,7 +189,7 @@ export class Game {
     this.mode = 'time-attack'
     this.role = 'p1'
     this.replaceView('p1', this.localVehicle)
-    this.replaceView('p2', DEFAULT_VEHICLE_ID)
+    for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = timeAttackRules(trackData)
     this.rebuild(this.rules, trackData.shortcuts)
@@ -222,14 +221,27 @@ export class Game {
     this.state = null
     this.rules = message.rules
     this.lastEventSeq = -1
-    this.round = -1
+    this.round = message.round
     this.finalTime = 0
+    this.lastSnapshotFrame = -1
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
     if (message.rules.track.id !== this.track.id || message.rules.track.laps !== this.track.laps || message.rules.track.width !== this.track.width) this.rebuild(message.rules)
     this.grid = message.grid
     this.placeAll()
-    this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
+    if (message.resumed && message.resume_pose && this.role !== 'spectator') {
+      const pose = message.resume_pose
+      this.own.place(pose.x, pose.z, pose.yaw)
+      this.own.vx = pose.vx; this.own.vz = pose.vz
+      this.own.forward = pose.vx * Math.sin(pose.yaw) + pose.vz * Math.cos(pose.yaw)
+      this.own.lateral = pose.vx * Math.cos(pose.yaw) - pose.vz * Math.sin(pose.yaw)
+      this.localVehicle = pose.vehicle
+      this.steerVisual = pose.steer
+      this.replaceView(this.role, pose.vehicle)
+      this.cam.snapTo({ x: pose.x, z: pose.z, yaw: pose.yaw, y: this.track.nearest(pose.x, pose.z).y })
+    } else {
+      this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
+    }
   }
 
   /** A validated `room` message. */
@@ -237,14 +249,23 @@ export class Game {
     this.phaseEndsAt = nowMs + state.phase_ends_in_ms
     const previous = this.state
     this.state = state
+    for (const seat of SEATS) {
+      if (seat !== this.role && !state.seats[seat].connected) {
+        this.views[seat].setVisible(false)
+        this.remote[seat].place(this.grid[seat].x, this.grid[seat].z, this.grid[seat].yaw)
+      }
+    }
     if (state.round !== this.round) {
       // A new race: everyone returns to the grid.
       this.round = state.round
+      this.collisionIds.clear()
+      this.hitStopSeconds = 0
       this.onlineLaunchWindowMs = 0
       this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
       this.raceStartedAt = 0
       this.raceElapsed = 0
       this.finalTime = 0
+      this.lastSnapshotFrame = -1
       this.placeAll()
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
     }
@@ -269,19 +290,59 @@ export class Game {
     }
   }
 
-  /** A validated pose of the other car. `latency` is this client's one-way latency in seconds. */
-  pose(pose: Pose, latency: number, nowMs: number): void {
-    if (!this.state || pose.round !== this.state.round || pose.seat === this.role) return
-    this.remote[pose.seat].push(pose, latency, nowMs / 1000)
-    this.replaceView(pose.seat, this.remote[pose.seat].vehicle)
+  /** A validated, server-timestamped fixed-rate sample of every connected racer. */
+  snapshot(snapshot: Snapshot, serverClockOffsetMs: number, receivedAtMs: number): void {
+    if (!this.state || snapshot.round !== this.state.round || snapshot.round !== this.round || snapshot.frame <= this.lastSnapshotFrame) return
+    this.lastSnapshotFrame = snapshot.frame
+    for (const seat of SEATS) {
+      const car = snapshot.cars[seat]
+      if (!car) continue
+      const seatState = this.state.seats[seat]
+      seatState.lap = car.lap
+      seatState.cp = car.cp
+      seatState.place = car.place
+      if (seat === this.role) continue
+      this.remote[seat].push(car, snapshot.frame, snapshot.server_time_ms, serverClockOffsetMs, receivedAtMs)
+      this.replaceView(seat, car.vehicle)
+    }
   }
 
-  impact(event: Impact): void {
-    if (!this.state || event.round !== this.state.round || event.room !== this.state.room) return
-    if (this.role !== 'spectator') this.own.applyImpact(event.cars[this.role])
-    for (const seat of SEATS) if (seat !== this.role) this.remote[seat].applyImpact(event.cars[seat])
-    const delta = this.role === 'spectator' ? event.cars.p1 : event.cars[this.role]
-    this.cam.addShake(Math.min(0.7, Math.hypot(delta.dvx, delta.dvz) * 0.025))
+  collision(event: RaceCollision, serverClockOffsetMs: number, receivedAtMs = Date.now()): void {
+    if (!this.state || event.round !== this.state.round || event.room !== this.state.room || this.collisionIds.has(event.collisionId)) return
+    this.collisionIds.add(event.collisionId)
+    if (this.collisionIds.size > 128) this.collisionIds.delete(this.collisionIds.values().next().value!)
+
+    const { carAId, carBId, impulseA, impulseB } = event
+    const participant = this.role === carAId || this.role === carBId
+    if (this.role === carAId) this.own.applyImpact(event.separationA, impulseA)
+    else this.remote[carAId].applyImpact(event.separationA, impulseA)
+    if (this.role === carBId) this.own.applyImpact(event.separationB, impulseB)
+    else this.remote[carBId].applyImpact(event.separationB, impulseB)
+
+    const y = this.track.nearest(event.contactPoint.x, event.contactPoint.z).y + 0.22
+    this.views[carAId].applyCollisionReaction(event.severity, impulseA.roll)
+    this.views[carBId].applyCollisionReaction(event.severity, impulseB.roll)
+    let seed = 0
+    for (let i = 0; i < event.collisionId.length; i += 1) seed = (Math.imul(seed, 31) + event.collisionId.charCodeAt(i)) | 0
+    this.views[carAId].spawnCollisionSparks(event.contactPoint.x, y, event.contactPoint.z, event.severity, seed)
+
+    if (participant) {
+      this.hitStopSeconds = Math.max(this.hitStopSeconds, 0.018 + event.severity * 0.045)
+      this.cam.addShake(Math.min(0.65, 0.08 + event.severity * 0.55))
+    }
+    const source = this.role === 'spectator' ? this.remote[carAId] : this.own
+    const dx = event.contactPoint.x - source.x
+    const dz = event.contactPoint.z - source.z
+    const distance = Math.hypot(dx, dz)
+    const rightX = Math.cos(source.yaw)
+    const rightZ = -Math.sin(source.yaw)
+    const pan = distance > 0.01 ? Math.max(-1, Math.min(1, (dx * rightX + dz * rightZ) / distance)) : 0
+    const ageMs = receivedAtMs + serverClockOffsetMs - event.serverTime
+    if (ageMs <= 300) {
+      const attenuation = participant ? 1 : Math.max(0, 1 - distance / 45) * 0.65
+      const lateGain = ageMs > 0 ? Math.max(0.25, 1 - ageMs / 400) : 1
+      this.audio.playCollision(event.severity * attenuation * lateGain, pan, ageMs < 0 ? -ageMs : 0)
+    }
     this.urgent = true
   }
 
@@ -289,7 +350,7 @@ export class Game {
   ownPose(): OwnPose | null {
     if (!this.state || !this.ownsLiveCar()) return null
     const { x, z, vx, vz, yaw } = this.own
-    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, boosting: this.own.boostRemaining > 0, vehicle: this.localVehicle, urgent: this.urgent }
+    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, steer: this.input.steer, throttle: this.input.throttle, brake: this.input.brake, drifting: this.own.drifting, boosting: this.own.boostRemaining > 0, vehicle: this.localVehicle, urgent: this.urgent }
   }
 
   posted(): void {
@@ -301,7 +362,7 @@ export class Game {
     this.mode = 'attract'
     this.role = 'spectator'
     this.replaceView('p1', this.localVehicle)
-    this.replaceView('p2', DEFAULT_VEHICLE_ID)
+    for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = null
     this.timeAttackPaused = false
@@ -341,7 +402,7 @@ export class Game {
       return
     }
     this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
-    this.contactCooldown = Math.max(0, this.contactCooldown - seconds)
+    for (const seat of SEATS) this.contactCooldown[seat] = Math.max(0, this.contactCooldown[seat] - seconds)
     const racing = this.ownsLiveCar()
     const coasting = this.state?.phase === 'live' && this.role !== 'spectator' && this.state.seats[this.role].finished
     if (this.onlineLaunchWindowMs > 0) {
@@ -350,7 +411,9 @@ export class Game {
     }
     if (!racing && !coasting) return
     const input = racing ? this.input : IDLE_INPUT
-    const wall = this.own.step(seconds, input, this.track, this.rules!.car, this.track.id)
+    const stepDt = this.hitStopSeconds > 0 ? 0 : seconds
+    this.hitStopSeconds = Math.max(0, this.hitStopSeconds - seconds)
+    const wall = stepDt > 0 ? this.own.step(stepDt, input, this.track, this.rules!.car, this.track.id) : 0
     this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
       this.wallCooldown = 0.25
@@ -358,12 +421,16 @@ export class Game {
       this.cam.addShake(Math.min(0.9, wall * CONFIG.look.wallShake))
     }
     if (racing) {
-      const opponent = this.remote[this.role === 'p1' ? 'p2' : 'p1']
-      opponent.update(performance.now() / 1000, seconds)
-      const d = Math.hypot(this.own.x - opponent.x, this.own.z - opponent.z)
-      if (d < this.rules!.car.carRadius * 2 + 0.35 && this.contactCooldown <= 0) {
-        this.contactCooldown = 0.18
-        this.hooks.contact(this.state!.round)
+      const now = Date.now()
+      for (const seat of SEATS) {
+        if (seat === this.role || !this.state!.seats[seat].playing || !this.remote[seat].hasPose || this.remote[seat].isStale(now)) continue
+        const opponent = this.remote[seat]
+        opponent.update(now, seconds)
+        const d = Math.hypot(this.own.x - opponent.x, this.own.z - opponent.z)
+        if (d < this.rules!.car.carRadius * 2 + 0.35 && this.contactCooldown[seat] <= 0) {
+          this.contactCooldown[seat] = 0.18
+          this.hooks.contact(this.state!.round, seat)
+        }
       }
       this.updateProgress()
     }
@@ -371,6 +438,7 @@ export class Game {
 
   render(frameSeconds: number): void {
     this.time += frameSeconds
+    for (const view of Object.values(this.views)) view.advanceEffects(frameSeconds)
     const state = this.state
     const timeAttack = this.mode === 'time-attack'
     if (this.mode === 'attract' || (!timeAttack && !state)) {
@@ -387,11 +455,12 @@ export class Game {
       this.audio.setDrift(0)
       this.audio.setBoost(false)
     } else {
-      const now = performance.now() / 1000
+      const now = Date.now()
       const preferredOwnPath = timeAttack ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
       for (const seat of SEATS) {
         const seatState = state?.seats[seat]
-        const shown = timeAttack ? seat === 'p1' : !!seatState && (seatState.playing || (state!.phase === 'countdown' && seatState.connected))
+        const remoteAlive = seat === this.role || !this.remote[seat].isStale(now)
+        const shown = timeAttack ? seat === 'p1' : !!seatState && seatState.connected && remoteAlive && (seatState.playing || state!.phase === 'countdown')
         this.views[seat].setVisible(shown)
         if (!shown) continue
         if (seat === this.role) {
@@ -401,10 +470,11 @@ export class Game {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
           const surface = this.track.nearest(car.x, car.z)
-          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, 0, frameSeconds, 0, surface.y, surface.grade, car.boosting)
+          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, car.steer, frameSeconds, car.driftStrength, surface.y, surface.grade, car.boosting, car.brake > 0)
         }
       }
-      const focus = this.role === 'spectator' ? this.remote.p1 : this.own
+      const focusSeat = SEATS.find(seat => state?.seats[seat].connected && state.seats[seat].playing) ?? 'p1'
+      const focus = this.role === 'spectator' ? this.remote[focusSeat] : this.own
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
       this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       this.world.updateSun(this.own.x, this.own.z)
@@ -532,21 +602,6 @@ export class Game {
     this.timeAttackLaunchArmed = false
   }
 
-  private rank(seat: Seat): number {
-    if (seat === this.role) {
-      const next = (this.progress.cp + 1) % this.track.checkpoints
-      const gap = this.track.distanceToCheckpoint(this.own.x, this.own.z, next)
-      return this.progress.lap * 1000 + this.progress.cp * 10 - Math.min(9.9, gap / 20)
-    }
-    const seatState = this.state?.seats[seat]
-    const car = this.remote[seat]
-    const lap = seatState?.lap ?? 0
-    const cp = seatState?.cp ?? 0
-    const next = (cp + 1) % this.track.checkpoints
-    const gap = this.track.distanceToCheckpoint(car.x, car.z, next)
-    return lap * 1000 + cp * 10 - Math.min(9.9, gap / 20)
-  }
-
   private placeAll(): void {
     for (const seat of SEATS) {
       const point = this.grid[seat]
@@ -557,6 +612,7 @@ export class Game {
     }
     this.urgent = false
     this.steerVisual = 0
+    this.lastSnapshotFrame = -1
   }
 
   private replaceView(seat: Seat, vehicle: VehicleId): void {
@@ -577,7 +633,7 @@ export class Game {
 
   private rebuild(rules: Rules, shortcuts?: TrackData['shortcuts']): void {
     this.track = new Track({ ...rules.track, version: 1, shortcuts })
-    this.world = new World(this.track, this.renderer.shadowMapSize)
+    this.world = new World(this.track, this.renderer.shadowMapSize, this.renderer.gl)
     for (const seat of SEATS) {
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)

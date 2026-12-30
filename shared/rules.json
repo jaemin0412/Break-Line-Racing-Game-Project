@@ -16,7 +16,7 @@
   "collision": {
     "restitution": 0.28,
     "max_impulse": 12,
-    "cooldown_ms": 250,
+    "cooldown_ms": 160,
     "pose_grace_ms": 180
   },
   "countdown_ms": 3000,

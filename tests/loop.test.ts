@@ -63,12 +63,12 @@ describe('GameLoop scheduling', () => {
     loop.start(); frame()
     expect(frames.size).toBe(1)
   })
-  it('caps background time and keeps rendering while simulation is paused', () => {
+  it('caps stalled-frame time at 50 ms and keeps rendering while simulation is paused', () => {
     const step = vi.fn(); const render = vi.fn()
     const loop = new GameLoop({ step, render })
     loop.start(); frame(3600)
-    expect(step.mock.calls.length).toBeLessThanOrEqual(15)
-    expect(render.mock.calls[0]![1]).toBe(0.25)
+    expect(step.mock.calls.length).toBeLessThanOrEqual(3)
+    expect(render.mock.calls[0]![1]).toBe(0.05)
     loop.paused = true; step.mockClear()
     frame()
     expect(step).not.toHaveBeenCalled()

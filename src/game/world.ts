@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import type { Track, TrackSample, TrackShortcut } from './track'
+import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
 
 type TrackPalette = {
   skyTop: string; skyMid: string; skyLow: string; fog: string
@@ -9,7 +10,7 @@ type TrackPalette = {
 const TRACK_PALETTES: Record<string, TrackPalette> = {
   'sunset-coast': { skyTop: '#183b63', skyMid: '#f17b62', skyLow: '#ffd394', fog: '#db8b78', ground: '#c8a66e', speckle: '#ead29a', hemiSky: '#ffd6b4', hemiGround: '#72594b', sun: '#ffe0a2', sunIntensity: 2.3 },
   'neon-jetty': { skyTop: '#050817', skyMid: '#142b59', skyLow: '#573a86', fog: '#18254a', ground: '#19283d', speckle: '#38506c', hemiSky: '#91a9ff', hemiGround: '#111a30', sun: '#9bb4ff', sunIntensity: 1.45 },
-  'harbor-tech-loop': { skyTop: '#182b40', skyMid: '#66869a', skyLow: '#d2b89b', fog: '#8094a0', ground: '#65705e', speckle: '#95a17a', hemiSky: '#d4e6ea', hemiGround: '#464d48', sun: '#ffe0b6', sunIntensity: 2.1 },
+  'harbor-tech-loop': { skyTop: '#0c2132', skyMid: '#6f9bab', skyLow: '#ffd1a0', fog: '#a3afb1', ground: '#53645f', speckle: '#788681', hemiSky: '#d9efff', hemiGround: '#36423f', sun: '#ffe2b8', sunIntensity: 2.35 },
   'canyon-switchback': { skyTop: '#3c3441', skyMid: '#d88b58', skyLow: '#f3c17e', fog: '#bf7751', ground: '#9a603f', speckle: '#cf9160', hemiSky: '#ffd3a0', hemiGround: '#593c31', sun: '#ffe0a5', sunIntensity: 2.5 },
   'glacier-crown': { skyTop: '#173958', skyMid: '#8ebfd4', skyLow: '#e6f5f7', fog: '#a9d1df', ground: '#b7d5d9', speckle: '#e8f7f5', hemiSky: '#d9f4ff', hemiGround: '#667f91', sun: '#f0fbff', sunIntensity: 2.0 },
 }
@@ -19,36 +20,216 @@ function paletteFor(trackId: string): TrackPalette {
 }
 
 function asphaltTexture(): THREE.CanvasTexture {
-  const size = 256
+  const size = 512
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = size
   const g = canvas.getContext('2d')!
-  g.fillStyle = '#3f4456'
+  g.fillStyle = '#272f38'
   g.fillRect(0, 0, size, size)
-  // Aggregate speckle plus a faint wear band down the middle of each lane.
-  for (let i = 0; i < 5200; i += 1) {
-    const shade = 34 + Math.random() * 26
-    g.fillStyle = `rgba(${shade},${shade + 3},${shade + 10},${0.25 + Math.random() * 0.35})`
-    g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 1 + Math.random() * 2)
+  // Fine, restrained aggregate grain and broad patches break up the road without noisy tiling.
+  for (let i = 0; i < 15000; i += 1) {
+    const shade = 37 + Math.random() * 38
+    g.fillStyle = `rgba(${shade},${shade + 4},${shade + 10},${0.06 + Math.random() * 0.16})`
+    g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2.5, 1 + Math.random() * 2.5)
+  }
+  for (let i = 0; i < 240; i += 1) {
+    g.fillStyle = `rgba(9, 14, 20, ${0.018 + Math.random() * 0.035})`
+    g.beginPath()
+    g.ellipse(Math.random() * size, Math.random() * size, 8 + Math.random() * 42, 3 + Math.random() * 18, Math.random() * Math.PI, 0, Math.PI * 2)
+    g.fill()
+  }
+  // A faint broken centre guide and twin, looping rubber bands make the road read as used asphalt.
+  g.fillStyle = 'rgba(225, 230, 237, 0.34)'
+  for (let y = 0; y < size; y += 64) g.fillRect(size / 2 - 1.5, y + 14, 3, 28)
+  for (const base of [size * 0.32, size * 0.68]) {
+    for (let offset = -4; offset <= 4; offset += 2) {
+      g.beginPath()
+      for (let y = 0; y <= size; y += 8) {
+        const x = base + offset + Math.sin((y / size) * Math.PI * 12 + offset) * 1.8
+        if (y === 0) g.moveTo(x, y)
+        else g.lineTo(x, y)
+      }
+      g.strokeStyle = `rgba(12, 15, 22, ${0.07 + (4 - Math.abs(offset)) * 0.012})`
+      g.lineWidth = 1.4
+      g.stroke()
+    }
   }
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.repeat.set(1, 4)
   texture.anisotropy = 4
   return texture
 }
 
+function asphaltRoughnessTexture(): THREE.CanvasTexture {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const g = canvas.getContext('2d')!
+  g.fillStyle = '#d8d8d8'
+  g.fillRect(0, 0, size, size)
+  for (let i = 0; i < 9000; i += 1) {
+    const shade = 145 + Math.random() * 100
+    g.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.12 + Math.random() * 0.22})`
+    g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 3, 1 + Math.random() * 3)
+  }
+  for (const x of [size * 0.32, size * 0.68]) {
+    g.fillStyle = 'rgba(112, 112, 112, 0.23)'
+    g.fillRect(x - 5, 0, 10, size)
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.repeat.set(1, 4)
+  texture.colorSpace = THREE.NoColorSpace
+  texture.anisotropy = 4
+  return texture
+}
+
+const PMREM_ENVIRONMENTS = new WeakMap<THREE.WebGLRenderer, Map<string, THREE.WebGLRenderTarget>>()
+const FALLBACK_ENVIRONMENTS = new Map<string, THREE.CanvasTexture>()
+
+function fallbackReflectionEnvironment(trackId: string, palette: TrackPalette): THREE.CanvasTexture {
+  const cached = FALLBACK_ENVIRONMENTS.get(trackId)
+  if (cached) return cached
+  const canvas = document.createElement('canvas')
+  canvas.width = 512
+  canvas.height = 256
+  const g = canvas.getContext('2d')!
+  const gradient = g.createLinearGradient(0, 0, 0, canvas.height)
+  gradient.addColorStop(0, palette.skyTop)
+  gradient.addColorStop(0.38, palette.skyMid)
+  gradient.addColorStop(0.52, palette.skyLow)
+  gradient.addColorStop(0.58, palette.ground)
+  gradient.addColorStop(1, palette.hemiGround)
+  g.fillStyle = gradient
+  g.fillRect(0, 0, canvas.width, canvas.height)
+  // Wide, soft light cards provide readable clearcoat highlights without a heavy HDR asset.
+  for (const [x, width] of [[70, 34], [205, 72], [380, 40], [472, 20]]) {
+    const panel = g.createLinearGradient(x, 52, x, 180)
+    panel.addColorStop(0, 'rgba(255,255,255,0)')
+    panel.addColorStop(0.45, 'rgba(255,255,255,0.7)')
+    panel.addColorStop(1, 'rgba(255,255,255,0)')
+    g.fillStyle = panel
+    g.fillRect(x - width / 2, 52, width, 128)
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.mapping = THREE.EquirectangularReflectionMapping
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  FALLBACK_ENVIRONMENTS.set(trackId, texture)
+  return texture
+}
+
+/** A small procedural radiance map with values above 1 for the sun and soft light cards. */
+function hdrEnvironmentSource(palette: TrackPalette): THREE.DataTexture {
+  const width = 512
+  const height = 256
+  const pixels = new Float32Array(width * height * 3)
+  const top = new THREE.Color(palette.skyTop)
+  const mid = new THREE.Color(palette.skyMid)
+  const horizon = new THREE.Color(palette.skyLow)
+  const ground = new THREE.Color(palette.ground)
+  const lower = new THREE.Color(palette.hemiGround)
+  const sun = new THREE.Color(palette.sun)
+  const white = new THREE.Color('#ffffff')
+  const base = new THREE.Color()
+  const panels = [
+    { u: 0.13, v: 0.38, w: 0.045, h: 0.16, power: 2.5 },
+    { u: 0.39, v: 0.34, w: 0.072, h: 0.19, power: 3.1 },
+    { u: 0.71, v: 0.4, w: 0.05, h: 0.16, power: 2.7 },
+    { u: 0.92, v: 0.36, w: 0.035, h: 0.2, power: 2.2 },
+  ]
+  const smooth = (value: number) => {
+    const t = THREE.MathUtils.clamp(value, 0, 1)
+    return t * t * (3 - 2 * t)
+  }
+
+  for (let y = 0; y < height; y += 1) {
+    // DataTexture row zero is the bottom edge; vertical is measured from the sky down.
+    const vertical = 1 - y / (height - 1)
+    if (vertical < 0.4) base.copy(top).lerp(mid, smooth(vertical / 0.4))
+    else if (vertical < 0.53) base.copy(mid).lerp(horizon, smooth((vertical - 0.4) / 0.13))
+    else if (vertical < 0.6) base.copy(horizon).lerp(ground, smooth((vertical - 0.53) / 0.07))
+    else base.copy(ground).lerp(lower, smooth((vertical - 0.6) / 0.4))
+
+    for (let x = 0; x < width; x += 1) {
+      const u = x / (width - 1)
+      const sunDx = Math.min(Math.abs(u - 0.68), 1 - Math.abs(u - 0.68))
+      const sunGlow = Math.exp(-((sunDx / 0.018) ** 2 + ((vertical - 0.31) / 0.045) ** 2) * 2) * 12
+      let r = base.r + sun.r * sunGlow
+      let g = base.g + sun.g * sunGlow
+      let b = base.b + sun.b * sunGlow
+
+      for (const panel of panels) {
+        const dx = Math.min(Math.abs(u - panel.u), 1 - Math.abs(u - panel.u)) / panel.w
+        const dy = (vertical - panel.v) / panel.h
+        const radiance = Math.exp(-(dx * dx + dy * dy) * 2) * panel.power
+        r += white.r * radiance
+        g += white.g * radiance
+        b += white.b * radiance
+      }
+
+      const offset = (y * width + x) * 3
+      pixels[offset] = r
+      pixels[offset + 1] = g
+      pixels[offset + 2] = b
+    }
+  }
+
+  const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBFormat, THREE.FloatType)
+  texture.mapping = THREE.EquirectangularReflectionMapping
+  texture.colorSpace = THREE.LinearSRGBColorSpace
+  texture.magFilter = THREE.LinearFilter
+  texture.minFilter = THREE.LinearFilter
+  texture.generateMipmaps = false
+  texture.needsUpdate = true
+  return texture
+}
+
+function reflectionEnvironment(trackId: string, palette: TrackPalette, renderer?: THREE.WebGLRenderer): THREE.Texture {
+  if (!renderer) return fallbackReflectionEnvironment(trackId, palette)
+
+  let environments = PMREM_ENVIRONMENTS.get(renderer)
+  if (!environments) {
+    environments = new Map()
+    PMREM_ENVIRONMENTS.set(renderer, environments)
+  }
+  const cached = environments.get(trackId)
+  if (cached) return cached.texture
+
+  const source = hdrEnvironmentSource(palette)
+  let generator: THREE.PMREMGenerator | undefined
+  try {
+    generator = new THREE.PMREMGenerator(renderer)
+    generator.compileEquirectangularShader()
+    const target = generator.fromEquirectangular(source)
+    environments.set(trackId, target)
+    return target.texture
+  } catch (error) {
+    console.warn(`[World] PMREM environment unavailable for ${trackId}; using the lightweight reflection map.`, error)
+    return fallbackReflectionEnvironment(trackId, palette)
+  } finally {
+    source.dispose()
+    generator?.dispose()
+  }
+}
+
 function groundTexture(base: string, speckle: string): THREE.CanvasTexture {
-  const size = 256
+  const size = 512
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = size
   const g = canvas.getContext('2d')!
   g.fillStyle = base
   g.fillRect(0, 0, size, size)
-  for (let i = 0; i < 2600; i += 1) {
+  for (let i = 0; i < 6200; i += 1) {
+    g.globalAlpha = 0.08 + Math.random() * 0.14
     g.fillStyle = speckle
-    g.fillRect(Math.random() * size, Math.random() * size, 2 + Math.random() * 3, 2 + Math.random() * 3)
+    g.beginPath()
+    g.ellipse(Math.random() * size, Math.random() * size, 1 + Math.random() * 3.5, 1 + Math.random() * 2.5, Math.random() * Math.PI, 0, Math.PI * 2)
+    g.fill()
   }
+  g.globalAlpha = 1
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping
@@ -195,16 +376,19 @@ export class World {
   private readonly palette: TrackPalette
   private readonly startPoint: { x: number; z: number; y: number; grade: number; yaw: number }
 
-  constructor(readonly track: Track, shadowMapSize: number) {
+  constructor(readonly track: Track, shadowMapSize: number, renderer?: THREE.WebGLRenderer) {
     this.palette = paletteFor(track.id)
     const fog = new THREE.Color(this.palette.fog)
     this.scene.background = fog.clone()
-    this.scene.fog = new THREE.Fog(fog, 170, 520)
-    this.scene.add(new THREE.HemisphereLight(this.palette.hemiSky, this.palette.hemiGround, 1.45))
+    this.scene.fog = new THREE.FogExp2(fog, 0.00175)
+    this.scene.environment = reflectionEnvironment(track.id, this.palette, renderer)
+    this.scene.environmentIntensity = 0.68
+    this.scene.add(new THREE.HemisphereLight(this.palette.hemiSky, this.palette.hemiGround, 1.25))
 
     this.sun = new THREE.DirectionalLight(this.palette.sun, this.palette.sunIntensity)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
+    this.sun.shadow.radius = 2
     const camera = this.sun.shadow.camera
     camera.left = camera.bottom = -48
     camera.right = camera.top = 48
@@ -219,9 +403,19 @@ export class World {
     this.scene.add(this.roadsideLights())
 
     const joinGaps = shortcutJoinGaps(track)
-    const asphalt = new THREE.MeshStandardMaterial({ map: asphaltTexture(), roughness: 0.94, metalness: 0.02 })
+    const roadRoughness = asphaltRoughnessTexture()
+    const asphalt = new THREE.MeshPhysicalMaterial({
+      map: asphaltTexture(),
+      roughnessMap: roadRoughness,
+      bumpMap: roadRoughness,
+      bumpScale: 0.024,
+      roughness: 0.82,
+      metalness: 0.045,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.72,
+    })
     const road = new THREE.Mesh(
-      strip(track, { from: -track.halfWidth, to: track.halfWidth, yFrom: 0.02, yTo: 0.02, uvLength: 9 }),
+      strip(track, { from: -track.halfWidth, to: track.halfWidth, yFrom: 0.02, yTo: 0.02, uvLength: 24 }),
       asphalt,
     )
     road.receiveShadow = true
@@ -281,7 +475,7 @@ export class World {
       const openPath = { samples: shortcut.samples, closed: false }
       const branchHalfWidth = shortcut.width / 2
       const branchRoad = new THREE.Mesh(strip(track, {
-        ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 9,
+        ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 24,
       }), asphalt)
       branchRoad.receiveShadow = true
       this.scene.add(branchRoad)
@@ -326,6 +520,11 @@ export class World {
     if (track.id === 'canyon-switchback') this.scene.add(this.canyonLandmarks())
     if (track.id === 'glacier-crown') this.scene.add(this.glacierLandmarks())
     this.updateSun(0, 0)
+    this.scene.traverse(object => {
+      if (object === this.sun || object === this.sun.target) return
+      object.updateMatrix()
+      object.matrixAutoUpdate = false
+    })
   }
 
   get start(): { x: number; z: number; yaw: number } {
@@ -560,38 +759,64 @@ export class World {
       water.position.set(x, -0.045, z)
       group.add(water)
     }
+    const palms: { x: number; y: number; z: number; yaw: number; height: number }[] = []
     for (let s = 20; s < this.track.length; s += 48) {
       for (const side of [-1, 1]) {
         const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 22 + Math.random() * 12))
         if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 13) continue
-        const palm = new THREE.Group()
-        palm.position.set(anchor.x, anchor.y, anchor.z)
-        palm.rotation.y = anchor.yaw
         const height = 6 + Math.random() * 2.5
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, height, 7), trunkMaterial)
-        trunk.position.y = height / 2
-        palm.add(trunk)
-        for (let frond = 0; frond < 7; frond += 1) {
-          const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 3.8), leafMaterial)
-          leaf.position.set(0, height - 0.2, 1.25)
-          leaf.rotation.y = frond * (Math.PI * 2 / 7)
-          leaf.rotation.x = -0.26
-          palm.add(leaf)
-        }
-        group.add(palm)
+        palms.push({ x: anchor.x, y: anchor.y, z: anchor.z, yaw: anchor.yaw, height })
       }
     }
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.34, 1, 7), trunkMaterial, palms.length)
+    const foliage = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.12, 3.8), leafMaterial, palms.length * 7)
+    const palmTransform = new THREE.Object3D()
+    const partTransform = new THREE.Object3D()
+    const trunkMatrix = new THREE.Matrix4()
+    let leafIndex = 0
+    for (let i = 0; i < palms.length; i += 1) {
+      const palm = palms[i]
+      palmTransform.position.set(palm.x, palm.y, palm.z)
+      palmTransform.rotation.set(0, palm.yaw, 0)
+      palmTransform.updateMatrix()
+
+      partTransform.position.set(0, palm.height / 2, 0)
+      partTransform.rotation.set(0, 0, 0)
+      partTransform.scale.set(1, palm.height, 1)
+      partTransform.updateMatrix()
+      trunkMatrix.multiplyMatrices(palmTransform.matrix, partTransform.matrix)
+      trunks.setMatrixAt(i, trunkMatrix)
+
+      partTransform.position.set(0, palm.height - 0.2, 1.25)
+      partTransform.rotation.x = -0.26
+      partTransform.scale.set(1, 1, 1)
+      for (let frond = 0; frond < 7; frond += 1) {
+        partTransform.rotation.y = frond * (Math.PI * 2 / 7)
+        partTransform.updateMatrix()
+        trunkMatrix.multiplyMatrices(palmTransform.matrix, partTransform.matrix)
+        foliage.setMatrixAt(leafIndex++, trunkMatrix)
+      }
+    }
+    trunks.instanceMatrix.needsUpdate = true
+    foliage.instanceMatrix.needsUpdate = true
+    trunks.computeBoundingBox()
+    trunks.computeBoundingSphere()
+    foliage.computeBoundingBox()
+    foliage.computeBoundingSphere()
+    group.add(trunks, foliage)
     return group
   }
 
   private cityLandmarks(): THREE.Group {
     const group = new THREE.Group()
-    const facades = ['#263b61', '#35294f', '#234c5b', '#503253'].map(color =>
-      new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0.28 }),
-    )
-    const neon = ['#38d6ff', '#f04fff', '#7cffd8'].map(color =>
-      new THREE.MeshBasicMaterial({ color, toneMapped: false }),
-    )
+    const bodies: { matrix: THREE.Matrix4; color: THREE.Color }[] = []
+    const stripes: { matrix: THREE.Matrix4; color: THREE.Color }[] = []
+    const roofs: { matrix: THREE.Matrix4; color: THREE.Color }[] = []
+    const facades = ['#263b61', '#35294f', '#234c5b', '#503253']
+    const neon = ['#38d6ff', '#f04fff', '#7cffd8']
+    const buildingTransform = new THREE.Object3D()
+    const partTransform = new THREE.Object3D()
+    const matrix = new THREE.Matrix4()
     for (let s = 16, i = 0; s < this.track.length; s += 42, i += 1) {
       for (const side of [-1, 1]) {
         const offset = side * (this.track.halfWidth + 24 + (i % 3) * 5)
@@ -599,21 +824,65 @@ export class World {
         if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 14) continue
         const height = 13 + ((i * 17 + (side > 0 ? 5 : 0)) % 23)
         const depth = 8 + (i % 3) * 3
-        const building = new THREE.Group()
-        building.position.set(anchor.x, anchor.y, anchor.z)
-        building.rotation.y = anchor.yaw
-        const body = new THREE.Mesh(new THREE.BoxGeometry(8 + (i % 2) * 3, height, depth), facades[i % facades.length])
-        body.position.y = height / 2
-        body.castShadow = true
-        building.add(body)
-        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.34, height * 0.72, 0.12), neon[i % neon.length])
-        stripe.position.set(side * 2.2, height * 0.56, depth / 2 + 0.08)
-        building.add(stripe)
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.35, depth + 0.4), neon[(i + 1) % neon.length])
-        roof.position.y = height + 0.2
-        building.add(roof)
-        group.add(building)
+        buildingTransform.position.set(anchor.x, anchor.y, anchor.z)
+        buildingTransform.rotation.set(0, anchor.yaw, 0)
+        buildingTransform.scale.set(1, 1, 1)
+        buildingTransform.updateMatrix()
+
+        partTransform.position.set(0, height / 2, 0)
+        partTransform.rotation.set(0, 0, 0)
+        partTransform.scale.set(8 + (i % 2) * 3, height, depth)
+        partTransform.updateMatrix()
+        matrix.multiplyMatrices(buildingTransform.matrix, partTransform.matrix)
+        bodies.push({ matrix: matrix.clone(), color: new THREE.Color(facades[i % facades.length]) })
+
+        partTransform.position.set(side * 2.2, height * 0.56, depth / 2 + 0.08)
+        partTransform.scale.set(0.34, height * 0.72, 0.12)
+        partTransform.updateMatrix()
+        matrix.multiplyMatrices(buildingTransform.matrix, partTransform.matrix)
+        stripes.push({ matrix: matrix.clone(), color: new THREE.Color(neon[i % neon.length]) })
+
+        partTransform.position.set(0, height + 0.2, 0)
+        partTransform.scale.set(8.5, 0.35, depth + 0.4)
+        partTransform.updateMatrix()
+        matrix.multiplyMatrices(buildingTransform.matrix, partTransform.matrix)
+        roofs.push({ matrix: matrix.clone(), color: new THREE.Color(neon[(i + 1) % neon.length]) })
       }
+    }
+    const bodyMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0.28 }),
+      bodies.length,
+    )
+    const stripeMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }),
+      stripes.length,
+    )
+    const roofMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }),
+      roofs.length,
+    )
+    for (let i = 0; i < bodies.length; i += 1) {
+      bodyMesh.setMatrixAt(i, bodies[i].matrix)
+      bodyMesh.setColorAt(i, bodies[i].color)
+      stripeMesh.setMatrixAt(i, stripes[i].matrix)
+      stripeMesh.setColorAt(i, stripes[i].color)
+      roofMesh.setMatrixAt(i, roofs[i].matrix)
+      roofMesh.setColorAt(i, roofs[i].color)
+    }
+    bodyMesh.instanceMatrix.needsUpdate = true
+    stripeMesh.instanceMatrix.needsUpdate = true
+    roofMesh.instanceMatrix.needsUpdate = true
+    if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true
+    if (stripeMesh.instanceColor) stripeMesh.instanceColor.needsUpdate = true
+    if (roofMesh.instanceColor) roofMesh.instanceColor.needsUpdate = true
+    bodyMesh.castShadow = true
+    for (const mesh of [bodyMesh, stripeMesh, roofMesh]) {
+      mesh.computeBoundingBox()
+      mesh.computeBoundingSphere()
+      group.add(mesh)
     }
     return group
   }
@@ -693,9 +962,27 @@ export class World {
     const group = new THREE.Group()
     const craneMaterial = new THREE.MeshStandardMaterial({ color: '#e7a63d', roughness: 0.7, metalness: 0.25, flatShading: true })
     const darkMaterial = new THREE.MeshStandardMaterial({ color: '#243448', roughness: 0.82, metalness: 0.2 })
-    const containerMaterials = ['#d9544d', '#e6a83e', '#347e91', '#647d52'].map(color =>
-      new THREE.MeshStandardMaterial({ color, roughness: 0.88, metalness: 0.08, flatShading: true }),
-    )
+    const containerMaterials = ['#d9544d', '#e6a83e', '#347e91', '#647d52'].map((color, index) => {
+      const seed = 2081 + index * 97
+      const paintMap = createContainerPaintTexture({
+        color,
+        containerNumber: `BLXU ${204817 + index * 113}`,
+        accentColor: ['#efc957', '#f1eee0', '#b8eced', '#d9e4ba'][index],
+        seed,
+      })
+      const { roughnessMap, normalMap } = createContainerSurfaceMaps(seed, 512)
+      const sideMaterial = new THREE.MeshStandardMaterial({
+        map: paintMap,
+        roughnessMap,
+        normalMap,
+        normalScale: new THREE.Vector2(0.42, 0.42),
+        roughness: 0.8,
+        metalness: 0.18,
+      })
+      const plainMaterial = new THREE.MeshStandardMaterial({ color, roughness: 0.86, metalness: 0.12 })
+      // BoxGeometry groups 0/1 are the ±X faces, the long sides for this container orientation.
+      return [sideMaterial, sideMaterial, plainMaterial, plainMaterial, plainMaterial, plainMaterial]
+    })
     const containerGeometry = new THREE.BoxGeometry(4.4, 2.7, 10.5)
     const cranePoints = [0.16, 0.48, 0.78]
 

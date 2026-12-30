@@ -4,16 +4,25 @@ import type { Input } from '../engine/input'
 import type { Quality, SaveData, SaveStore } from '../engine/save'
 import { SEAT_COLORS } from '../game/carView'
 import { MAX_BOOST_SLOTS } from '../game/localCar'
+import type { Track } from '../game/track'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, writeVehiclePreference, type VehicleId } from '../game/vehicles'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 
 export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results'
 /** Connection status shown before the first snapshot or when the service is not usable. */
-export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'online'
+export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'room-not-found' | 'room-exists' | 'online'
+
+export type HudMapView = {
+  track: Track
+  localSeat: Seat | null
+  players: Record<Seat, { x: number; z: number; yaw: number } | null>
+}
 
 export type UiActions = {
-  play(room: string): void
+  play(room: string, action?: 'auto' | 'room:create' | 'room:join'): void
+  ready(ready: boolean): void
+  startRace(): void
   timeAttack(trackId: string): void
   vehicle(id: VehicleId): void
   /** Open or close the in-match menu. The race keeps running on the server either way. */
@@ -42,6 +51,8 @@ export type HudView = {
   boostSlots: number
   drifting: boolean
   boosting: boolean
+  net: { rttMs: number; packetGapMs: number; packets: number }
+  map: HudMapView
 }
 
 const ICON = {
@@ -79,6 +90,9 @@ export class Ui {
   private copiedUntil = 0
   private selectedTrackId = ''
   private selectedVehicleId: VehicleId
+  private miniMapTrackId = ''
+  private miniMapBounds: { cx: number; cz: number; size: number } | null = null
+  private miniMapLast = 0
 
   constructor(
     private readonly i18n: I18n,
@@ -179,12 +193,68 @@ export class Ui {
 
   // ─── HUD ────────────────────────────────────────────────────────────────
 
+  private mapCoordinate(x: number, z: number): [number, number] {
+    const bounds = this.miniMapBounds!
+    const scale = 82 / bounds.size
+    return [50 + (x - bounds.cx) * scale, 50 - (z - bounds.cz) * scale]
+  }
+
+  private updateMiniMap(map: HudMapView): void {
+    const screen = this.q<HTMLElement>('.screen-hud')
+    screen.dataset.trackTheme = map.track.id === 'neon-jetty' ? 'cyberpunk' : 'circuit'
+    const samples = map.track.samples
+    if (map.track.id !== this.miniMapTrackId || !this.miniMapBounds) {
+      let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity
+      for (const point of samples) {
+        minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x)
+        minZ = Math.min(minZ, point.z); maxZ = Math.max(maxZ, point.z)
+      }
+      this.miniMapBounds = { cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, size: Math.max(maxX - minX, maxZ - minZ, 1) }
+      const stride = Math.max(1, Math.ceil(samples.length / 220))
+      let path = ''
+      for (let i = 0; i < samples.length; i += stride) {
+        const [x, y] = this.mapCoordinate(samples[i].x, samples[i].z)
+        path += `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)} `
+      }
+      path += 'Z'
+      this.root.querySelector<SVGPathElement>('.minimap-track')!.setAttribute('d', path)
+      const shortcuts = this.root.querySelector<SVGGElement>('.minimap-shortcuts')!
+      const shortcutPaths = map.track.shortcuts.map(shortcut => {
+        const element = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+        let d = ''
+        const gap = Math.max(1, Math.ceil(shortcut.samples.length / 80))
+        for (let i = 0; i < shortcut.samples.length; i += gap) {
+          const [x, y] = this.mapCoordinate(shortcut.samples[i].x, shortcut.samples[i].z)
+          d += `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)} `
+        }
+        element.setAttribute('d', d)
+        element.setAttribute('class', 'minimap-shortcut')
+        return element
+      })
+      shortcuts.replaceChildren(...shortcutPaths)
+      this.miniMapTrackId = map.track.id
+    }
+
+    const placeMarker = (selector: string, pose: { x: number; z: number; yaw: number } | null) => {
+      const marker = this.root.querySelector<SVGGElement>(selector)!
+      marker.style.display = pose ? '' : 'none'
+      if (!pose) return
+      const [x, y] = this.mapCoordinate(pose.x, pose.z)
+      marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(pose.yaw * 180 / Math.PI).toFixed(1)})`)
+    }
+    for (const seat of SEATS) placeMarker(`.map-seat-${seat}`, map.players[seat])
+    this.q<HTMLElement>('.hud-minimap').dataset.localSeat = map.localSeat ?? ''
+  }
+
   updateHud(view: HudView): void {
     const { role, state } = view
     const t = (key: string, vars?: Record<string, string | number>) => this.i18n.t(key, vars)
-    const name = (seat: Seat) => t(seat === role ? 'hud.you' : `hud.${seat}`)
+      const name = (seat: Seat) => t(seat === role ? 'hud.you' : `hud.${seat}`)
     const timeAttack = view.mode === 'time-attack'
-    this.q<HTMLElement>('.screen-hud').dataset.mode = view.mode
+    const hud = this.q<HTMLElement>('.screen-hud')
+    hud.dataset.mode = view.mode
+    hud.dataset.drifting = String(view.drifting)
+    hud.dataset.boosting = String(view.boosting)
     this.set('room', timeAttack ? t('hud.timeAttack') : t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
@@ -202,7 +272,15 @@ export class Ui {
     })
     this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
     this.set('speed', String(Math.round(view.speed)))
-    this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${Math.min(1, view.speed / 180)})`
+    const speedRatio = Math.min(1, view.speed / 180)
+    this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${speedRatio})`
+    this.root.querySelector<SVGPathElement>('.speed-arc-fill')!.style.strokeDashoffset = String(107 * (1 - speedRatio))
+    this.q<HTMLElement>('.hud-speed').dataset.speedZone = speedRatio > 0.82 ? 'red' : speedRatio > 0.52 ? 'yellow' : 'cyan'
+    this.set('gear', String(Math.min(6, Math.max(1, Math.floor(view.speed / 34) + 1))))
+    if (performance.now() - this.miniMapLast >= 80) {
+      this.updateMiniMap(view.map)
+      this.miniMapLast = performance.now()
+    }
 
     for (const seat of SEATS) {
       this.set(`name-${seat}`, name(seat))
@@ -212,6 +290,19 @@ export class Ui {
       row.classList.toggle('is-away', !!value && !value.connected)
       row.classList.toggle('is-finished', !!value && value.finished)
     }
+    const controls = this.q<HTMLElement>('.hud-room-controls')
+    const lobby = !timeAttack && view.status === 'online' && state?.phase === 'waiting' && role !== 'spectator'
+    controls.classList.toggle('is-hidden', !lobby)
+    const ready = state?.seats[role as Seat]?.ready ?? false
+    const readyButton = this.q<HTMLButtonElement>('[data-action="ready"]')
+    readyButton.dataset.ready = String(ready)
+    readyButton.textContent = t(ready ? 'room.unready' : 'room.ready')
+    const connected = state ? SEATS.filter(seat => state.seats[seat].connected) : []
+    const allReady = connected.length >= 2 && connected.every(seat => state!.seats[seat].ready)
+    const startButton = this.q<HTMLButtonElement>('[data-action="start-race"]')
+    startButton.classList.toggle('is-hidden', !lobby || state?.host !== role)
+    startButton.disabled = !allReady
+    this.q<HTMLElement>('.hud-debug').textContent = `RTT ${view.net.rttMs < 0 ? '—' : Math.round(view.net.rttMs)} ms · Δ ${view.net.packetGapMs < 0 ? '—' : Math.round(view.net.packetGapMs)} ms · RX ${view.net.packets}`
     this.q('.hud-status').dataset.status = timeAttack ? 'live' : view.status === 'online' ? (state?.phase ?? 'waiting') : 'offline'
 
     let banner = ''
@@ -235,6 +326,9 @@ export class Ui {
     this.set('banner', banner)
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '')
+    const arcadeText = view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
+    this.set('arcade-pop', arcadeText)
+    this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
     const showHint = timeAttack || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.q('.hint').classList.toggle('is-active', showHint)
   }
@@ -263,6 +357,12 @@ export class Ui {
       b.setAttribute('aria-pressed', String(b.dataset.value === current))
     }
     for (const r of this.qa<HTMLInputElement>('input[type="range"]')) r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
+    const muteButton = this.q<HTMLButtonElement>('.audio-toggle')
+    const muteLabel = this.i18n.t(d.muted ? 'audio.unmute' : 'audio.mute')
+    muteButton.classList.toggle('is-muted', d.muted)
+    muteButton.setAttribute('aria-pressed', String(d.muted))
+    muteButton.setAttribute('aria-label', muteLabel)
+    muteButton.title = muteLabel
     this.translate()
   }
 
@@ -287,7 +387,16 @@ export class Ui {
       return
     }
     switch (target.dataset.action) {
-      case 'play': this.play(); break
+      case 'audio-mute':
+        this.actions.settings({ muted: !this.save.data.muted })
+        this.refreshSettings()
+        this.audio.play('ui')
+        break
+      case 'play': this.play('auto'); break
+      case 'room-create': this.play('room:create'); break
+      case 'room-join': this.play('room:join'); break
+      case 'ready': this.actions.ready(target.dataset.ready !== 'true'); break
+      case 'start-race': this.actions.startRace(); break
       case 'time-attack': this.actions.timeAttack(this.selectedTrackId); break
       case 'retry': this.actions.timeAttack(this.selectedTrackId); break
       case 'menu': this.actions.menu(true); break
@@ -299,13 +408,15 @@ export class Ui {
     }
   }
 
-  private play(): void {
+  private play(action: 'auto' | 'room:create' | 'room:join' = 'auto'): void {
     const field = this.q<HTMLInputElement>('.room-input')
     const room = sanitizeRoom(field.value)
     field.value = room
-    field.classList.toggle('is-invalid', room.length > 0 && room.length < 4)
-    if (room.length > 0 && room.length < 4) return
-    this.actions.play(room)
+    const invalid = (room.length > 0 && room.length < 4) || (action === 'room:join' && room.length < 4)
+    field.classList.toggle('is-invalid', invalid)
+    field.setAttribute('aria-invalid', String(invalid))
+    if (invalid) { field.focus(); return }
+    this.actions.play(room, action)
   }
 
   private onInput(e: Event): void {
@@ -328,6 +439,7 @@ export class Ui {
     if (el.matches('.room-input')) {
       el.value = sanitizeRoom(el.value)
       el.classList.remove('is-invalid')
+      el.setAttribute('aria-invalid', 'false')
       return
     }
     if (el.type !== 'range') return
@@ -336,12 +448,17 @@ export class Ui {
   }
 
   private onKey(e: KeyboardEvent): void {
+    if (e.code === 'F3') {
+      e.preventDefault()
+      this.root.querySelector<HTMLElement>('.screen-hud')?.classList.toggle('show-net-debug')
+      return
+    }
     if (this.screen === 'hud' || this.screen === 'boot') return
     if ((e.target as HTMLElement).matches('.track-select, .vehicle-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
     const typing = (e.target as HTMLElement).matches?.('input[type="text"]')
     if (typing && e.code === 'Enter' && this.screen === 'title') {
       e.preventDefault()
-      this.play()
+      this.play((e.target as HTMLInputElement).value ? 'room:join' : 'room:create')
       return
     }
     if ((e.code === 'Escape' || (e.code === 'Backspace' && !typing)) && this.screen !== 'title') {
@@ -520,9 +637,10 @@ export class Ui {
       <h1 class="logo-text" data-i18n="game.title"></h1>
     </div>
     <p class="tagline" data-i18n="game.tagline"></p>
-    <label class="room-row"><span data-i18n="menu.room"></span>
-      <input data-nav class="room-input" type="text" maxlength="8" autocomplete="off" spellcheck="false" autocapitalize="characters" data-i18n-placeholder="menu.room.placeholder">
+    <label class="room-row" id="room-code-label"><span data-i18n="menu.room"></span>
+      <input data-nav class="room-input" id="room-code" type="text" maxlength="8" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" inputmode="text" aria-labelledby="room-code-label" aria-describedby="room-code-help" aria-invalid="false" data-i18n-placeholder="menu.room.placeholder">
     </label>
+    <p class="room-help" id="room-code-help" data-i18n="menu.room.help"></p>
     <div class="vehicle-picker">
       <label id="vehicle-select-label" for="vehicle-select" data-i18n="menu.vehicle"></label>
       <select data-nav class="vehicle-select" id="vehicle-select" aria-labelledby="vehicle-select-label"></select>
@@ -534,7 +652,8 @@ export class Ui {
       <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span></div>
     </div>
     <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="play"><span data-i18n="menu.play"></span></button>
+      <button data-nav class="btn btn-primary" data-action="room-create"><span data-i18n="menu.createRoom"></span></button>
+      <button data-nav class="btn" data-action="room-join"><span data-i18n="menu.joinRoom"></span></button>
       <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
       <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
     </nav>
@@ -576,11 +695,31 @@ export class Ui {
     <button class="hud-pause" data-action="menu" data-i18n-label="menu.title">${ICON.menu}</button>
   </div>
   <div class="hud-standings">${SEATS.map(driver).join('')}</div>
-  <div class="hud-speed"><b data-slot="speed">0</b><span data-i18n="hud.speed"></span><div class="speed-bar"><i class="speed-fill"></i></div></div>
+  <div class="hud-minimap" aria-label="Track minimap">
+    <svg viewBox="0 0 100 100" role="img" aria-hidden="true">
+      <path class="minimap-track" d=""></path><g class="minimap-shortcuts"></g>
+      ${SEATS.map(seat => `<g class="map-seat-${seat}" style="display:none" fill="${SEAT_COLORS[seat]}"><circle r="2.4"></circle></g>`).join('')}
+    </svg><span class="minimap-label">TRACK</span>
+  </div>
+  <div class="hud-room-controls">
+    <button data-action="ready" data-ready="false" class="btn btn-small" data-i18n="room.ready"></button>
+    <button data-action="start-race" class="btn btn-small btn-primary" data-i18n="room.start"></button>
+  </div>
+  <div class="hud-debug" aria-live="polite"></div>
+  <div class="hud-speed" data-speed-zone="cyan">
+    <svg class="speed-arc" viewBox="0 0 100 88" aria-hidden="true">
+      <defs><linearGradient id="speedArcGradient" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#00f0ff"/><stop offset="52%" stop-color="#ffd84a"/><stop offset="100%" stop-color="#ff365f"/></linearGradient></defs>
+      <path class="speed-arc-track" d="M14 76 A36 36 0 0 1 86 76"></path>
+      <path class="speed-arc-fill" d="M14 76 A36 36 0 0 1 86 76" pathLength="107" stroke-dasharray="107 107" stroke-dashoffset="107"></path>
+    </svg>
+    <div class="speed-reading"><b data-slot="speed">0</b><span class="gear-badge"><small>G</small><b data-slot="gear">1</b></span></div>
+    <span data-i18n="hud.speed"></span><div class="speed-bar"><i class="speed-fill"></i></div>
+  </div>
   <div class="hud-drift" data-state="idle"><b data-slot="drift-label"></b><div class="boost-slots" aria-label="">
     ${Array.from({ length: MAX_BOOST_SLOTS }, () => '<span class="boost-slot"><i></i></span>').join('')}<b data-slot="boost-count">0/3</b>
   </div><i><span class="drift-fill"></span></i></div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
+  <div class="hud-arcade-pop"><span data-slot="arcade-pop"></span></div>
   <div class="hint"><span></span></div>
 </section>
 
@@ -616,6 +755,11 @@ export class Ui {
     <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>
   </div>
   <footer class="bottom-bar"><div class="prompts"></div></footer>
-</section>`
+</section>
+
+<button class="audio-toggle" type="button" data-action="audio-mute" aria-pressed="false" aria-label="소리 끄기" title="소리 끄기">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path class="audio-waves" d="M16 9a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path class="audio-mute-mark" d="m16 9 5 6m0-6-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  <span class="audio-sr-only">소리 끄기</span>
+</button>`
   }
 }

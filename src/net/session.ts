@@ -44,6 +44,6 @@ export function storeResume(room: string, endpoint: string, token: string): void
   }
 }
 
-export function socketUrl(endpoint: string, room: string, resume: string): string {
-  return `${endpoint}?room=${encodeURIComponent(room)}${resume ? `&resume=${encodeURIComponent(resume)}` : ''}`
+export function socketUrl(endpoint: string, room: string, resume: string, action: 'auto' | 'room:create' | 'room:join' = 'auto'): string {
+  return `${endpoint}?room=${encodeURIComponent(room)}&action=${encodeURIComponent(action)}${resume ? `&resume=${encodeURIComponent(resume)}` : ''}`
 }

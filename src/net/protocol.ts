@@ -1,18 +1,17 @@
 /**
  * Wire format shared with `server/authoritative_server.mjs`.
- *
- * Each client simulates its own car and publishes a `pose`; the server relays poses, owns rooms,
- * seats, phases and the race clock, validates checkpoint order and decides the finishing order.
- * The client validates everything it receives before the game reads it.
+ * Clients simulate their own cars immediately. The server owns rooms, readiness, race phases,
+ * checkpoint/lap progress and ranks, and emits fixed-rate timestamped vehicle snapshots.
  */
-export const BUILD = 'brakeline-v2'
+export const BUILD = 'brakeline-v3'
 export const MAX_MESSAGE_BYTES = 4096
+export const MAX_PLAYERS = 4
 
-export type Seat = 'p1' | 'p2'
+export type Seat = 'p1' | 'p2' | 'p3' | 'p4'
 export type Role = Seat | 'spectator'
 export type VehicleId = 'kart' | 'bike' | 'atv'
 export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
-/** `start`: the race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: the race is over. */
+/** `start`: race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: round ended. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
 
 export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[] }
@@ -36,30 +35,42 @@ export type Point = { x: number; z: number }
 export type GridPoint = Point & { yaw: number }
 export type SeatState = {
   connected: boolean
+  ready: boolean
   playing: boolean
-  /** Current lap number: 0 before the start line, then 1, 2, 3, 4 = finished. */
+  /** Current lap number: 0 before the start line, then 1..laps+1 = finished. */
   lap: number
   /** Last checkpoint reached, `0..checkpoints-1`. Starts at the last one so the line is next. */
   cp: number
   finished: boolean
-  /** 1 = winner; 0 while unfinished. */
+  /** Server-computed live/final place; 1 = leader. */
   place: number
-  /** Finish time in milliseconds from the race start; 0 until finished. */
+  /** Finish time in milliseconds from race start; 0 until finished. */
   time_ms: number
 }
 
+export type ResumePose = {
+  x: number; z: number; vx: number; vz: number; yaw: number
+  steer: number; throttle: number; brake: number; drifting: boolean; boosting: boolean; vehicle: VehicleId
+}
 export type Welcome = {
   type: 'welcome'
   marker: string
   room: string
   role: Role
+  host: Seat | null
+  max_players: number
   resume_token: string
   rules: Rules
   grid: Record<Seat, GridPoint>
-  /** The seat's validated progress, so a reconnect mid-race keeps its laps. */
+  round: number
+  phase: Phase
+  resumed: boolean
+  /** The seat's server-validated progress, so a reconnect keeps its laps. */
   progress: { lap: number; cp: number }
+  /** Last accepted state for a returning driver; null for a new seat or spectator. */
+  resume_pose: ResumePose | null
 }
-/** Room state. The server sends it only when something changes; `event.seq` identifies each event once. */
+/** Room state is sent when lobby/race state changes. `event.seq` identifies each event once. */
 export type RoomState = {
   type: 'room'
   marker: string
@@ -68,18 +79,18 @@ export type RoomState = {
   round: number
   phase: Phase
   phase_ends_in_ms: number
-  /** Time since the race went live, in milliseconds; 0 outside a live race. */
   race_elapsed_ms: number
+  host: Seat | null
+  max_players: number
   seats: Record<Seat, SeatState>
   winner: Seat | ''
   event: { seq: number; kind: EventKind; seat: Seat | '' }
 }
-/** A car's own report. `lat` is that client's one-way latency estimate in milliseconds. */
+/** Input pose: accepted only from its owner's active seat and only for the current round. */
 export type Pose = {
   type: 'pose'
   marker: string
   room: string
-  seat: Seat
   round: number
   seq: number
   x: number
@@ -90,20 +101,48 @@ export type Pose = {
   lap: number
   cp: number
   lat: number
-  /** Cosmetic only: lets other clients render the exhaust effect while this car boosts. */
-  boosting?: boolean
-  /** Cosmetic only; every vehicle uses the same race physics. */
-  vehicle?: VehicleId
+  steer: number
+  throttle: number
+  brake: number
+  drifting: boolean
+  boosting: boolean
+  vehicle: VehicleId
 }
-export type Impact = { type: 'impact'; marker: string; room: string; round: number; id: number; cars: Record<Seat, { dx: number; dz: number; dvx: number; dvz: number }> }
-export type Pong = { type: 'pong'; marker: string; room: string; t: number }
-export type ServiceError = { type: 'error'; marker: string; room: string; code: 'invalid_message' }
-export type Message = Welcome | RoomState | Pose | Impact | Pong | ServiceError
+/** One server-authored car sample in a fixed room snapshot. */
+export type SnapshotCar = ResumePose & {
+  seat: Seat
+  seq: number
+  lap: number
+  cp: number
+  lat: number
+  place: number
+}
+export type Snapshot = {
+  type: 'snapshot'
+  marker: string
+  room: string
+  frame: number
+  round: number
+  server_time_ms: number
+  cars: Record<Seat, SnapshotCar | null>
+}
+export type CollisionImpulse = { vx: number; vz: number; yaw: number; roll: number }
+export type CollisionOffset = { x: number; z: number }
+export type RaceCollision = {
+  type: 'race:collision'; marker: string; room: string; round: number; collisionId: string; serverTime: number
+  carAId: Seat; carBId: Seat; contactPoint: Point; impulseA: CollisionImpulse; impulseB: CollisionImpulse
+  separationA: CollisionOffset; separationB: CollisionOffset; severity: number
+}
+export type Pong = { type: 'pong'; marker: string; room: string; t: number; server_time_ms: number }
+export type ErrorCode = 'invalid_message' | 'room_exists' | 'room_not_found' | 'not_host' | 'not_ready' | 'room_locked'
+export type ServiceError = { type: 'error'; marker: string; room: string; code: ErrorCode }
+export type Message = Welcome | RoomState | Pose | Snapshot | RaceCollision | Pong | ServiceError
 
-export const SEATS: readonly Seat[] = ['p1', 'p2']
+export const SEATS: readonly Seat[] = ['p1', 'p2', 'p3', 'p4']
 const PHASES: readonly string[] = ['waiting', 'countdown', 'live', 'finished']
 const EVENTS: readonly string[] = ['', 'start', 'lap', 'finish', 'race']
-const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'impact', 'pong', 'error']
+const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'snapshot', 'race:collision', 'pong', 'error']
+const ERROR_CODES: readonly string[] = ['invalid_message', 'room_exists', 'room_not_found', 'not_host', 'not_ready', 'room_locked']
 const VEHICLE_IDS: readonly string[] = ['kart', 'bike', 'atv']
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const WORLD_LIMIT = 500
@@ -116,6 +155,8 @@ const isNumber = (value: unknown): value is number => typeof value === 'number' 
 const isUint = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 const within = (value: unknown, limit: number): value is number => isNumber(value) && Math.abs(value) <= limit
 const isSeat = (value: unknown): value is Seat => SEATS.includes(value as Seat)
+const isPhase = (value: unknown): value is Phase => PHASES.includes(value as string)
+const isVehicle = (value: unknown): value is VehicleId => VEHICLE_IDS.includes(value as string)
 
 export function validRoom(value: string): boolean {
   return /^[A-Z0-9]{4,8}$/.test(value)
@@ -183,55 +224,90 @@ function validGrid(raw: unknown): raw is Record<Seat, GridPoint> {
   })
 }
 
+function validProgress(raw: unknown, checkpoints: number): raw is { lap: number; cp: number } {
+  return isObject(raw) && isUint(raw.lap) && raw.lap <= 99 && isUint(raw.cp) && raw.cp < checkpoints
+}
+
+function validResumePose(raw: unknown): raw is ResumePose {
+  return isObject(raw)
+    && within(raw.x, WORLD_LIMIT) && within(raw.z, WORLD_LIMIT) && within(raw.vx, SPEED_LIMIT) && within(raw.vz, SPEED_LIMIT)
+    && within(raw.yaw, 20) && within(raw.steer, 1) && within(raw.throttle, 1) && raw.throttle >= 0
+    && within(raw.brake, 1) && raw.brake >= 0
+    && typeof raw.drifting === 'boolean' && typeof raw.boosting === 'boolean' && isVehicle(raw.vehicle)
+}
+
 function validSeat(raw: unknown, checkpoints: number): raw is SeatState {
   return isObject(raw)
     && typeof raw.connected === 'boolean'
+    && typeof raw.ready === 'boolean'
     && typeof raw.playing === 'boolean'
     && typeof raw.finished === 'boolean'
     && isUint(raw.lap) && raw.lap <= 99
     && isUint(raw.cp) && raw.cp < checkpoints
-    && isUint(raw.place) && raw.place <= SEATS.length
+    && isUint(raw.place) && raw.place <= MAX_PLAYERS
     && isUint(raw.time_ms) && raw.time_ms <= 86_400_000
 }
 
+function validSnapshotCar(raw: unknown): raw is SnapshotCar {
+  return isObject(raw) && isSeat(raw.seat) && isUint(raw.seq)
+    && within(raw.x, WORLD_LIMIT) && within(raw.z, WORLD_LIMIT) && within(raw.vx, SPEED_LIMIT) && within(raw.vz, SPEED_LIMIT)
+    && within(raw.yaw, 20) && isUint(raw.lap) && raw.lap <= 99 && isUint(raw.cp) && raw.cp <= 31
+    && isUint(raw.lat) && raw.lat <= MAX_LATENCY_MS && within(raw.steer, 1)
+    && within(raw.throttle, 1) && raw.throttle >= 0 && within(raw.brake, 1) && raw.brake >= 0
+    && typeof raw.drifting === 'boolean' && typeof raw.boosting === 'boolean'
+    && isVehicle(raw.vehicle) && isUint(raw.place) && raw.place <= MAX_PLAYERS
+}
+
 /**
- * Returns a message only when every field the game reads is present and bounded. `lastSeq` keeps
- * out-of-order room states out; poses are ordered per seat by the game.
+ * Returns a message only when every field read by the game is present and bounded. `lastSeq` keeps
+ * out-of-order room states out. Snapshot frame ordering is checked by the receiver.
  */
 export function decode(text: string, room: string, lastSeq: number): Message | null {
   const raw = parseEnvelope(text)
   if (!raw || raw.marker !== BUILD || raw.room !== room) return null
-  if (raw.type === 'error') return raw.code === 'invalid_message' ? (raw as ServiceError) : null
-  if (raw.type === 'pong') return isUint(raw.t) ? (raw as Pong) : null
+  if (raw.type === 'error') return ERROR_CODES.includes(raw.code as string) ? (raw as ServiceError) : null
+  if (raw.type === 'pong') return isUint(raw.t) && isUint(raw.server_time_ms) ? (raw as Pong) : null
   if (raw.type === 'welcome') {
     if (!(isSeat(raw.role) || raw.role === 'spectator') || typeof raw.resume_token !== 'string') return null
     if (raw.resume_token.length > 128 || (raw.role !== 'spectator' && raw.resume_token.length < 16)) return null
+    if (!(raw.host === null || isSeat(raw.host)) || raw.max_players !== MAX_PLAYERS || !isUint(raw.round) || !isPhase(raw.phase) || typeof raw.resumed !== 'boolean') return null
     const progress = raw.progress
-    const validProgress = isObject(progress) && isUint(progress.lap) && progress.lap <= 99 && isUint(progress.cp) && progress.cp <= 31
-    return validRules(raw.rules) && validGrid(raw.grid) && validProgress ? (raw as Welcome) : null
+    const resumePose = raw.resume_pose
+    const validPose = resumePose === null || validResumePose(resumePose)
+    return validRules(raw.rules) && validGrid(raw.grid) && validProgress(progress, raw.rules.track.checkpoints) && validPose
+      ? (raw as Welcome) : null
   }
   if (raw.type === 'pose') {
-    const valid = isSeat(raw.seat) && isUint(raw.round) && isUint(raw.seq)
+    const valid = isUint(raw.round) && isUint(raw.seq)
       && within(raw.x, WORLD_LIMIT) && within(raw.z, WORLD_LIMIT) && within(raw.vx, SPEED_LIMIT) && within(raw.vz, SPEED_LIMIT)
       && within(raw.yaw, 20) && isUint(raw.lap) && raw.lap <= 99 && isUint(raw.cp) && raw.cp <= 31
-      && isUint(raw.lat) && raw.lat <= MAX_LATENCY_MS
-      && (raw.boosting === undefined || typeof raw.boosting === 'boolean')
-      && (raw.vehicle === undefined || VEHICLE_IDS.includes(raw.vehicle as string))
+      && isUint(raw.lat) && raw.lat <= MAX_LATENCY_MS && within(raw.steer, 1)
+      && within(raw.throttle, 1) && raw.throttle >= 0 && within(raw.brake, 1) && raw.brake >= 0
+      && typeof raw.drifting === 'boolean' && typeof raw.boosting === 'boolean' && isVehicle(raw.vehicle)
     return valid ? (raw as Pose) : null
   }
-  if (raw.type === 'impact') {
+  if (raw.type === 'snapshot') {
     const cars = raw.cars
-    const valid = isUint(raw.round) && isUint(raw.id) && isObject(cars) && SEATS.every(seat => {
-      const delta = cars[seat]
-      return isObject(delta) && within(delta.dx, 10) && within(delta.dz, 10) && within(delta.dvx, 50) && within(delta.dvz, 50)
-    })
-    return valid ? (raw as Impact) : null
+    const valid = isUint(raw.frame) && isUint(raw.round) && isUint(raw.server_time_ms) && isObject(cars)
+      && SEATS.every(seat => cars[seat] === null || validSnapshotCar(cars[seat]))
+    return valid ? (raw as Snapshot) : null
   }
-  if (!isUint(raw.seq) || raw.seq <= lastSeq || !isUint(raw.round) || !PHASES.includes(raw.phase as string) || !isUint(raw.phase_ends_in_ms)) return null
-  if (!isUint(raw.race_elapsed_ms) || raw.race_elapsed_ms > 86_400_000) return null
+  if (raw.type === 'race:collision') {
+    const validImpulse = (value: unknown) => isObject(value)
+      && within(value.vx, 50) && within(value.vz, 50) && within(value.yaw, 2) && within(value.roll, 2)
+    const validOffset = (value: unknown) => isObject(value) && within(value.x, 10) && within(value.z, 10)
+    const valid = isUint(raw.round) && typeof raw.collisionId === 'string' && raw.collisionId.length > 0 && raw.collisionId.length <= 64
+      && isUint(raw.serverTime) && isSeat(raw.carAId) && isSeat(raw.carBId) && raw.carAId !== raw.carBId
+      && isObject(raw.contactPoint) && within(raw.contactPoint.x, WORLD_LIMIT) && within(raw.contactPoint.z, WORLD_LIMIT)
+      && validImpulse(raw.impulseA) && validImpulse(raw.impulseB)
+      && validOffset(raw.separationA) && validOffset(raw.separationB)
+      && within(raw.severity, 1) && raw.severity >= 0
+    return valid ? (raw as RaceCollision) : null
+  }
+  if (!isUint(raw.seq) || raw.seq <= lastSeq || !isUint(raw.round) || !isPhase(raw.phase) || !isUint(raw.phase_ends_in_ms)) return null
+  if (!isUint(raw.race_elapsed_ms) || raw.race_elapsed_ms > 86_400_000 || !(raw.host === null || isSeat(raw.host)) || raw.max_players !== MAX_PLAYERS) return null
   const { seats, event } = raw
   if (!isObject(seats) || !isObject(event)) return null
-  // The checkpoint count is validated by the welcome rules; seats only need to stay bounded.
   if (!SEATS.every(seat => validSeat(seats[seat], 32))) return null
   if (!(raw.winner === '' || isSeat(raw.winner)) || !isUint(event.seq) || !EVENTS.includes(event.kind as string)) return null
   if (!(event.seat === '' || isSeat(event.seat))) return null

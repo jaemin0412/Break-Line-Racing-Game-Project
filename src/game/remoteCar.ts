@@ -1,7 +1,14 @@
-import type { Pose, VehicleId } from '../net/protocol'
+import type { CollisionImpulse, CollisionOffset, Seat, SnapshotCar, VehicleId } from '../net/protocol'
 import { CONFIG } from './config'
 import type { Motion } from './localCar'
 import { DEFAULT_VEHICLE_ID } from './vehicles'
+
+const INTERPOLATION_DELAY_MS = 100
+const MAX_EXTRAPOLATION_MS = 100
+const MAX_BUFFER = 12
+const STALE_AFTER_MS = 1800
+
+type Sample = SnapshotCar & { time: number; frame: number }
 
 /** Shortest signed angle from `from` to `to`, in radians. */
 export function angleDelta(from: number, to: number): number {
@@ -12,14 +19,8 @@ export function angleDelta(from: number, to: number): number {
 }
 
 /**
- * A car another client owns, drawn in present time so the own car meets it where it appears.
- *
- * The estimate projects the last relayed pose forward by its age: the sender's latency, this
- * client's latency and the time since receipt, capped at `net.maxLead`. A new pose moves the
- * estimate at once; the drawn car keeps its place and carries the jump as an offset that fades over
- * `net.smoothTime`. A jump larger than `net.snapDistance` is applied at once, so a correction does
- * not slide the car across the track. Heading is smoothed toward the reported yaw on the shortest
- * arc.
+ * A remote car rendered from timestamped server snapshots. A short bounded history is sampled
+ * slightly behind wall time, so network jitter is smoothed without changing local-car physics.
  */
 export class RemoteCar implements Motion {
   x = 0
@@ -27,58 +28,107 @@ export class RemoteCar implements Motion {
   yaw = 0
   vx = 0
   vz = 0
+  steer = 0
+  throttle = 0
+  brake = 0
+  driftStrength = 0
+  drifting = false
   boosting = false
   vehicle: VehicleId = DEFAULT_VEHICLE_ID
-  private last: (Motion & { at: number; lead: number; seq: number }) | null = null
-  private offsetX = 0
-  private offsetZ = 0
+  seat: Seat | null = null
+  private samples: Sample[] = []
+  private lastFrame = -1
+  private lastReceivedAt = 0
+  private yawInitialized = false
+  private smoothedYaw = 0
+  private collisionYawVelocity = 0
+  private collisionYawOffset = 0
+
+  get hasPose(): boolean { return this.samples.length > 0 }
+
+  isStale(nowMs: number): boolean {
+    return this.lastReceivedAt > 0 && nowMs - this.lastReceivedAt > STALE_AFTER_MS
+  }
 
   /** Holds the car still at a spawn and forgets older poses. */
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, yaw, vx: 0, vz: 0, boosting: false, offsetX: 0, offsetZ: 0 })
-    this.last = null
+    Object.assign(this, { x, z, yaw, vx: 0, vz: 0, steer: 0, throttle: 0, brake: 0, driftStrength: 0, drifting: false, boosting: false, vehicle: DEFAULT_VEHICLE_ID, seat: null, lastFrame: -1, lastReceivedAt: 0, yawInitialized: false, smoothedYaw: yaw, collisionYawVelocity: 0, collisionYawOffset: 0 })
+    this.samples.length = 0
   }
 
-  applyImpact(delta: { dx: number; dz: number; dvx: number; dvz: number }): void {
-    this.x += delta.dx; this.z += delta.dz; this.vx += delta.dvx; this.vz += delta.dvz;
-    if (this.last) { this.last.x += delta.dx; this.last.z += delta.dz; this.last.vx += delta.dvx; this.last.vz += delta.dvz; }
+  applyImpact(separation: CollisionOffset, impulse: CollisionImpulse): void {
+    this.x += separation.x
+    this.z += separation.z
+    this.vx += impulse.vx
+    this.vz += impulse.vz
+    this.collisionYawVelocity = Math.max(-3, Math.min(3, this.collisionYawVelocity + impulse.yaw))
+    for (const sample of this.samples) {
+      sample.x += separation.x
+      sample.z += separation.z
+      sample.vx += impulse.vx
+      sample.vz += impulse.vz
+    }
   }
 
-  /** Accepts a pose in order. `latency` is this client's one-way latency in seconds; `now` in seconds. */
-  push(pose: Pose, latency: number, now: number): void {
-    const previous = this.last
-    if (previous && pose.seq <= previous.seq) return
-    this.boosting = pose.boosting ?? false
-    this.vehicle = pose.vehicle ?? DEFAULT_VEHICLE_ID
-    const shown = previous ? this.estimate(previous, now) : { x: this.x, z: this.z }
-    const shownX = shown.x + (previous ? this.offsetX : 0)
-    const shownZ = shown.z + (previous ? this.offsetZ : 0)
-    this.last = { x: pose.x, z: pose.z, yaw: pose.yaw, vx: pose.vx, vz: pose.vz, at: now, lead: pose.lat / 1000 + latency, seq: pose.seq }
-    const target = this.estimate(this.last, now)
-    this.offsetX = shownX - target.x
-    this.offsetZ = shownZ - target.z
-    if (Math.hypot(this.offsetX, this.offsetZ) > CONFIG.net.snapDistance) this.offsetX = this.offsetZ = 0
+  /** Accepts only new server frames. Offset is server epoch minus this client's epoch, in ms. */
+  push(pose: SnapshotCar, frame: number, serverTimeMs: number, serverClockOffsetMs: number, receivedAtMs: number): void {
+    if (frame <= this.lastFrame) return
+    const time = (serverTimeMs - serverClockOffsetMs) / 1000
+    const previous = this.samples[this.samples.length - 1]
+    if (previous && Math.hypot(pose.x - previous.x, pose.z - previous.z) > CONFIG.net.snapDistance * 3) this.samples.length = 0
+    const sample: Sample = { ...pose, time, frame }
+    this.samples.push(sample)
+    if (this.samples.length > MAX_BUFFER) this.samples.splice(0, this.samples.length - MAX_BUFFER)
+    this.lastFrame = frame
+    this.lastReceivedAt = receivedAtMs
+    this.seat = pose.seat
+    this.vehicle = pose.vehicle
+    this.boosting = pose.boosting
   }
 
-  update(now: number, seconds: number): void {
-    const last = this.last
-    if (!last) return
-    const dt = Math.max(seconds, 0)
-    const keep = Math.exp(-dt / Math.max(CONFIG.net.smoothTime, 1e-3))
-    this.offsetX *= keep
-    this.offsetZ *= keep
-    const target = this.estimate(last, now)
-    this.x = target.x + this.offsetX
-    this.z = target.z + this.offsetZ
-    this.vx = last.vx
-    this.vz = last.vz
-    // Cars change heading continuously; a short blend keeps the body from snapping.
-    const k = 1 - Math.exp(-dt / Math.max(CONFIG.net.yawSmoothTime, 1e-3))
-    this.yaw += angleDelta(this.yaw, last.yaw) * k
-  }
-
-  private estimate(last: Motion & { at: number; lead: number }, now: number): { x: number; z: number } {
-    const lead = Math.min(last.lead + now - last.at, CONFIG.net.maxLead)
-    return { x: last.x + last.vx * lead, z: last.z + last.vz * lead }
+  /** Interpolates by server timestamp. Frame delta is clamped after tab stalls. */
+  update(nowMs: number, seconds: number): void {
+    if (this.samples.length === 0) return
+    const dt = Math.min(Math.max(seconds, 0), 0.05)
+    const targetTime = (nowMs - INTERPOLATION_DELAY_MS) / 1000
+    while (this.samples.length > 2 && this.samples[1].time <= targetTime) this.samples.shift()
+    const first = this.samples[0]
+    const second = this.samples[1]
+    let x: number, z: number, yaw: number, vx: number, vz: number
+    let steer: number, throttle: number, brake: number, driftStrength: number
+    let drifting: boolean, boosting: boolean, vehicle: VehicleId
+    if (!second || targetTime <= first.time) {
+      const ahead = Math.min(MAX_EXTRAPOLATION_MS, Math.max(0, (targetTime - first.time) * 1000)) / 1000
+      x = first.x + first.vx * ahead
+      z = first.z + first.vz * ahead
+      yaw = first.yaw; vx = first.vx; vz = first.vz
+      steer = first.steer; throttle = first.throttle; brake = first.brake
+      drifting = first.drifting; boosting = first.boosting; vehicle = first.vehicle
+      driftStrength = drifting ? 0.65 : 0
+    } else {
+      const span = Math.max(1e-4, second.time - first.time)
+      const t = Math.max(0, Math.min(1, (targetTime - first.time) / span))
+      x = first.x + (second.x - first.x) * t
+      z = first.z + (second.z - first.z) * t
+      yaw = first.yaw + angleDelta(first.yaw, second.yaw) * t
+      vx = first.vx + (second.vx - first.vx) * t
+      vz = first.vz + (second.vz - first.vz) * t
+      steer = first.steer + (second.steer - first.steer) * t
+      throttle = first.throttle + (second.throttle - first.throttle) * t
+      brake = first.brake + (second.brake - first.brake) * t
+      drifting = t < 0.5 ? first.drifting : second.drifting
+      boosting = t < 0.5 ? first.boosting : second.boosting
+      vehicle = t < 0.5 ? first.vehicle : second.vehicle
+      driftStrength = drifting ? 0.65 : 0
+    }
+    this.x = x; this.z = z; this.vx = vx; this.vz = vz
+    this.steer = steer; this.throttle = throttle; this.brake = brake; this.driftStrength = driftStrength
+    this.drifting = drifting; this.boosting = boosting; this.vehicle = vehicle
+    if (!this.yawInitialized) { this.smoothedYaw = yaw; this.yawInitialized = true }
+    else this.smoothedYaw += angleDelta(this.smoothedYaw, yaw) * (1 - Math.exp(-dt / Math.max(CONFIG.net.yawSmoothTime, 1e-3)))
+    this.collisionYawOffset += this.collisionYawVelocity * dt
+    this.collisionYawVelocity *= Math.exp(-dt * 9)
+    this.collisionYawOffset *= Math.exp(-dt * 5)
+    this.yaw = this.smoothedYaw + this.collisionYawOffset
   }
 }

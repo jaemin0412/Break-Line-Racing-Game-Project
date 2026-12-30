@@ -20,8 +20,8 @@ export class GameLoop {
   private running = false
   /** Simulation is paused (menus); rendering continues so UI and backgrounds stay alive. */
   paused = false
-  /** Guards against the "spiral of death" after a tab was hidden or the device stalled. */
-  private readonly maxFrameSeconds = 0.25
+  /** Bound catch-up work and visual deltas after a hidden tab or a stalled device. */
+  private readonly maxFrameSeconds = 0.05
 
   constructor(private readonly callbacks: LoopCallbacks, stepHz = 60) {
     this.stepSeconds = 1 / stepHz

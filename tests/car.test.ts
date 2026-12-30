@@ -43,6 +43,19 @@ describe('own car', () => {
     expect(car.distance).toBeGreaterThan(3)
   })
 
+  it('applies an authoritative collision velocity and damped yaw impulse', () => {
+    const car = onGrid()
+    car.applyImpact({ x: -0.2, z: 0.1 }, { vx: 5, vz: -2, yaw: 0.6 })
+    expect(car.x).toBeCloseTo(track.pointAt(0, 0).x - 0.2)
+    expect(car.vx).toBeCloseTo(5)
+    expect(car.vz).toBeCloseTo(-2)
+    expect(car.yawVelocity).toBeCloseTo(0.6)
+    const yaw = car.yaw
+    car.step(STEP, IDLE_INPUT, track, rules)
+    expect(car.yaw).not.toBe(yaw)
+    expect(car.yawVelocity).toBeLessThan(0.6)
+  })
+
   it('climbs slower and descends faster under the same throttle', () => {
     const course = new Track(TIME_ATTACK_TRACKS[0])
     const runAtGrade = (gradeSign: 1 | -1): number => {

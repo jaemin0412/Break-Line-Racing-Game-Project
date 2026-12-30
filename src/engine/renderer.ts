@@ -7,9 +7,9 @@ import type { Quality } from './save'
 
 type Preset = { pixelRatio: number; shadows: boolean; shadowMap: number; bloom: boolean; antialias: boolean; composerScale: number; particleLimit: number }
 export const QUALITY_PRESETS: Record<Quality, Preset> = {
-  low: { pixelRatio: 1, shadows: true, shadowMap: 1024, bloom: false, antialias: false, composerScale: 0.5, particleLimit: 14 },
-  medium: { pixelRatio: 1.25, shadows: true, shadowMap: 1024, bloom: true, antialias: false, composerScale: 0.7, particleLimit: 28 },
-  high: { pixelRatio: 1.5, shadows: true, shadowMap: 2048, bloom: true, antialias: false, composerScale: 0.85, particleLimit: 28 },
+  low: { pixelRatio: 1, shadows: true, shadowMap: 1024, bloom: false, antialias: false, composerScale: 0.45, particleLimit: 14 },
+  medium: { pixelRatio: 1.25, shadows: true, shadowMap: 1024, bloom: true, antialias: false, composerScale: 0.62, particleLimit: 28 },
+  high: { pixelRatio: 1.5, shadows: true, shadowMap: 2048, bloom: true, antialias: false, composerScale: 0.75, particleLimit: 28 },
 }
 
 /** Pick a starting quality from device hints; the player can override it in Settings. */
@@ -34,6 +34,9 @@ export class Renderer {
   private readonly debugStats: boolean
   private statsWindowStart = 0
   private statsFrames = 0
+  private lastRenderAt = 0
+  private statsFrameTimeTotal = 0
+  private statsWorstFrameMs = 0
 
   constructor(readonly canvas: HTMLCanvasElement, quality: Quality) {
     this.preset = QUALITY_PRESETS[quality]
@@ -80,7 +83,7 @@ export class Renderer {
     const size = this.gl.getSize(new THREE.Vector2())
     this.composer = new EffectComposer(this.gl)
     this.composer.addPass(new RenderPass(scene, camera))
-    this.bloom = new UnrealBloomPass(size, 0.55, 0.28, 1.12)
+    this.bloom = new UnrealBloomPass(size, 0.55, 0.28, 1.25)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
     this.composer.setPixelRatio(this.preset.composerScale)
@@ -100,6 +103,9 @@ export class Renderer {
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+    const frameTimestamp = this.debugStats ? performance.now() : 0
+    const frameTimeMs = this.debugStats && this.lastRenderAt > 0 ? frameTimestamp - this.lastRenderAt : 0
+    if (this.debugStats) this.lastRenderAt = frameTimestamp
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
     if (Math.abs(camera.aspect - w / h) > 1e-3) {
@@ -114,14 +120,21 @@ export class Renderer {
       this.statsFrames += 1
       const now = performance.now()
       const elapsed = now - this.statsWindowStart
+      this.statsFrameTimeTotal += frameTimeMs
+      this.statsWorstFrameMs = Math.max(this.statsWorstFrameMs, frameTimeMs)
       if (elapsed >= 1000) {
         console.info('[renderStats]', {
           fps: Math.round(this.statsFrames * 1000 / elapsed),
+          frameTimeAvgMs: Math.round(this.statsFrameTimeTotal / Math.max(1, this.statsFrames - 1) * 100) / 100,
+          frameTimeMaxMs: Math.round(this.statsWorstFrameMs * 100) / 100,
           calls: this.gl.info.render.calls,
           triangles: this.gl.info.render.triangles,
+          geometries: this.gl.info.memory.geometries,
           quality: this.preset,
         })
         this.statsFrames = 0
+        this.statsFrameTimeTotal = 0
+        this.statsWorstFrameMs = 0
         this.statsWindowStart = now
       }
       this.gl.info.reset()

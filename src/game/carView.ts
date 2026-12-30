@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import type { VehicleId } from './vehicles'
 
-export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff' } as const
+export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff', p3: '#ffd84a', p4: '#b68cff' } as const
 
 const PAINT: Record<string, THREE.MeshPhysicalMaterial> = {}
 
@@ -49,25 +49,50 @@ function limb(parent: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, radiu
 type DriftPuff = { age: number; life: number; x: number; y: number; z: number; vx: number; vz: number; vy: number }
 const PUFF_POOL_SIZE = 28
 const PUFF_GEOMETRY = new THREE.SphereGeometry(0.24, 7, 5)
+type CollisionSpark = { age: number; life: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; size: number }
+const SPARK_POOL_SIZE = 12
+const SPARK_GEOMETRY = new THREE.OctahedronGeometry(0.09, 0)
+const SPARK_MATERIAL = new THREE.MeshBasicMaterial({ color: '#ffbd55', transparent: true, opacity: 0.96, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
 
-/** GLB forward is expected to be local +Z. Change to PI/2 or PI for other model conventions. */
+/** Bundled Go-Kart GLB is Y-up and faces local +Z; change this for another model convention. */
 export const MODEL_YAW_OFFSET = 0
+/** Flip either sign if the rendered chassis reacts opposite to the chosen model convention. */
+export const PITCH_SIGN: 1 | -1 = 1
+export const ROLL_SIGN: 1 | -1 = 1
+const MAX_ACCEL_PITCH = 0.075
+const MAX_BRAKE_PITCH = 0.095
+const MAX_BODY_ROLL = 0.105
+const SUSPENSION_OMEGA = 8
 export type WheelPosition = 'frontLeft' | 'frontRight' | 'rearLeft' | 'rearRight'
 /** Fill an entry with an exact GLB node name when automatic wheel-name matching is insufficient. */
-export const MANUAL_WHEEL_NODE_NAMES: Partial<Record<WheelPosition, string>> = {}
+export const MANUAL_WHEEL_NODE_NAMES: Partial<Record<WheelPosition, string>> = {
+  frontLeft: 'go-kart_wheel_front_l',
+  frontRight: 'go-kart_wheel_front_r',
+  rearLeft: 'go-kart_wheel_rear_l',
+  rearRight: 'go-kart_wheel_rear_r',
+}
 
-type ExternalModelAsset = { scene: THREE.Group; filename: string }
+type ExternalModelAsset = { scene: THREE.Group; filename: string; references: number; disposed: boolean }
 type ModelWheel = { node: THREE.Object3D; pivot: THREE.Group; rollPivot: THREE.Group; rollAxis: 'x' | 'y' | 'z'; radius: number; front: boolean }
 type VehicleLightRole = 'brake' | 'head' | null
 const modelLoader = new GLTFLoader()
 let externalModelPromise: Promise<ExternalModelAsset | null> | null = null
+let cachedExternalAsset: ExternalModelAsset | null = null
+let pendingExternalModelConsumers = 0
 const loggedWheelLists = new Set<string>()
 const loggedLightLists = new Set<string>()
 
 function vehicleLightRole(meshName: string, materialName: string): VehicleLightRole {
   const labels = `${meshName} ${materialName}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ')
-  if (/brake|tail|stop|rear light|rearlight/.test(labels)) return 'brake'
-  if (/head|front light|frontlight|beam|lamp/.test(labels)) return 'head'
+  if (/\b(?:wheel|tire|tyre|rim|axle)\b/.test(labels)) return null
+  const nonLampComponent = /\b(?:body|bodywork|chassis|bumper|seat|fender|suspension|frame)\b/.test(labels)
+  const explicitBrake = /\b(?:brake(?:light)?|tail(?:light)?|stop(?:light)?)\b/.test(labels)
+  const rearLamp = /\brear\b/.test(labels)
+    && (!nonLampComponent || /\b(?:light|lamp|led|brake|stop)\b/.test(labels))
+  if (explicitBrake || rearLamp) return 'brake'
+  const frontLamp = /\bfront\b/.test(labels)
+    && (!nonLampComponent || /\b(?:light|lamp|beam|led)\b/.test(labels))
+  if (/\bhead(?:\s*(?:light|lamp))?\b|\bbeam\b/.test(labels) || frontLamp || /\blamp\b/.test(labels)) return 'head'
   return null
 }
 
@@ -85,7 +110,9 @@ function loadExternalModel(): Promise<ExternalModelAsset | null> {
           return null
         }
         const gltf = await modelLoader.loadAsync(`/models/${filename}`)
-        return { scene: gltf.scene, filename }
+        const asset = { scene: gltf.scene, filename, references: 0, disposed: false }
+        cachedExternalAsset = asset
+        return asset
       })
       .catch(error => {
         console.error('[CarModel] GLB load failed; keeping the built-in vehicle.', error)
@@ -95,10 +122,37 @@ function loadExternalModel(): Promise<ExternalModelAsset | null> {
   return externalModelPromise
 }
 
+function disposeExternalAssetIfUnused(asset: ExternalModelAsset): void {
+  if (asset.references > 0 || pendingExternalModelConsumers > 0 || asset.disposed) return
+  asset.disposed = true
+  const geometries = new Set<THREE.BufferGeometry>()
+  const materials = new Set<THREE.Material>()
+  const textures = new Set<THREE.Texture>()
+  asset.scene.traverse(object => {
+    if (!(object instanceof THREE.Mesh)) return
+    geometries.add(object.geometry)
+    const list = Array.isArray(object.material) ? object.material : [object.material]
+    for (const material of list) {
+      materials.add(material)
+      for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value)
+    }
+  })
+  for (const geometry of geometries) geometry.dispose()
+  for (const material of materials) material.dispose()
+  for (const texture of textures) texture.dispose()
+  asset.scene.clear()
+  if (cachedExternalAsset === asset) {
+    cachedExternalAsset = null
+    externalModelPromise = null
+  }
+}
+
 function isWheelName(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]+/g, '')
+  if (/steer(?:ing)?/.test(normalized)) return false
   const tokens = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
   return tokens.some(token => ['wheel', 'tire', 'tyre', 'rim', 'fl', 'fr', 'rl', 'rr'].includes(token))
-    || /^(fl|fr|rl|rr)(?:wheel|tire|tyre|rim|$)/i.test(name.replace(/[^a-z0-9]/gi, ''))
+    || /^(fl|fr|rl|rr)(?:wheel|tire|tyre|rim|$)/.test(normalized)
 }
 
 function wheelAxisName(index: number): 'x' | 'y' | 'z' {
@@ -114,6 +168,8 @@ export class CarView {
   readonly effects = new THREE.Group()
   readonly vehicleId: VehicleId
   readonly vehicleRoot = new THREE.Group()
+  private readonly bodyGroup = new THREE.Group()
+  private readonly bodyParts = new THREE.Group()
   private readonly shell = new THREE.Group()
   private readonly alternate = new THREE.Group()
   private readonly rider = new THREE.Group()
@@ -124,16 +180,23 @@ export class CarView {
   private readonly externalMaterials = new Set<THREE.Material>()
   private readonly brakeMaterials = new Set<THREE.MeshStandardMaterial>()
   private readonly headlightMaterials = new Set<THREE.MeshStandardMaterial>()
+  private brakeRoadGlow: THREE.PointLight | null = null
   private readonly discoveredBrakeNames = new Set<string>()
   private readonly discoveredHeadlightNames = new Set<string>()
   private readonly puffs: DriftPuff[] = []
   private readonly puffMesh: THREE.InstancedMesh
+  private readonly sparks: CollisionSpark[] = []
+  private readonly sparkMesh: THREE.InstancedMesh
   private readonly puffOpacity: Float32Array
   private readonly puffOpacityAttribute: THREE.InstancedBufferAttribute
   private readonly puffMatrix = new THREE.Matrix4()
   private readonly puffPosition = new THREE.Vector3()
   private readonly puffScale = new THREE.Vector3(1, 1, 1)
   private readonly puffRotation = new THREE.Quaternion()
+  private readonly sparkPosition = new THREE.Vector3()
+  private readonly sparkScale = new THREE.Vector3(1, 1, 1)
+  private readonly sparkRotation = new THREE.Quaternion()
+  private readonly sparkMatrix = new THREE.Matrix4()
   private particleLimit = PUFF_POOL_SIZE
   private readonly boostFlames: THREE.Mesh[] = []
   private fallbackBrakeMaterial!: THREE.MeshStandardMaterial
@@ -141,14 +204,27 @@ export class CarView {
   private altSteering: THREE.Group | null = null
   private puffClock = 0
   private puffIndex = 0
+  private sparkIndex = 0
+  private collisionRoll = 0
+  private collisionRollVelocity = 0
+  private collisionBrakeSeconds = 0
   private spin = 0
   private boostTime = 0
   private modelSteering = 0
+  private bodyPivotY = 0
+  private bodyPitch = 0
+  private bodyPitchVelocity = 0
+  private bodyRoll = 0
+  private bodyRollVelocity = 0
+  private previousBodyYaw = 0
+  private hasPreviousBodyYaw = false
+  private suspensionTime = 0
   private seatColor = '#ffffff'
   private previousForwardSpeed = 0
   private brakeEmissiveIntensity = 0.5
   private hasModelBrakeLights = false
   private hasModelHeadlights = false
+  private retainedExternalAsset: ExternalModelAsset | null = null
   private disposed = false
 
   constructor(color: string, vehicleId: VehicleId = 'kart', particleLimit = PUFF_POOL_SIZE) {
@@ -170,6 +246,10 @@ export class CarView {
     this.root.add(this.shell)
     this.root.add(this.alternate)
     this.root.add(this.vehicleRoot)
+    this.bodyGroup.name = 'glb-body-suspension'
+    this.bodyParts.name = 'glb-body-parts'
+    this.vehicleRoot.add(this.bodyGroup)
+    this.bodyGroup.add(this.bodyParts)
     this.vehicleRoot.visible = false
     for (let i = 0; i < PUFF_POOL_SIZE; i += 1) {
       this.puffs.push({ age: 1, life: 0.55, x: 0, y: 0, z: 0, vx: 0, vz: 0, vy: 0 })
@@ -196,6 +276,13 @@ export class CarView {
     this.puffMesh.instanceMatrix.needsUpdate = true
     this.effects.add(this.puffMesh)
     this.setParticleLimit(particleLimit)
+    for (let i = 0; i < SPARK_POOL_SIZE; i += 1) this.sparks.push({ age: 1, life: 0.28, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0.08 })
+    this.sparkMesh = new THREE.InstancedMesh(SPARK_GEOMETRY, SPARK_MATERIAL, SPARK_POOL_SIZE)
+    this.sparkMesh.count = SPARK_POOL_SIZE
+    this.sparkMesh.matrixAutoUpdate = false
+    for (let i = 0; i < SPARK_POOL_SIZE; i += 1) this.sparkMesh.setMatrixAt(i, this.sparkMatrix.makeScale(0, 0, 0))
+    this.sparkMesh.instanceMatrix.needsUpdate = true
+    this.effects.add(this.sparkMesh)
 
     this.shell.add(box(1.86, 0.4, 4.15, 0, 0.54, 0, body))
     this.shell.add(box(1.72, 0.2, 1.3, 0, 0.78, 1.35, body))
@@ -272,25 +359,50 @@ export class CarView {
   }
 
   private async attachExternalModel(): Promise<void> {
+    if (this.vehicleId !== 'kart') return
+    pendingExternalModelConsumers += 1
     const asset = await loadExternalModel()
-    if (!asset || this.disposed) return
+    pendingExternalModelConsumers = Math.max(0, pendingExternalModelConsumers - 1)
+    if (!asset) return
+    if (this.disposed || asset.disposed) {
+      disposeExternalAssetIfUnused(asset)
+      return
+    }
+    asset.references += 1
+    this.retainedExternalAsset = asset
 
     let hasSkinnedMesh = false
     asset.scene.traverse(object => { if (object instanceof THREE.SkinnedMesh) hasSkinnedMesh = true })
     const model = hasSkinnedMesh ? cloneSkinned(asset.scene) as THREE.Group : asset.scene.clone(true)
+    model.traverse(object => {
+      if (object instanceof THREE.Mesh) object.geometry = object.geometry.clone()
+    })
     const diagnostics = this.prepareModelMaterials(model)
     const fitted = this.normalizeModel(model)
     const modelBounds = new THREE.Box3().setFromObject(model)
 
     this.vehicleRoot.rotation.y = MODEL_YAW_OFFSET
-    this.vehicleRoot.add(model)
+    // Build neutral transforms while extracting wheels so an already-running sway never tilts them.
+    this.bodyGroup.position.set(0, 0, 0)
+    this.bodyGroup.rotation.set(0, 0, 0)
+    this.bodyParts.position.set(0, 0, 0)
+    this.bodyParts.add(model)
     this.vehicleRoot.updateWorldMatrix(true, true)
     model.traverse(object => this.externalObjects.add(object))
     this.collectModelWheels(model, asset.filename)
+    for (const wheel of this.modelWheels) this.vehicleRoot.attach(wheel.pivot)
+    const boundsSize = modelBounds.getSize(new THREE.Vector3())
+    this.bodyPivotY = modelBounds.min.y + boundsSize.y * 0.5
+    this.bodyGroup.position.set(0, this.bodyPivotY, 0)
+    this.bodyParts.position.set(0, -this.bodyPivotY, 0)
+    this.bodyGroup.rotation.x = this.bodyPitch
+    this.bodyGroup.rotation.z = this.bodyRoll
+    this.vehicleRoot.updateWorldMatrix(true, true)
     this.brakeMaterials.delete(this.fallbackBrakeMaterial)
     this.headlightMaterials.delete(this.fallbackHeadlightMaterial)
     if (!this.hasModelBrakeLights) this.addDummyLightBars(modelBounds, 'brake')
     if (!this.hasModelHeadlights) this.addDummyLightBars(modelBounds, 'head')
+    this.addRoadGlowLights(modelBounds)
     this.moveSelectedBoostFlames()
     if (this.rider.parent !== this.root) this.root.attach(this.rider)
     this.vehicleRoot.visible = true
@@ -418,8 +530,48 @@ export class CarView {
           else this.headlightMaterials.add(lightMaterial)
         } else if (role === 'body' || role === 'glass') {
           const physical = new THREE.MeshPhysicalMaterial()
-          if (source instanceof THREE.MeshStandardMaterial) physical.copy(source)
-          else {
+          if (source instanceof THREE.MeshStandardMaterial) {
+            const standard = source
+            physical.name = standard.name
+            physical.color.copy(standard.color)
+            physical.map = standard.map
+            physical.alphaMap = standard.alphaMap
+            physical.aoMap = standard.aoMap
+            physical.aoMapIntensity = standard.aoMapIntensity
+            physical.bumpMap = standard.bumpMap
+            physical.bumpScale = standard.bumpScale
+            physical.normalMap = standard.normalMap
+            if (standard.normalScale) physical.normalScale.copy(standard.normalScale)
+            physical.displacementMap = standard.displacementMap
+            physical.displacementScale = standard.displacementScale
+            physical.displacementBias = standard.displacementBias
+            physical.emissive.copy(standard.emissive)
+            physical.emissiveMap = standard.emissiveMap
+            physical.emissiveIntensity = standard.emissiveIntensity
+            physical.lightMap = standard.lightMap
+            physical.lightMapIntensity = standard.lightMapIntensity
+            physical.metalness = standard.metalness
+            physical.metalnessMap = standard.metalnessMap
+            physical.roughness = standard.roughness
+            physical.roughnessMap = standard.roughnessMap
+            physical.envMap = standard.envMap
+            physical.envMapIntensity = standard.envMapIntensity
+            physical.flatShading = standard.flatShading
+            physical.vertexColors = standard.vertexColors
+            physical.opacity = standard.opacity
+            physical.transparent = standard.transparent
+            physical.side = standard.side
+            physical.depthTest = standard.depthTest
+            physical.depthWrite = standard.depthWrite
+            physical.alphaTest = standard.alphaTest
+            physical.blending = standard.blending
+            physical.toneMapped = standard.toneMapped
+            const physicalSource = standard as THREE.MeshPhysicalMaterial
+            physical.clearcoatMap = physicalSource.clearcoatMap
+            physical.clearcoatRoughnessMap = physicalSource.clearcoatRoughnessMap
+            physical.clearcoatNormalMap = physicalSource.clearcoatNormalMap
+            if (physicalSource.clearcoatNormalScale) physical.clearcoatNormalScale.copy(physicalSource.clearcoatNormalScale)
+          } else {
             const simple = source as THREE.Material & { color?: THREE.Color; map?: THREE.Texture | null; opacity?: number; transparent?: boolean; side?: THREE.Side }
             if (simple.color) physical.color.copy(simple.color)
             if (simple.map) physical.map = simple.map
@@ -438,8 +590,8 @@ export class CarView {
             physical.transmission = 0.08
           } else {
             physical.color.set(this.seatColor)
-            physical.metalness = 0.78
-            physical.roughness = 0.2
+            physical.metalness = 0.84
+            physical.roughness = 0.16
             physical.clearcoat = 1
             physical.clearcoatRoughness = 0.08
           }
@@ -494,10 +646,31 @@ export class CarView {
       light.rotation.y = angle
       light.castShadow = false
       light.receiveShadow = false
-      this.vehicleRoot.add(light)
+      this.bodyParts.add(light)
     }
     if (role === 'brake') this.brakeMaterials.add(material)
     else this.headlightMaterials.add(material)
+  }
+
+  private addRoadGlowLights(bounds: THREE.Box3): void {
+    if (bounds.isEmpty()) return
+    const size = bounds.getSize(new THREE.Vector3())
+    const center = bounds.getCenter(new THREE.Vector3())
+    const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -MODEL_YAW_OFFSET)
+    const halfLength = Math.abs(forward.x) * size.x / 2 + Math.abs(forward.z) * size.z / 2
+    const y = bounds.min.y + size.y * 0.32
+    const front = new THREE.PointLight(0xeef6ff, 0.9, 8, 2)
+    front.castShadow = false
+    front.position.copy(center).addScaledVector(forward, halfLength * 0.82)
+    front.position.y = y
+    this.bodyParts.add(front)
+
+    const rear = new THREE.PointLight(0xff1a1a, 0.06, 8, 2)
+    rear.castShadow = false
+    rear.position.copy(center).addScaledVector(forward, -halfLength * 0.82)
+    rear.position.y = y
+    this.bodyParts.add(rear)
+    this.brakeRoadGlow = rear
   }
 
   private collectModelWheels(model: THREE.Group, filename: string): void {
@@ -789,6 +962,65 @@ export class CarView {
     this.puffOpacityAttribute.needsUpdate = true
   }
 
+  applyCollisionReaction(severity: number, rollImpulse: number): void {
+    const amount = Math.max(0, Math.min(1, severity))
+    const roll = Math.max(-1, Math.min(1, rollImpulse))
+    this.collisionRollVelocity = Math.max(-2.5, Math.min(2.5, this.collisionRollVelocity + roll + Math.sign(roll || 1) * amount * 0.2))
+    this.collisionBrakeSeconds = Math.max(this.collisionBrakeSeconds, 0.12 + amount * 0.08)
+  }
+
+  /** Emits one deterministic, pooled spark burst at a server-authored world contact point. */
+  spawnCollisionSparks(x: number, y: number, z: number, severity: number, seed: number): void {
+    const amount = Math.max(0, Math.min(1, severity))
+    if (amount < 0.035) return
+    let state = seed || 1
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) | 0
+      return (state >>> 0) / 4294967296
+    }
+    const count = Math.max(3, Math.ceil(SPARK_POOL_SIZE * amount))
+    for (let i = 0; i < count; i += 1) {
+      const spark = this.sparks[this.sparkIndex]
+      this.sparkIndex = (this.sparkIndex + 1) % SPARK_POOL_SIZE
+      const angle = random() * Math.PI * 2
+      const speed = 2.2 + random() * (3.8 + amount * 5)
+      spark.x = x + (random() - 0.5) * 0.18
+      spark.y = y + random() * 0.18
+      spark.z = z + (random() - 0.5) * 0.18
+      spark.vx = Math.cos(angle) * speed
+      spark.vz = Math.sin(angle) * speed
+      spark.vy = 1.4 + random() * (2.8 + amount * 2)
+      spark.age = 0
+      spark.life = 0.18 + random() * 0.15
+      spark.size = 0.055 + amount * 0.045
+    }
+  }
+
+  /** Advances sparks independently of car visibility while reusing all render objects. */
+  advanceEffects(seconds: number): void {
+    const dt = Math.min(Math.max(Number.isFinite(seconds) ? seconds : 0, 0), 0.05)
+    if (dt <= 0) return
+    for (let i = 0; i < SPARK_POOL_SIZE; i += 1) {
+      const spark = this.sparks[i]
+      if (spark.age >= spark.life) {
+        this.sparkMesh.setMatrixAt(i, this.sparkMatrix.makeScale(0, 0, 0))
+        continue
+      }
+      spark.age += dt
+      const life = Math.min(1, spark.age / spark.life)
+      spark.x += spark.vx * dt
+      spark.y += spark.vy * dt
+      spark.z += spark.vz * dt
+      spark.vy -= 7.5 * dt
+      const scale = spark.size * (1 - life) * (0.7 + 0.3 * Math.sin(life * Math.PI))
+      this.sparkPosition.set(spark.x, spark.y, spark.z)
+      this.sparkScale.set(scale, scale * 1.7, scale)
+      this.sparkMatrix.compose(this.sparkPosition, this.sparkRotation, this.sparkScale)
+      this.sparkMesh.setMatrixAt(i, this.sparkMatrix)
+    }
+    this.sparkMesh.instanceMatrix.needsUpdate = true
+  }
+
   setEffectsScene(scene: THREE.Scene): void {
     if (this.effects.parent !== scene) scene.add(this.effects)
   }
@@ -801,11 +1033,25 @@ export class CarView {
     const forwardSpeed = vx * Math.sin(yaw) + vz * Math.cos(yaw)
     const lateral = vx * Math.cos(yaw) - vz * Math.sin(yaw)
     const slide = Math.max(Math.min(1, Math.max(0, drift)), Math.min(1, Math.max(0, (Math.abs(lateral) - 2.2) / 5)))
+    const rawDelta = Number.isFinite(seconds) ? Math.max(0, seconds) : 0
+    const suspensionDt = Math.min(rawDelta, 0.05)
+    const longitudinalAcceleration = rawDelta > 0 && rawDelta <= 0.05
+      ? (forwardSpeed - this.previousForwardSpeed) / suspensionDt
+      : 0
     this.spin = (this.spin + (speed * seconds) / 0.36) % (Math.PI * 2)
+    const impactDt = Math.min(rawDelta, 0.05)
+    if (impactDt > 0) {
+      const spring = -this.collisionRoll * 18 * 18 - this.collisionRollVelocity * 2 * 18
+      this.collisionRollVelocity += spring * impactDt
+      this.collisionRoll += this.collisionRollVelocity * impactDt
+      this.collisionBrakeSeconds = Math.max(0, this.collisionBrakeSeconds - impactDt)
+      this.collisionRoll = Math.max(-0.2, Math.min(0.2, this.collisionRoll))
+    }
     for (const wheel of this.wheels) wheel.rotation.x = this.spin
     for (const holder of this.steered) holder.rotation.y = -steer * 0.42
     if (this.altSteering) this.altSteering.rotation.y = -steer * 0.3
-    this.updateLights(seconds, brakeInput, forwardSpeed)
+    this.updateLights(seconds, brakeInput || this.collisionBrakeSeconds > 0, forwardSpeed)
+    this.updateSuspension(suspensionDt, rawDelta, yaw, speed, steer, longitudinalAcceleration, brakeInput, boosting)
     if (this.modelWheels.length) {
       const steeringTarget = -Math.max(-1, Math.min(1, steer)) * 0.45
       this.modelSteering += (steeringTarget - this.modelSteering) * Math.min(1, seconds * 12)
@@ -816,12 +1062,74 @@ export class CarView {
     }
     // Lateral speed in the car's own frame tilts the body into the slide.
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
+    this.shell.rotation.z += this.collisionRoll
     this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)
     const alternateLean = Math.max(-0.24, Math.min(0.24, -lateral * (this.vehicleId === 'bike' ? 0.035 : 0.018)))
     this.alternate.rotation.z += (alternateLean - this.alternate.rotation.z) * Math.min(1, seconds * 10)
+    this.alternate.rotation.z += this.collisionRoll
     this.alternate.rotation.x += (-Math.atan(grade) - this.alternate.rotation.x) * Math.min(1, seconds * 10)
     this.updatePuffs(x, z, y, yaw, vx, vz, lateral, slide, seconds)
     this.updateBoostFlames(seconds, boosting)
+  }
+
+  private updateSuspension(dt: number, rawDelta: number, yaw: number, speed: number, steer: number, longitudinalAcceleration: number, brakeInput: boolean, boosting: boolean): void {
+    let yawRate = 0
+    if (this.hasPreviousBodyYaw && dt > 0 && rawDelta <= 0.05) {
+      const yawDelta = Math.atan2(Math.sin(yaw - this.previousBodyYaw), Math.cos(yaw - this.previousBodyYaw))
+      yawRate = Math.max(-3, Math.min(3, yawDelta / dt))
+    }
+    this.previousBodyYaw = yaw
+    this.hasPreviousBodyYaw = true
+    const lateralAcceleration = speed * yawRate
+
+    let rawPitchTarget = 0
+    if (brakeInput) rawPitchTarget = MAX_BRAKE_PITCH
+    else if (longitudinalAcceleration > 0.35) rawPitchTarget = -Math.min(MAX_ACCEL_PITCH, longitudinalAcceleration * 0.009)
+    else if (longitudinalAcceleration < -0.35) rawPitchTarget = Math.min(MAX_BRAKE_PITCH, -longitudinalAcceleration * 0.01)
+    const pitchTarget = PITCH_SIGN * rawPitchTarget
+
+    const lateralDemand = Math.max(-1, Math.min(1, lateralAcceleration / 12))
+    const steeringDemand = Math.max(-1, Math.min(1, steer)) * Math.min(1, speed / 10)
+    const rollDemand = Math.max(-1, Math.min(1, lateralDemand * 0.78 + steeringDemand * 0.22))
+    const rollTarget = ROLL_SIGN * rollDemand * MAX_BODY_ROLL
+
+    this.suspensionTime += dt
+    const pitchSpringAcceleration = (pitchTarget - this.bodyPitch) * SUSPENSION_OMEGA * SUSPENSION_OMEGA
+      - 2 * SUSPENSION_OMEGA * this.bodyPitchVelocity
+    const rollSpringAcceleration = (rollTarget - this.bodyRoll) * SUSPENSION_OMEGA * SUSPENSION_OMEGA
+      - 2 * SUSPENSION_OMEGA * this.bodyRollVelocity
+    this.bodyPitchVelocity += pitchSpringAcceleration * dt
+    this.bodyRollVelocity += rollSpringAcceleration * dt
+    this.bodyPitch += this.bodyPitchVelocity * dt
+    this.bodyRoll += this.bodyRollVelocity * dt
+
+    const pitchPositiveLimit = PITCH_SIGN > 0 ? MAX_BRAKE_PITCH : MAX_ACCEL_PITCH
+    const pitchNegativeLimit = PITCH_SIGN > 0 ? MAX_ACCEL_PITCH : MAX_BRAKE_PITCH
+    if (this.bodyPitch > pitchPositiveLimit) {
+      this.bodyPitch = pitchPositiveLimit
+      if (this.bodyPitchVelocity > 0) this.bodyPitchVelocity = 0
+    } else if (this.bodyPitch < -pitchNegativeLimit) {
+      this.bodyPitch = -pitchNegativeLimit
+      if (this.bodyPitchVelocity < 0) this.bodyPitchVelocity = 0
+    }
+    if (this.bodyRoll > MAX_BODY_ROLL) {
+      this.bodyRoll = MAX_BODY_ROLL
+      if (this.bodyRollVelocity > 0) this.bodyRollVelocity = 0
+    } else if (this.bodyRoll < -MAX_BODY_ROLL) {
+      this.bodyRoll = -MAX_BODY_ROLL
+      if (this.bodyRollVelocity < 0) this.bodyRollVelocity = 0
+    }
+
+    const speedFactor = Math.min(1, speed / 18)
+    const bounceAmplitude = (0.014 + (boosting ? 0.004 : 0)) * speedFactor
+    const bounce = Math.sin(this.suspensionTime * (boosting ? 39 : 31)) * bounceAmplitude
+    const loadSink = Math.min(0.007, Math.abs(longitudinalAcceleration) * 0.00035)
+      + Math.min(0.003, Math.abs(lateralAcceleration) * 0.00012)
+      + speedFactor * 0.002
+      + (boosting ? 0.002 : 0)
+    this.bodyGroup.position.y = this.bodyPivotY + bounce - loadSink
+    this.bodyGroup.rotation.x = this.bodyPitch
+    this.bodyGroup.rotation.z = this.bodyRoll + this.collisionRoll
   }
 
   private updateLights(seconds: number, brakeInput: boolean, forwardSpeed: number): void {
@@ -834,6 +1142,10 @@ export class CarView {
     this.previousForwardSpeed = forwardSpeed
     for (const material of this.brakeMaterials) material.emissiveIntensity = this.brakeEmissiveIntensity
     for (const material of this.headlightMaterials) material.emissiveIntensity = 2.4
+    if (this.brakeRoadGlow) {
+      const brakeAmount = Math.max(0, Math.min(1, (this.brakeEmissiveIntensity - 0.5) / 3.3))
+      this.brakeRoadGlow.intensity = 0.06 + brakeAmount * 0.84
+    }
   }
 
   private updateBoostFlames(seconds: number, boosting: boolean): void {
@@ -889,22 +1201,32 @@ export class CarView {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    const sharedGeometries = new Set([PUFF_GEOMETRY, BOOST_OUTER_GEOMETRY, BOOST_CORE_GEOMETRY])
+    const sharedGeometries = new Set([PUFF_GEOMETRY, BOOST_OUTER_GEOMETRY, BOOST_CORE_GEOMETRY, SPARK_GEOMETRY])
     const sharedMaterials = new Set<THREE.Material>([
-      ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HELMET, VISOR, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL,
+      ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HELMET, VISOR, HEAD, TAIL, SHADOW, BOOST_OUTER_MATERIAL, BOOST_CORE_MATERIAL, SPARK_MATERIAL,
     ])
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
     for (const group of [this.root, this.effects]) group.traverse(object => {
-      if (this.externalObjects.has(object)) return
       if (!(object instanceof THREE.Mesh)) return
       if (!sharedGeometries.has(object.geometry)) geometries.add(object.geometry)
+      if (this.externalObjects.has(object)) return
       const list = Array.isArray(object.material) ? object.material : [object.material]
-      for (const material of list) if (!sharedMaterials.has(material)) materials.add(material)
+      for (const material of list) {
+        if (!sharedMaterials.has(material) && !this.externalMaterials.has(material)) materials.add(material)
+      }
     })
     for (const geometry of geometries) geometry.dispose()
     for (const material of materials) material.dispose()
     for (const material of this.externalMaterials) material.dispose()
+    this.externalObjects.clear()
+    this.externalMaterials.clear()
+    const externalAsset = this.retainedExternalAsset
+    this.retainedExternalAsset = null
+    if (externalAsset) {
+      externalAsset.references = Math.max(0, externalAsset.references - 1)
+      disposeExternalAssetIfUnused(externalAsset)
+    }
     this.root.removeFromParent()
     this.effects.removeFromParent()
   }
