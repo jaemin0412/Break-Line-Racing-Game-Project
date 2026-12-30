@@ -298,6 +298,17 @@ describe('own car', () => {
     expect(car.yaw).toBeCloseTo(Math.atan2(near.tx, near.tz), 6)
   })
 
+  it('resets to the active shortcut layer when routes overlap in X-Z', () => {
+    const course = new Track(TIME_ATTACK_TRACKS.find(item => item.id === 'sunset-coast')!)
+    const route = course.shortcuts[0]
+    const sample = route.samples[Math.floor(route.samples.length * 0.58)]
+    const car = new OwnCar()
+    car.place(sample.x + 0.18, sample.z - 0.12, 0)
+    car.reset(course, route.id)
+    expect(course.nearest(car.x, car.z, route.id).pathId).toBe(route.id)
+    expect(Math.hypot(car.x - sample.x, car.z - sample.z)).toBeLessThan(1.5)
+  })
+
   it('caps a long frame instead of teleporting', () => {
     const car = onGrid()
     car.step(2, throttle(), track, rules)

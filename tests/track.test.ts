@@ -154,12 +154,60 @@ describe('track sampling', () => {
     expect(raisedRoutes).toBe(4)
   })
 
-  it('keeps the preferred shortcut at an exact shared fork/merge coordinate', () => {
+  it('keeps the preferred shortcut at its offset fork and merge coordinates', () => {
     const data = TIME_ATTACK_TRACKS[0]
     const course = new Track(data)
     const route = course.shortcuts[0]
-    const entry = course.pointAt(route.fromCheckpoint / course.checkpoints * course.length, 0)
-    expect(course.nearest(entry.x, entry.z, route.id).pathId).toBe(route.id)
+    for (const join of [route.samples[0], route.samples[route.samples.length - 1]]) {
+      expect(course.nearest(join.x, join.z, route.id).pathId).toBe(route.id)
+    }
+  })
+
+  it('keeps shortcut joins level and tangent-continuous, with clearance at raised crossings', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      for (const route of course.shortcuts) {
+        const joins = [
+          { sample: route.samples[0], checkpoint: route.fromCheckpoint },
+          { sample: route.samples[route.samples.length - 1], checkpoint: route.toCheckpoint },
+        ]
+        for (const { sample, checkpoint } of joins) {
+          const mainS = checkpoint / course.checkpoints * course.length
+          const edgeBefore = course.pointAt(mainS - 2, route.joinSide * route.joinOffset)
+          const edgeAfter = course.pointAt(mainS + 2, route.joinSide * route.joinOffset)
+          const edgeYaw = Math.atan2(edgeAfter.x - edgeBefore.x, edgeAfter.z - edgeBefore.z)
+          const routeYaw = Math.atan2(sample.tx, sample.tz)
+          const tangentError = Math.abs(Math.atan2(Math.sin(routeYaw - edgeYaw), Math.cos(routeYaw - edgeYaw)))
+          expect(Math.hypot(sample.x - course.pointAt(mainS, route.joinSide * route.joinOffset).x,
+            sample.z - course.pointAt(mainS, route.joinSide * route.joinOffset).z), `${data.id}/${route.id} join offset`).toBeLessThan(0.5)
+          expect(Math.abs(sample.y - course.pointAt(mainS, 0).y), `${data.id}/${route.id} join height`).toBeLessThan(0.12)
+          expect(tangentError, `${data.id}/${route.id} join tangent`).toBeLessThanOrEqual(18 * Math.PI / 180)
+        }
+
+        if (route.bridgeLift && route.bridgeLift > 0) {
+          let minClearance = Infinity
+          let overlapSamples = 0
+          for (const branch of route.samples) {
+            if (branch.s < 32 || route.length - branch.s < 32) continue
+            let nearest = course.samples[0]
+            let nearestDistance = Infinity
+            for (const main of course.samples) {
+              const distance = Math.hypot(branch.x - main.x, branch.z - main.z)
+              if (distance < nearestDistance) {
+                nearestDistance = distance
+                nearest = main
+              }
+            }
+            if (nearestDistance > course.halfWidth + route.width / 2) continue
+            overlapSamples += 1
+            minClearance = Math.min(minClearance, Math.abs(branch.y - nearest.y))
+          }
+          if (overlapSamples > 0) {
+            expect(minClearance, `${data.id}/${route.id} interior vertical clearance`).toBeGreaterThan(3)
+          }
+        }
+      }
+    }
   })
 
   it('contains sustained near-right-angle turns and broad hairpins', () => {

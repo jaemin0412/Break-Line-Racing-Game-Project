@@ -203,36 +203,68 @@ export class Ui {
   private updateMiniMap(map: HudMapView): void {
     const screen = this.q<HTMLElement>('.screen-hud')
     screen.dataset.trackTheme = map.track.id === 'neon-jetty' ? 'cyberpunk' : 'circuit'
-    const samples = map.track.samples
     if (map.track.id !== this.miniMapTrackId || !this.miniMapBounds) {
+      const routes = [
+        { id: map.track.id, samples: map.track.samples, closed: true, shortcut: false },
+        ...map.track.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, shortcut: true })),
+      ].map(route => ({ ...route, averageY: route.samples.reduce((sum, point) => sum + point.y, 0) / route.samples.length }))
       let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity
-      for (const point of samples) {
+      for (const route of routes) for (const point of route.samples) {
         minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x)
         minZ = Math.min(minZ, point.z); maxZ = Math.max(maxZ, point.z)
       }
       this.miniMapBounds = { cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, size: Math.max(maxX - minX, maxZ - minZ, 1) }
-      const stride = Math.max(1, Math.ceil(samples.length / 220))
-      let path = ''
-      for (let i = 0; i < samples.length; i += stride) {
-        const [x, y] = this.mapCoordinate(samples[i].x, samples[i].z)
-        path += `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)} `
-      }
-      path += 'Z'
-      this.root.querySelector<SVGPathElement>('.minimap-track')!.setAttribute('d', path)
-      const shortcuts = this.root.querySelector<SVGGElement>('.minimap-shortcuts')!
-      const shortcutPaths = map.track.shortcuts.map(shortcut => {
-        const element = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      const minimumY = Math.min(...routes.map(route => route.averageY))
+      const routeLayer = this.root.querySelector<SVGGElement>('.minimap-routes')!
+      const routeElements: SVGElement[] = []
+      for (const route of routes.sort((a, b) => a.averageY - b.averageY)) {
+        const stride = Math.max(1, Math.ceil(route.samples.length / 220))
         let d = ''
-        const gap = Math.max(1, Math.ceil(shortcut.samples.length / 80))
-        for (let i = 0; i < shortcut.samples.length; i += gap) {
-          const [x, y] = this.mapCoordinate(shortcut.samples[i].x, shortcut.samples[i].z)
+        for (let i = 0; i < route.samples.length; i += stride) {
+          const [x, y] = this.mapCoordinate(route.samples[i].x, route.samples[i].z)
           d += `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)} `
         }
+        if (route.closed) d += 'Z'
+        const elevated = route.averageY > minimumY + 1.1
+        if (elevated) {
+          const casing = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          casing.setAttribute('d', d)
+          casing.setAttribute('class', 'minimap-casing')
+          routeElements.push(casing)
+        }
+        const element = document.createElementNS('http://www.w3.org/2000/svg', 'path')
         element.setAttribute('d', d)
-        element.setAttribute('class', 'minimap-shortcut')
-        return element
-      })
-      shortcuts.replaceChildren(...shortcutPaths)
+        element.setAttribute('class', route.shortcut ? 'minimap-shortcut' : 'minimap-track')
+        routeElements.push(element)
+
+        const arrowSamples = route.samples
+        const directionD: string[] = []
+        const arrowCount = Math.min(5, Math.max(2, Math.floor(arrowSamples.length / 22)))
+        for (let arrow = 1; arrow <= arrowCount; arrow += 1) {
+          const point = arrowSamples[Math.floor((arrow / (arrowCount + 1)) * (arrowSamples.length - 1))]
+          const [cx, cy] = this.mapCoordinate(point.x, point.z)
+          const scale = 1.15
+          const fx = point.tx * scale
+          const fy = -point.tz * scale
+          const px = -fy * 0.58
+          const py = fx * 0.58
+          directionD.push(`M${(cx + fx).toFixed(2)} ${(cy + fy).toFixed(2)}L${(cx - fx + px).toFixed(2)} ${(cy - fy + py).toFixed(2)}L${(cx - fx - px).toFixed(2)} ${(cy - fy - py).toFixed(2)}Z`)
+        }
+        if (directionD.length) {
+          const arrows = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          arrows.setAttribute('d', directionD.join(''))
+          arrows.setAttribute('class', route.shortcut ? 'minimap-arrow minimap-arrow-shortcut' : 'minimap-arrow')
+          routeElements.push(arrows)
+        }
+      }
+      routeLayer.replaceChildren(...routeElements)
+
+      const start = map.track.samples[0]
+      const left = this.mapCoordinate(start.x - start.rx * map.track.halfWidth, start.z - start.rz * map.track.halfWidth)
+      const right = this.mapCoordinate(start.x + start.rx * map.track.halfWidth, start.z + start.rz * map.track.halfWidth)
+      const finishD = `M${left[0].toFixed(2)} ${left[1].toFixed(2)}L${right[0].toFixed(2)} ${right[1].toFixed(2)}`
+      this.root.querySelector<SVGPathElement>('.minimap-finish-casing')!.setAttribute('d', finishD)
+      this.root.querySelector<SVGPathElement>('.minimap-finish')!.setAttribute('d', finishD)
       this.miniMapTrackId = map.track.id
     }
 
@@ -241,7 +273,7 @@ export class Ui {
       marker.style.display = pose ? '' : 'none'
       if (!pose) return
       const [x, y] = this.mapCoordinate(pose.x, pose.z)
-      marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(pose.yaw * 180 / Math.PI).toFixed(1)})`)
+    marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(pose.yaw * 180 / Math.PI).toFixed(1)})`)
     }
     for (const seat of SEATS) placeMarker(`.map-seat-${seat}`, map.players[seat])
     this.q<HTMLElement>('.hud-minimap').dataset.localSeat = map.localSeat ?? ''
@@ -701,8 +733,8 @@ export class Ui {
   <div class="hud-standings">${SEATS.map(driver).join('')}</div>
   <div class="hud-minimap" aria-label="Track minimap">
     <svg viewBox="0 0 100 100" role="img" aria-hidden="true">
-      <path class="minimap-track" d=""></path><g class="minimap-shortcuts"></g>
-      ${SEATS.map(seat => `<g class="map-seat-${seat}" style="display:none" fill="${SEAT_COLORS[seat]}"><circle r="2.4"></circle></g>`).join('')}
+      <g class="minimap-routes"></g><path class="minimap-finish-casing" d=""></path><path class="minimap-finish" d=""></path>
+      ${SEATS.map(seat => `<g class="map-seat-${seat}" style="display:none" fill="${SEAT_COLORS[seat]}"><path d="M0 -3.8 L2.55 2.8 L0 1.6 L-2.55 2.8 Z"></path></g>`).join('')}
     </svg><span class="minimap-label">TRACK</span>
   </div>
   <div class="hud-room-controls">

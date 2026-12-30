@@ -473,7 +473,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .hud-minimap {
   position: absolute;
   left: calc(22px + var(--safe-l));
-  bottom: calc(24px + var(--safe-b));
+  top: calc(78px + var(--safe-t));
   width: clamp(116px, 14vw, 154px);
   aspect-ratio: 1;
   display: grid;
@@ -484,12 +484,16 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   transform: skewX(-8deg);
 }
 .hud-minimap svg { width: 100%; height: 100%; overflow: visible; transform: skewX(8deg); }
+.screen-hud[data-mode='online'] .hud-minimap { top: calc(226px + var(--safe-t)); }
 .minimap-track { fill: none; stroke: rgba(245,248,252,.82); stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .minimap-shortcut { fill: none; stroke: var(--hud-secondary); stroke-width: 1.15; stroke-dasharray: 2.2 2.2; stroke-linecap: round; opacity: .88; vector-effect: non-scaling-stroke; }
-.map-own path { fill: var(--hud-accent); stroke: #071018; stroke-width: .9; stroke-linejoin: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 2px var(--hud-accent)); }
-.map-opponent circle { fill: var(--hud-secondary); stroke: #071018; stroke-width: .8; vector-effect: non-scaling-stroke; }
-.map-seat-p1 circle, .map-seat-p2 circle, .map-seat-p3 circle, .map-seat-p4 circle { stroke: #071018; stroke-width: .7; vector-effect: non-scaling-stroke; }
-.hud-minimap[data-local-seat='p1'] .map-seat-p1 circle, .hud-minimap[data-local-seat='p2'] .map-seat-p2 circle, .hud-minimap[data-local-seat='p3'] .map-seat-p3 circle, .hud-minimap[data-local-seat='p4'] .map-seat-p4 circle { r: 3.7; stroke: #fff; stroke-width: 1.1; }
+.minimap-casing { fill: none; stroke: rgba(3,8,13,.94); stroke-width: 4.4; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.minimap-arrow { fill: #071018; stroke: rgba(255,255,255,.9); stroke-width: .55; vector-effect: non-scaling-stroke; }
+.minimap-arrow-shortcut { fill: var(--hud-accent); stroke: #061219; }
+.minimap-finish-casing { fill: none; stroke: #071018; stroke-width: 4; vector-effect: non-scaling-stroke; }
+.minimap-finish { fill: none; stroke: #fff; stroke-width: 1.55; stroke-dasharray: 1.4 1.1; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 2px #fff); }
+.map-seat-p1 path, .map-seat-p2 path, .map-seat-p3 path, .map-seat-p4 path { stroke: #071018; stroke-width: .8; stroke-linejoin: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1.6px currentColor); }
+.hud-minimap[data-local-seat='p1'] .map-seat-p1 path, .hud-minimap[data-local-seat='p2'] .map-seat-p2 path, .hud-minimap[data-local-seat='p3'] .map-seat-p3 path, .hud-minimap[data-local-seat='p4'] .map-seat-p4 path { stroke: #fff; stroke-width: 1.2; }
 .minimap-label { position: absolute; right: 9px; bottom: 7px; font: 800 8px/1 var(--display); letter-spacing: .2em; color: var(--hud-muted); transform: skewX(8deg); }
 .hud-room-controls { position: absolute; left: 50%; top: calc(76px + var(--safe-t)); display: flex; gap: 8px; transform: translateX(-50%); pointer-events: auto; }
 .hud-room-controls .btn { min-width: 0; padding: 8px 14px; font-size: 12px; }
@@ -554,7 +558,8 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 @keyframes arcade-pop-in { 0% { opacity: 0; transform: translate(-50%, -12px) scale(.65); } 65% { opacity: 1; transform: translate(-50%, 2px) scale(1.08); } 100% { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 
 @media (max-width: 720px), (max-height: 520px) {
-  .hud-minimap { left: calc(10px + var(--safe-l)); bottom: calc(14px + var(--safe-b)); width: clamp(76px, 22vw, 104px); padding: 6px; border-radius: 13px; }
+  .hud-minimap { left: calc(10px + var(--safe-l)); top: calc(66px + var(--safe-t)); width: clamp(76px, 22vw, 104px); padding: 6px; border-radius: 13px; }
+  .screen-hud[data-mode='online'] .hud-minimap { top: calc(218px + var(--safe-t)); }
   .minimap-label { right: 6px; bottom: 5px; font-size: 7px; }
   .hud-speed { right: calc(10px + var(--safe-r)); bottom: calc(16px + var(--safe-b)); width: min(136px, 38vw); height: 116px; padding-bottom: 8px; }
   .speed-arc { height: 92px; }

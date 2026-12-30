@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { Track } from '../src/game/track'
+import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 import { WrongWayDetector } from '../src/game/wrongWay'
 
 describe('wrong-way warning', () => {
@@ -16,5 +18,19 @@ describe('wrong-way warning', () => {
     expect(detector.update(-8, 0.2)).toBe(false)
     for (let i = 0; i < 8; i += 1) detector.update(0, 0.05)
     expect(detector.active).toBe(false)
+  })
+
+  it('does not flag forward travel along a time-attack shortcut as wrong-way', () => {
+    const course = new Track(TIME_ATTACK_TRACKS[0])
+    const shortcut = course.shortcuts[0]
+    const sample = shortcut.samples[Math.floor(shortcut.samples.length / 2)]
+    const surface = course.nearest(sample.x, sample.z, shortcut.id)
+    const vx = surface.tx * 12
+    const vz = surface.tz * 12
+    const detector = new WrongWayDetector()
+    for (let i = 0; i < 20; i += 1) {
+      const alongShortcutSpeed = vx * surface.tx + vz * surface.tz
+      expect(detector.update(alongShortcutSpeed, 0.05)).toBe(false)
+    }
   })
 })

@@ -1,5 +1,8 @@
 import trackJson from '../../shared/track.json'
 
+/** Lateral distance from the road edge to the guardrail centreline, in metres. */
+export const GUARDRAIL_OFFSET = 2.1
+
 /** The track definition shared by the client (bundled) and the server (read at startup). */
 export type TrackData = {
   version: number
@@ -27,6 +30,8 @@ export type TrackShortcutData = {
   width?: number
   /** Raised centre span for a grade-separated overpass, returning smoothly to both joins. */
   bridgeLift?: number
+  /** Side of the main road used by both fork/merge aprons; defaults from the route direction. */
+  joinSide?: -1 | 1
   /** Interior world-space control points; endpoints and tangent handles come from the main route. */
   points: [number, number][]
 }
@@ -44,6 +49,8 @@ export type TrackNearest = {
   grade: number
   halfWidth: number
   pathId: string
+  /** Arc distance along the selected main route or shortcut. */
+  pathS: number
 }
 
 /** One horizontal arc-length sample of the centreline, about one metre apart. */
@@ -63,11 +70,12 @@ export type TrackSample = {
   s: number
 }
 
-export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number }
+export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number; joinSide: -1 | 1; joinOffset: number }
 
 export const DEFAULT_TRACK = trackJson as TrackData
 
 const SAMPLES_PER_SEGMENT = 48
+const JOIN_SELECTION_WINDOW = 32
 
 type DensePoint = TrackPoint & { y: number }
 
@@ -261,8 +269,8 @@ export class Track {
   /** Closest point on any usable road centreline, including shortcut branches. */
   nearest(x: number, z: number, preferredPathId?: string): TrackNearest {
     const paths = [
-      { id: this.id, samples: this.samples, closed: true, halfWidth: this.halfWidth },
-      ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, halfWidth: shortcut.width / 2 })),
+      { id: this.id, samples: this.samples, closed: true, halfWidth: this.halfWidth, length: this.length, shortcut: false },
+      ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, halfWidth: shortcut.width / 2, length: shortcut.length, shortcut: true })),
     ]
     let bestSamples = this.samples
     let bestClosed = true
@@ -277,13 +285,16 @@ export class Track {
     let bestLateral = 0
     let bestHalfWidth = this.halfWidth
     let bestT = 0
+    let bestPathS = 0
     let bestDistance = Infinity
     let bestScore = Infinity
+    let mainProjection: { distance: number; lateral: number } | null = null
     for (const path of paths) {
       const segmentCount = path.closed ? path.samples.length : path.samples.length - 1
       for (let i = 0; i < segmentCount; i += 1) {
         const a = path.samples[i]
-        const b = path.samples[(i + 1) % path.samples.length]
+        const nextIndex = (i + 1) % path.samples.length
+        const b = path.samples[nextIndex]
         const dx = b.x - a.x
         const dz = b.z - a.z
         const lengthSquared = dx * dx + dz * dz
@@ -298,9 +309,23 @@ export class Track {
         const ox = x - cx
         const oz = z - cz
         const distance = ox * ox + oz * oz
-        // At a grade-separated crossing, keep the car on the route it entered rather than
-        // snapping between the bridge deck and the lower road solely because their XY centres cross.
-        const score = Math.max(0, Math.sqrt(distance) - (path.id === preferredPathId ? 3.5 : 0))
+        const arcSpan = path.closed && nextIndex === 0 ? path.length - a.s : b.s - a.s
+        const pathS = a.s + arcSpan * t
+        const distanceFromJoin = Math.min(pathS, path.length - pathS)
+        // While the main route is active, a shortcut is selectable only in its real fork/merge
+        // apron. This prevents an X-Z-only query from switching layers at a distant overpass.
+        if (preferredPathId === this.id && path.shortcut && distanceFromJoin > JOIN_SELECTION_WINDOW) continue
+        if (preferredPathId === this.id && path.shortcut) {
+          if (distance > (this.halfWidth + path.halfWidth + 2) ** 2) continue
+          mainProjection ??= this.projectMain(x, z)
+          const route = this.shortcuts.find(shortcut => shortcut.id === path.id)
+          if (!route || !mainProjection || mainProjection.lateral * route.joinSide < this.halfWidth * 0.24) continue
+        }
+        // Keep a modest main-road bias so the car can leave through an apron, but strongly retain
+        // an already-entered shortcut across a grade-separated crossing.
+        const preference = path.id === preferredPathId ? (path.shortcut ? 8 : 0.35) : 0
+        // Do not clamp to zero: a flat preference plateau can select a far segment on the same path.
+        const score = Math.sqrt(distance) - preference
         // The route list starts with the main road, so a strict comparison made exact shared-endpoint
         // ties jump back to the main road even when the car is already committed to a shortcut.
         const preferredTie = Math.abs(score - bestScore) <= 1e-6
@@ -322,6 +347,7 @@ export class Track {
           bestLateral = ox * rx + oz * rz
           bestHalfWidth = path.halfWidth
           bestT = t
+          bestPathS = pathS
         }
       }
     }
@@ -343,11 +369,36 @@ export class Track {
       grade: a.grade + (b.grade - a.grade) * bestT,
       halfWidth: bestHalfWidth,
       pathId,
+      pathS: bestPathS,
     }
   }
 
   distanceToCenter(x: number, z: number): number {
     return this.nearest(x, z).distance
+  }
+
+  /** Closest signed lateral projection on the main circuit, used to qualify a fork entry. */
+  private projectMain(x: number, z: number): { distance: number; lateral: number } {
+    let bestDistanceSquared = Infinity
+    let bestLateral = 0
+    for (let i = 0; i < this.samples.length; i += 1) {
+      const a = this.samples[i]
+      const b = this.samples[(i + 1) % this.samples.length]
+      const dx = b.x - a.x
+      const dz = b.z - a.z
+      const lengthSquared = dx * dx + dz * dz
+      const t = lengthSquared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0
+      const ox = x - (a.x + dx * t)
+      const oz = z - (a.z + dz * t)
+      const distanceSquared = ox * ox + oz * oz
+      if (distanceSquared >= bestDistanceSquared) continue
+      const length = Math.max(1e-9, Math.sqrt(lengthSquared))
+      const rx = dz / length
+      const rz = -dx / length
+      bestDistanceSquared = distanceSquared
+      bestLateral = ox * rx + oz * rz
+    }
+    return { distance: Math.sqrt(bestDistanceSquared), lateral: bestLateral }
   }
 
   /** A point on the track at horizontal arc length `s` and lateral offset, with heading and grade. */
@@ -376,22 +427,38 @@ export class Track {
 
   private buildShortcut(shortcut: TrackShortcutData): TrackShortcut {
     const { id, name, fromCheckpoint, toCheckpoint, points } = shortcut
-    const handle = shortcut.handle ?? 8
+    const handle = shortcut.handle ?? 12
     const width = shortcut.width ?? this.width * 0.78
     const bridgeLift = shortcut.bridgeLift ?? 0
     if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
       || !Number.isInteger(toCheckpoint) || toCheckpoint < 0 || toCheckpoint >= this.checkpoints || toCheckpoint === fromCheckpoint || points.length > 4
-      || !Number.isFinite(handle) || handle < 0 || handle > 8
+      || !Number.isFinite(handle) || handle < 0 || handle > 24
       || !Number.isFinite(width) || width < 6 || width > this.width
       || !Number.isFinite(bridgeLift) || bridgeLift < 0 || bridgeLift > 18
+      || (shortcut.joinSide !== undefined && shortcut.joinSide !== -1 && shortcut.joinSide !== 1)
       || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
       throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
     }
-    const from = this.pointAt((fromCheckpoint / this.checkpoints) * this.length, 0)
-    const to = this.pointAt((toCheckpoint / this.checkpoints) * this.length, 0)
-    const tangentAt = (yaw: number): [number, number] => [Math.sin(yaw), Math.cos(yaw)]
-    const fromTangent = tangentAt(from.yaw)
-    const toTangent = tangentAt(to.yaw)
+    const fromS = (fromCheckpoint / this.checkpoints) * this.length
+    const toS = (toCheckpoint / this.checkpoints) * this.length
+    const fromCenter = this.pointAt(fromS, 0)
+    const toCenter = this.pointAt(toS, 0)
+    const chordSide = (toCenter.x - fromCenter.x) * Math.cos(fromCenter.yaw) - (toCenter.z - fromCenter.z) * Math.sin(fromCenter.yaw)
+    const joinSide = shortcut.joinSide ?? (chordSide < 0 ? -1 : 1)
+    // Put the branch centreline at the outer road edge. Its inner pavement overlaps the main
+    // road just enough to form a driveable apron, instead of laying two full-width decks on top.
+    const joinOffset = this.halfWidth + width * 0.3
+    const edgePointAt = (s: number) => this.pointAt(s, joinSide * joinOffset)
+    const from = edgePointAt(fromS)
+    const to = edgePointAt(toS)
+    const tangentAt = (s: number): [number, number] => {
+      const before = edgePointAt(s - 2)
+      const after = edgePointAt(s + 2)
+      const length = Math.max(1e-6, Math.hypot(after.x - before.x, after.z - before.z))
+      return [(after.x - before.x) / length, (after.z - before.z) / length]
+    }
+    const fromTangent = tangentAt(fromS)
+    const toTangent = tangentAt(toS)
     const controls: [number, number][] = [
       [from.x, from.z],
       [from.x + fromTangent[0] * handle, from.z + fromTangent[1] * handle],
@@ -403,15 +470,29 @@ export class Track {
     for (let i = 1; i < controls.length; i += 1) controlDistances.push(controlDistances[i - 1] + Math.hypot(controls[i][0] - controls[i - 1][0], controls[i][1] - controls[i - 1][1]))
     const controlLength = controlDistances[controlDistances.length - 1]
     const heights = controlDistances.map(distance => {
-      const progress = distance / Math.max(1e-6, controlLength)
-      return from.y + (to.y - from.y) * progress
+      const t = distance / Math.max(1e-6, controlLength)
+      const t2 = t * t
+      const t3 = t2 * t
+      const h00 = 2 * t3 - 3 * t2 + 1
+      const h10 = t3 - 2 * t2 + t
+      const h01 = -2 * t3 + 3 * t2
+      const h11 = t3 - t2
+      return h00 * from.y + h10 * controlLength * from.grade + h01 * to.y + h11 * controlLength * to.grade
     })
     const samples = openSamples(controls, heights)
     if (bridgeLift > 0) {
       const routeLength = samples[samples.length - 1].s
+      const joinFade = Math.min(32, routeLength * 0.38)
+      const smooth = (value: number) => {
+        const t = Math.max(0, Math.min(1, value))
+        return t * t * (3 - 2 * t)
+      }
       for (const sample of samples) {
-        const progress = sample.s / Math.max(1e-6, routeLength)
-        sample.y += bridgeLift * Math.sin(Math.PI * progress) ** 2
+        // Keep the deck at the main road's exact height throughout the real join apron;
+        // the bridge lift plateaus only after both ramps have smoothly cleared the roadway.
+        const enter = smooth(sample.s / Math.max(1e-6, joinFade))
+        const leave = smooth((routeLength - sample.s) / Math.max(1e-6, joinFade))
+        sample.y += bridgeLift * Math.min(enter, leave)
       }
       for (let i = 0; i < samples.length; i += 1) {
         const previous = samples[Math.max(0, i - 1)]
@@ -419,6 +500,6 @@ export class Track {
         samples[i].grade = (next.y - previous.y) / Math.max(1e-6, next.s - previous.s)
       }
     }
-    return { ...shortcut, width, samples, length: samples[samples.length - 1].s }
+    return { ...shortcut, width, samples, length: samples[samples.length - 1].s, joinSide, joinOffset }
   }
 }

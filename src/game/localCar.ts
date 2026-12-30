@@ -61,8 +61,8 @@ export class OwnCar implements Motion {
   }
 
   /** Puts the car back on the centreline at the nearest point, facing along the track. */
-  reset(track: Track): void {
-    const near = track.nearest(this.x, this.z)
+  reset(track: Track, preferredPathId = track.id): void {
+    const near = track.nearest(this.x, this.z, preferredPathId)
     this.place(near.cx, near.cz, Math.atan2(near.tx, near.tz))
   }
 

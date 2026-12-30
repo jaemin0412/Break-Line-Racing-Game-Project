@@ -392,10 +392,11 @@ export class Game {
   /** Puts the own car back on the racing line when it is stuck against a wall. */
   resetCar(): void {
     if (!this.ownsLiveCar()) return
-    this.own.reset(this.track)
+    const preferredPathId = this.mode === 'time-attack' ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
+    this.own.reset(this.track, preferredPathId)
     this.wrongWayDetector.reset()
     this.urgent = true
-    this.cam.snapTo({ ...this.own, y: this.track.nearest(this.own.x, this.own.z).y })
+    this.cam.snapTo({ ...this.own, y: this.track.nearest(this.own.x, this.own.z, preferredPathId).y })
   }
 
   setQuality(quality: Quality): void {
@@ -575,7 +576,7 @@ export class Game {
     if (shortcut) {
       if (this.track.nearest(this.own.x, this.own.z, this.activeTimeAttackShortcut ?? this.track.id).pathId === shortcut.id) this.activeTimeAttackShortcut = shortcut.id
       if (this.activeTimeAttackShortcut === shortcut.id
-        && this.track.distanceToCheckpoint(this.own.x, this.own.z, shortcut.toCheckpoint) <= CHECKPOINT_REACH) {
+        && Math.hypot(this.own.x - shortcut.samples[shortcut.samples.length - 1].x, this.own.z - shortcut.samples[shortcut.samples.length - 1].z) <= CHECKPOINT_REACH) {
         for (const checkpoint of checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, this.track.checkpoints)) {
           this.advanceTimeAttackCheckpoint(checkpoint)
           if (this.timeAttackFinished) return

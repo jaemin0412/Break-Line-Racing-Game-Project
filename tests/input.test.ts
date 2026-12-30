@@ -36,7 +36,7 @@ function makeInput() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('keyboard controls', () => {
-  it('steers toward the pressed arrow and keeps the existing WASD mapping', () => {
+  it('maps A/left arrow left and D/right arrow right', () => {
     const { input, key } = makeInput()
     key('keydown', 'ArrowUp')
     key('keydown', 'ArrowLeft')
@@ -55,9 +55,13 @@ describe('keyboard controls', () => {
 
     key('keyup', 'ArrowDown')
     key('keyup', 'ArrowRight')
-    key('keydown', 'KeyD')
+    key('keydown', 'KeyA')
     input.update()
     expect(input.move.x).toBe(-1)
+    key('keyup', 'KeyA')
+    key('keydown', 'KeyD')
+    input.update()
+    expect(input.move.x).toBe(1)
   })
 
   it('uses Shift to drift and Ctrl to activate boost', () => {
