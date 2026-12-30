@@ -301,7 +301,12 @@ export class Track {
         // At a grade-separated crossing, keep the car on the route it entered rather than
         // snapping between the bridge deck and the lower road solely because their XY centres cross.
         const score = Math.max(0, Math.sqrt(distance) - (path.id === preferredPathId ? 3.5 : 0))
-        if (score < bestScore) {
+        // The route list starts with the main road, so a strict comparison made exact shared-endpoint
+        // ties jump back to the main road even when the car is already committed to a shortcut.
+        const preferredTie = Math.abs(score - bestScore) <= 1e-6
+          && path.id === preferredPathId
+          && pathId !== preferredPathId
+        if (score < bestScore - 1e-6 || preferredTie) {
           bestScore = score
           bestDistance = distance
           bestSamples = path.samples

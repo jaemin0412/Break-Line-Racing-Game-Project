@@ -8,6 +8,7 @@ import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
 import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { RemoteCar } from './remoteCar'
+import { WrongWayDetector } from './wrongWay'
 import { DEFAULT_TRACK, Track, type TrackData } from './track'
 import { checkpointsForShortcut } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
@@ -68,6 +69,7 @@ export class Game {
   private world: World
   private readonly cam = new ChaseCamera()
   private readonly own = new OwnCar()
+  private readonly wrongWayDetector = new WrongWayDetector()
   private readonly remote = {} as Record<Seat, RemoteCar>
   private readonly views = {} as Record<Seat, CarView>
   private readonly hudMapCache: { track: Track; localSeat: Seat | null; players: Record<Seat, { x: number; z: number; yaw: number } | null> } = {
@@ -178,6 +180,7 @@ export class Game {
   get boostSlots(): number { return this.own.boostSlots }
   get drifting(): boolean { return this.own.drifting }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
+  get wrongWay(): boolean { return this.wrongWayDetector.active }
 
   setVehicle(vehicle: VehicleId): void {
     this.localVehicle = vehicle
@@ -202,6 +205,7 @@ export class Game {
     this.timeAttackLapStartedMs = 0
     this.timeAttackStartCrossed = false
     this.activeTimeAttackShortcut = null
+    this.wrongWayDetector.reset()
     this.timeAttackBestMs = bestLapMs
     this.timeAttackPaused = false
     this.timeAttackFinished = false
@@ -217,6 +221,7 @@ export class Game {
   welcome(message: Welcome): void {
     this.mode = 'online'
     this.role = message.role
+    this.wrongWayDetector.reset()
     for (const seat of SEATS) this.replaceView(seat, seat === message.role ? this.localVehicle : DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = message.rules
@@ -261,6 +266,7 @@ export class Game {
       this.collisionIds.clear()
       this.hitStopSeconds = 0
       this.onlineLaunchWindowMs = 0
+      this.wrongWayDetector.reset()
       this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
       this.raceStartedAt = 0
       this.raceElapsed = 0
@@ -370,6 +376,7 @@ export class Game {
     this.onlineLaunchWindowMs = 0
     this.timeAttackLaunchArmed = false
     this.timeAttackFinished = false
+    this.wrongWayDetector.reset()
     this.activeTimeAttackShortcut = null
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.finalTime = 0
@@ -386,6 +393,7 @@ export class Game {
   resetCar(): void {
     if (!this.ownsLiveCar()) return
     this.own.reset(this.track)
+    this.wrongWayDetector.reset()
     this.urgent = true
     this.cam.snapTo({ ...this.own, y: this.track.nearest(this.own.x, this.own.z).y })
   }
@@ -409,11 +417,16 @@ export class Game {
       if (this.input.throttle > 0 && this.role !== 'spectator') this.triggerLaunchBoost()
       this.onlineLaunchWindowMs = Math.max(0, this.onlineLaunchWindowMs - seconds * 1000)
     }
-    if (!racing && !coasting) return
+    if (!racing && !coasting) {
+      this.wrongWayDetector.reset()
+      return
+    }
     const input = racing ? this.input : IDLE_INPUT
     const stepDt = this.hitStopSeconds > 0 ? 0 : seconds
     this.hitStopSeconds = Math.max(0, this.hitStopSeconds - seconds)
     const wall = stepDt > 0 ? this.own.step(stepDt, input, this.track, this.rules!.car, this.track.id) : 0
+    if (racing) this.updateWrongWay(stepDt, this.track.id)
+    else this.wrongWayDetector.reset()
     this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
       this.wallCooldown = 0.25
@@ -521,8 +534,18 @@ export class Game {
     }
   }
 
+  private updateWrongWay(seconds: number, preferredPathId: string): void {
+    const surface = this.track.nearest(this.own.x, this.own.z, preferredPathId)
+    const alongTrackSpeed = this.own.vx * surface.tx + this.own.vz * surface.tz
+    this.wrongWayDetector.update(alongTrackSpeed, seconds)
+  }
+
   private stepTimeAttack(seconds: number): void {
-    if (this.timeAttackPaused || this.timeAttackFinished) return
+    if (this.timeAttackFinished) {
+      this.wrongWayDetector.reset()
+      return
+    }
+    if (this.timeAttackPaused) return
     this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
     if (this.timeAttackCountdownMs > 0) {
       this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
@@ -535,6 +558,7 @@ export class Game {
       return
     }
     const wall = this.own.step(seconds, this.input, this.track, this.rules!.car, this.activeTimeAttackShortcut ?? this.track.id)
+    this.updateWrongWay(seconds, this.activeTimeAttackShortcut ?? this.track.id)
     this.steerVisual += (this.input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
       this.wallCooldown = 0.25

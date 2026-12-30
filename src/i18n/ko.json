@@ -66,6 +66,7 @@
   "status.waiting.sub": "초대 링크를 보내거나 같은 방 코드로 새 탭에서 입장하세요",
   "status.watching": "관전 중",
   "status.go": "출발!",
+  "status.wrongWay": "역주행",
   "status.launchBoost": "출발 부스터!",
   "status.won": "우승!",
   "status.lost": "2위",

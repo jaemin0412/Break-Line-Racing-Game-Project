@@ -297,6 +297,7 @@ async function boot(): Promise<void> {
           boostSlots: g.boostSlots,
           drifting: g.drifting,
           boosting: g.boosting,
+          wrongWay: g.wrongWay,
           net: { rttMs: latency < 0 ? -1 : latency * 2000, packetGapMs, packets: packetsReceived },
           map: g.hudMapData,
         })

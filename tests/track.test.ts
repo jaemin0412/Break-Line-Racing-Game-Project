@@ -154,6 +154,14 @@ describe('track sampling', () => {
     expect(raisedRoutes).toBe(4)
   })
 
+  it('keeps the preferred shortcut at an exact shared fork/merge coordinate', () => {
+    const data = TIME_ATTACK_TRACKS[0]
+    const course = new Track(data)
+    const route = course.shortcuts[0]
+    const entry = course.pointAt(route.fromCheckpoint / course.checkpoints * course.length, 0)
+    expect(course.nearest(entry.x, entry.z, route.id).pathId).toBe(route.id)
+  })
+
   it('contains sustained near-right-angle turns and broad hairpins', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)

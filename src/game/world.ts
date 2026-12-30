@@ -471,12 +471,19 @@ export class World {
     }
 
     const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
+    // Branches share a short pavement area with the main road at their fork/merge. Render the
+    // shortcut surface consistently on top there instead of allowing coplanar asphalt to flicker.
+    const shortcutAsphalt = asphalt.clone()
+    shortcutAsphalt.polygonOffset = true
+    shortcutAsphalt.polygonOffsetFactor = -1
+    shortcutAsphalt.polygonOffsetUnits = -1
     for (const shortcut of track.shortcuts) {
       const openPath = { samples: shortcut.samples, closed: false }
       const branchHalfWidth = shortcut.width / 2
       const branchRoad = new THREE.Mesh(strip(track, {
         ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 24,
-      }), asphalt)
+      }), shortcutAsphalt)
+      branchRoad.renderOrder = 1
       branchRoad.receiveShadow = true
       this.scene.add(branchRoad)
       if ((shortcut.bridgeLift ?? 0) > 0) {

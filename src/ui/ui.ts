@@ -51,6 +51,7 @@ export type HudView = {
   boostSlots: number
   drifting: boolean
   boosting: boolean
+  wrongWay: boolean
   net: { rttMs: number; packetGapMs: number; packets: number }
   map: HudMapView
 }
@@ -255,6 +256,9 @@ export class Ui {
     hud.dataset.mode = view.mode
     hud.dataset.drifting = String(view.drifting)
     hud.dataset.boosting = String(view.boosting)
+    const wrongWayAlert = this.q<HTMLElement>('.hud-wrong-way')
+    wrongWayAlert.classList.toggle('is-active', view.wrongWay)
+    wrongWayAlert.setAttribute('aria-hidden', String(!view.wrongWay))
     this.set('room', timeAttack ? t('hud.timeAttack') : t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
@@ -641,6 +645,12 @@ export class Ui {
       <input data-nav class="room-input" id="room-code" type="text" maxlength="8" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" inputmode="text" aria-labelledby="room-code-label" aria-describedby="room-code-help" aria-invalid="false" data-i18n-placeholder="menu.room.placeholder">
     </label>
     <p class="room-help" id="room-code-help" data-i18n="menu.room.help"></p>
+    <nav class="menu">
+      <button data-nav class="btn btn-primary" data-action="room-create"><span data-i18n="menu.createRoom"></span></button>
+      <button data-nav class="btn" data-action="room-join"><span data-i18n="menu.joinRoom"></span></button>
+      <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
+      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
+    </nav>
     <div class="vehicle-picker">
       <label id="vehicle-select-label" for="vehicle-select" data-i18n="menu.vehicle"></label>
       <select data-nav class="vehicle-select" id="vehicle-select" aria-labelledby="vehicle-select-label"></select>
@@ -651,12 +661,6 @@ export class Ui {
       <select data-nav class="track-select" id="track-select" aria-label="타임어택 코스"></select>
       <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span></div>
     </div>
-    <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="room-create"><span data-i18n="menu.createRoom"></span></button>
-      <button data-nav class="btn" data-action="room-join"><span data-i18n="menu.joinRoom"></span></button>
-      <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
-      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
-    </nav>
     <p class="title-note" data-i18n="menu.note"></p>
   </div>
   <footer class="bottom-bar"><div class="prompts"></div><small data-i18n="credits.fonts"></small></footer>
@@ -719,6 +723,7 @@ export class Ui {
     ${Array.from({ length: MAX_BOOST_SLOTS }, () => '<span class="boost-slot"><i></i></span>').join('')}<b data-slot="boost-count">0/3</b>
   </div><i><span class="drift-fill"></span></i></div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
+  <div class="hud-wrong-way" role="status" aria-live="assertive" aria-hidden="true"><b data-i18n="status.wrongWay"></b></div>
   <div class="hud-arcade-pop"><span data-slot="arcade-pop"></span></div>
   <div class="hint"><span></span></div>
 </section>
