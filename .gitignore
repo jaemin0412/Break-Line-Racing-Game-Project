@@ -1,5 +1,28 @@
+# Dependencies
 node_modules/
+
+# Build output
+**/dist/
+**/build/
+**/coverage/
 dist/
+
+# Local environment variables and secrets
+**/.env
+**/.env.local
+**/.env.*.local
+.env.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# Operating system / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local captures and Webdev preview identity
 shots/
 /.manus-webdev/preview-identity.json
-.env.local
