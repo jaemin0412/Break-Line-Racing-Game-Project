@@ -16,6 +16,8 @@ export class ChaseCamera {
   private fov = C.fov
   private boostFov = 0
   private placed = false
+  private lastX = 0
+  private lastZ = 0
 
   /** Title screen: a slow orbit around `center`. */
   orbit(seconds: number, center: { x: number; z: number; y?: number }, radius = C.orbitRadius, height = C.orbitHeight): void {
@@ -37,6 +39,8 @@ export class ChaseCamera {
     this.look.set(car.x + fx * C.lookAhead, y + C.lookHeight, car.z + fz * C.lookAhead)
     this.camera.position.copy(this.position)
     this.camera.lookAt(this.look)
+    this.lastX = car.x
+    this.lastZ = car.z
     this.placed = true
   }
 
@@ -64,6 +68,17 @@ export class ChaseCamera {
     const targetX = car.x - fx * C.distance + rx * lean
     const targetZ = car.z - fz * C.distance + rz * lean
     const k = 1 - Math.exp(-Math.max(0, seconds) * C.follow)
+    // 차가 이번 프레임에 간 만큼 카메라도 먼저 옮긴다. 그래야 최고 속도에서 차가 점처럼 멀어지지 않는다.
+    const movedX = car.x - this.lastX
+    const movedZ = car.z - this.lastZ
+    this.lastX = car.x
+    this.lastZ = car.z
+    if (seconds > 0 && Math.hypot(movedX, movedZ) < 6) {
+      this.position.x += movedX * C.lead
+      this.position.z += movedZ * C.lead
+      this.look.x += movedX * C.lead
+      this.look.z += movedZ * C.lead
+    }
     this.position.x += (targetX - this.position.x) * k
     this.position.z += (targetZ - this.position.z) * k
     this.position.y += (y + C.height - this.position.y) * k

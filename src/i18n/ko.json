@@ -30,6 +30,8 @@
   "vehicle.bike.description": "가장 빠르지만 잘 미끄러지고 부딪히면 크게 밀립니다",
   "vehicle.atv": "ATV · 사륜",
   "vehicle.atv.description": "최고 속도는 낮지만 접지력이 좋고 몸싸움에 강합니다",
+  "vehicle.car": "슈퍼카",
+  "vehicle.car.description": "최고 속도와 접지력이 좋지만 가속이 느리고 부스터가 늦게 찹니다",
   "menu.title": "메뉴",
   "menu.continue": "계속하기",
   "menu.leave": "나가기",

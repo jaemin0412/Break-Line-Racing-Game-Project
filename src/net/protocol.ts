@@ -9,7 +9,7 @@ export const MAX_PLAYERS = 4
 
 export type Seat = 'p1' | 'p2' | 'p3' | 'p4'
 export type Role = Seat | 'spectator'
-export type VehicleId = 'kart' | 'bike' | 'atv'
+export type VehicleId = 'kart' | 'bike' | 'atv' | 'car'
 export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: round ended. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
@@ -152,7 +152,7 @@ const PHASES: readonly string[] = ['waiting', 'countdown', 'live', 'finished']
 const EVENTS: readonly string[] = ['', 'start', 'lap', 'finish', 'race']
 const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'snapshot', 'race:collision', 'pong', 'error']
 const ERROR_CODES: readonly string[] = ['invalid_message', 'room_exists', 'room_not_found', 'not_host', 'not_ready', 'room_locked']
-const VEHICLE_IDS: readonly string[] = ['kart', 'bike', 'atv']
+const VEHICLE_IDS: readonly string[] = ['kart', 'bike', 'atv', 'car']
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const WORLD_LIMIT = 500
 const SPEED_LIMIT = 200

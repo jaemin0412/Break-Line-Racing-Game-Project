@@ -18,6 +18,8 @@ import { DEFAULT_TRACK, Track, type TrackData } from './track'
 import { checkpointsForShortcut, ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
+import { TrackEffects, type EffectCar } from './trackEffects'
+import { VEHICLE_MODELS } from './vehicleModels'
 import { DEFAULT_VEHICLE_ID, vehicleRules, type VehicleCarRules } from './vehicles'
 import rulesJson from '../../shared/rules.json'
 
@@ -97,6 +99,8 @@ export class Game {
   private readonly progressReconciler = new ProgressReconciler()
   private input: CarInput = { ...IDLE_INPUT }
   private steerVisual = 0
+  private effects: TrackEffects
+  private readonly effectCars: EffectCar[] = []
   private readonly steering = new SteeringRamp()
   private readonly gearbox = new Gearbox()
   private readonly remoteGearboxes = {} as Record<Seat, Gearbox>
@@ -113,6 +117,7 @@ export class Game {
   private readonly contactCooldown: Record<Seat, number> = { p1: 0, p2: 0, p3: 0, p4: 0 }
   private readonly collisionIds = new Set<string>()
   private hitStopSeconds = 0
+  private boostView = 0
   private lastSnapshotFrame = -1
   private time = 0
   private timeAttackCountdownMs = 0
@@ -136,10 +141,12 @@ export class Game {
     for (const seat of SEATS) {
       this.remote[seat] = new RemoteCar()
       this.remoteGearboxes[seat] = new Gearbox()
-      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID, renderer.particleLimit)
+      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID, SEATS.indexOf(seat) + 1)
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
+    this.effects = new TrackEffects(renderer.particleLimit)
+    this.effects.setWorld(this.world.scene, this.track, this.world.dust)
     this.placeAll()
     this.warmup = this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
   }
@@ -485,7 +492,9 @@ export class Game {
   setQuality(quality: Quality): void {
     this.renderer.applyQuality(quality)
     this.world.setQuality(this.renderer.shadowMapSize)
-    for (const seat of SEATS) this.views[seat].setParticleLimit(this.renderer.particleLimit)
+    this.effects.dispose()
+    this.effects = new TrackEffects(this.renderer.particleLimit)
+    this.effects.setWorld(this.world.scene, this.track, this.world.dust)
   }
 
   step(seconds: number): void {
@@ -535,6 +544,8 @@ export class Game {
   render(frameSeconds: number, alpha = 1): void {
     this.time += frameSeconds
     for (const view of Object.values(this.views)) view.advanceEffects(frameSeconds)
+    this.effectCars.length = 0
+    let boostView = 0
     const state = this.state
     const timeAttack = this.mode === 'time-attack'
     if (this.mode === 'attract' || (!timeAttack && !state)) {
@@ -545,7 +556,7 @@ export class Game {
         const point = this.grid[seat]
         this.views[seat].setVisible(true)
         const surface = this.track.nearest(point.x, point.z)
-        this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, frameSeconds, 0, surface.y, surface.grade)
+        this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, frameSeconds, surface.y, surface.grade)
       }
       this.world.updateSun(this.world.start.x, this.world.start.z)
       this.audio.setEngine(0, 0)
@@ -564,18 +575,22 @@ export class Game {
         if (!shown) continue
         if (seat === this.role) {
           const surface = this.track.nearest(ownPose.x, ownPose.z, preferredOwnPath)
-          this.views[seat].update(ownPose.x, ownPose.z, ownPose.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, this.own.driftStrength, surface.y, surface.grade, this.own.boostRemaining > 0, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
+          this.views[seat].update(ownPose.x, ownPose.z, ownPose.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, surface.y, surface.grade, this.own.boostRemaining > 0, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
+          const live = this.ownsLiveCar()
+          this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: ownPose.x, y: surface.y, z: ownPose.z, yaw: ownPose.yaw, vx: this.own.vx, vz: this.own.vz, drift: this.own.driftStrength, brake: live ? this.input.brake : 0, throttle: live ? this.input.throttle : 0, surface })
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
           const surface = this.track.nearest(car.x, car.z)
-          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, car.steer, frameSeconds, car.driftStrength, surface.y, surface.grade, car.boosting, car.brake > 0)
+          this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, car.steer, frameSeconds, surface.y, surface.grade, car.boosting, car.brake > 0)
+          this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: car.x, y: surface.y, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, drift: car.driftStrength, brake: car.brake, throttle: car.throttle, surface })
         }
       }
       const focusSeat = SEATS.find(seat => state?.seats[seat].connected && state.seats[seat].playing) ?? 'p1'
       const focus = this.role === 'spectator' ? this.remote[focusSeat] : ownPose
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
       this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
+      if (this.role !== 'spectator' && !this.reducedMotion) boostView = this.own.boostRemaining > 0 ? 1 : Math.max(0, (this.speedRatio() - 0.8) / 0.2) * 0.3
       this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath)
       this.world.updateSun(focus.x, focus.z, focus.yaw)
       const throttle = this.ownsLiveCar() ? this.input.throttle : 0
@@ -592,6 +607,10 @@ export class Game {
       this.audio.setBoost(this.role !== 'spectator' && this.own.boostRemaining > 0)
       if (state) this.countdownBeep(state)
     }
+    this.effects.update(frameSeconds, this.effectCars, boostView > 0 ? { vx: this.own.vx, vz: this.own.vz, level: boostView } : null, this.cam.camera)
+    // 화면 가장자리 흐림은 부스터를 켜고 끌 때 서서히 바뀐다.
+    this.boostView += ((boostView >= 1 ? 1 : 0) - this.boostView) * (1 - Math.exp(-frameSeconds * 6))
+    this.world.scene.userData.boost = this.boostView
     this.world.scene.userData.motion = { enabled: !this.reducedMotion && this.mode !== 'attract', movers: SEATS.map(seat => this.views[seat].root) }
     this.renderer.render(this.world.scene, this.cam.camera)
   }
@@ -756,8 +775,9 @@ export class Game {
       this.remote[seat].place(point.x, point.z, point.yaw)
       if (seat === this.role) this.own.place(point.x, point.z, point.yaw)
       const surface = this.track.nearest(point.x, point.z)
-      this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, 0, 0, surface.y, surface.grade)
+      this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, 0, surface.y, surface.grade)
     }
+    this.effects.clear()
     this.urgent = false
     this.steerVisual = 0
     this.steering.reset()
@@ -773,7 +793,7 @@ export class Game {
     const rotation = current.root.rotation.clone()
     const visible = current.root.visible
     current.dispose()
-    const next = new CarView(SEAT_COLORS[seat], vehicle, this.renderer.particleLimit)
+    const next = new CarView(SEAT_COLORS[seat], vehicle, SEATS.indexOf(seat) + 1)
     next.root.position.copy(position)
     next.root.rotation.copy(rotation)
     next.setVisible(visible)
@@ -797,6 +817,7 @@ export class Game {
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
+    this.effects.setWorld(this.world.scene, this.track, this.world.dust)
     // 시작 직후에는 이전 씬의 셰이더를 아직 컴파일 중일 수 있어 끝난 뒤에 해제한다.
     void this.warmup.then(() => previous.dispose())
     this.grid = gridFor(this.track)

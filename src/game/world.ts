@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { ColorGrade } from '../engine/renderer'
 import { Atmosphere, SUN_AZIMUTH, sunlightColor, type SkyLook } from './atmosphere'
 import { SEA_LEVEL, Terrain, fbm, type TerrainStyle } from './terrain'
+import type { DustLook } from './trackEffects'
 import { SurfaceLibrary, facadeMaterial, groundMaterial, railMaterial as steelRail, roadMaterial, rockMaterial, tintTo, type GroundLook } from './surfaces'
 import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, palmGeometry, pineGeometry, placed, scatter, seededRandom, slopeAt, type Spot } from './scenery'
 
@@ -37,6 +38,8 @@ type TrackLook = {
   terrain: TerrainStyle
   ground: GroundLook
   grade: ColorGrade
+  /** 바퀴가 날리는 먼지. 네온 부두는 물보라, 빙하는 눈가루다. */
+  dust: DustLook
 }
 
 const TRACK_LOOKS: Record<string, TrackLook> = {
@@ -46,6 +49,7 @@ const TRACK_LOOKS: Record<string, TrackLook> = {
     terrain: { hills: 13, mountains: 85, terrace: 0, erosion: 0.9, sea: SUN_SIDE },
     ground: { base: 'sand', baseColor: '#c2a274', baseScale: 5, second: 'drygrass', secondColor: '#867d4c', secondScale: 9, secondAmount: 0.5, rock: 'rock', rockColor: '#a07a5c', rockScale: 14, rockSlope: 0.2, strata: 0.3 },
     grade: { shadows: [0.98, 0.98, 1.05], highlights: [1.02, 1.0, 0.97], saturation: 0.98, contrast: 1.06, vignette: 0.24 },
+    dust: { color: '#b89a70', amount: 1, spray: 0 },
   },
   'neon-jetty': {
     sky: { elevation: 32, haze: 0.006, gain: 0.06, tint: '#d9d4ff', cover: 0.42, density: 5, cloudBase: 2, cloudDepth: 1.4, night: true },
@@ -53,6 +57,7 @@ const TRACK_LOOKS: Record<string, TrackLook> = {
     terrain: { hills: 1.5, mountains: 5, terrace: 0, erosion: 0, sea: SUN_SIDE },
     ground: { base: 'concrete', baseColor: '#4d5056', baseScale: 7, second: 'asphalt', secondColor: '#33363c', secondScale: 6, secondAmount: 0.5, rock: 'concrete', rockColor: '#4a505c', rockScale: 9, rockSlope: 0.4, strata: 0 },
     grade: { shadows: [0.98, 1.0, 1.06], highlights: [1.03, 0.98, 1.05], saturation: 1.04, contrast: 1.08, vignette: 0.32 },
+    dust: { color: '#8b93a6', amount: 0.3, spray: 0.35 },
   },
   'harbor-tech-loop': {
     sky: { elevation: 46, haze: 0.003, gain: 0.24, tint: '#ffffff', cover: 0.41, density: 7, cloudBase: 1.4, cloudDepth: 2 },
@@ -60,6 +65,7 @@ const TRACK_LOOKS: Record<string, TrackLook> = {
     terrain: { hills: 2.5, mountains: 26, terrace: 0, erosion: 0.5, sea: SUN_SIDE },
     ground: { base: 'concrete', baseColor: '#7f7f78', baseScale: 8, second: 'grass', secondColor: '#66703f', secondScale: 6, secondAmount: 0.6, rock: 'rock', rockColor: '#7d776c', rockScale: 12, rockSlope: 0.25, strata: 0 },
     grade: { shadows: [0.96, 1.0, 1.04], highlights: [1.03, 1.01, 0.96], saturation: 1.08, contrast: 1.06, vignette: 0.2 },
+    dust: { color: '#a39d8c', amount: 0.55, spray: 0 },
   },
   'canyon-switchback': {
     sky: { elevation: 24, haze: 0.007, gain: 0.25, tint: '#fff3e4', cover: 0.36, density: 6, cloudBase: 2.2, cloudDepth: 1.8 },
@@ -67,6 +73,7 @@ const TRACK_LOOKS: Record<string, TrackLook> = {
     terrain: { hills: 26, mountains: 120, terrace: 0.7, erosion: 1 },
     ground: { base: 'redground', baseColor: '#b0704a', baseScale: 6, second: 'drygrass', secondColor: '#b39064', secondScale: 7, secondAmount: 0.42, rock: 'cliff', rockColor: '#b06a42', rockScale: 22, rockSlope: 0.16, strata: 0.9 },
     grade: { shadows: [1.0, 0.98, 1.03], highlights: [1.05, 1.0, 0.93], saturation: 1.08, contrast: 1.08, vignette: 0.24 },
+    dust: { color: '#b8713f', amount: 1.2, spray: 0.12 },
   },
   'glacier-crown': {
     sky: { elevation: 22, haze: 0.003, gain: 0.23, tint: '#f6faff', cover: 0.42, density: 6, cloudBase: 1.8, cloudDepth: 1.6 },
@@ -74,6 +81,7 @@ const TRACK_LOOKS: Record<string, TrackLook> = {
     terrain: { hills: 20, mountains: 150, terrace: 0, erosion: 1.1 },
     ground: { base: 'snow', baseColor: '#dfe7ee', baseScale: 7, second: 'snow', secondColor: '#cfdbe6', secondScale: 17, secondAmount: 0.5, rock: 'rock', rockColor: '#6d7378', rockScale: 18, rockSlope: 0.24, strata: 0.5 },
     grade: { shadows: [0.94, 0.99, 1.08], highlights: [1.03, 1.0, 0.97], saturation: 1.05, contrast: 1.07, vignette: 0.2 },
+    dust: { color: '#f2f7fc', amount: 1.6, spray: 0.5 },
   },
 }
 
@@ -650,8 +658,8 @@ export class World {
       const branchHalfWidth = shortcut.width / 2
       const branchMaterial = roadMaterial(this.library, shortcut.width, raised ? '#565d61' : '#4b5557', this.look.wetness)
       branchMaterial.polygonOffset = true
-      branchMaterial.polygonOffsetFactor = -1
-      branchMaterial.polygonOffsetUnits = -1
+      branchMaterial.polygonOffsetFactor = -4
+      branchMaterial.polygonOffsetUnits = -8
       if (raised) occlusionMaterials.push(branchMaterial)
       const branchRoad = new THREE.Mesh(strip(track, {
         ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 24,
@@ -747,6 +755,10 @@ export class World {
     this.atmosphere.dispose()
     this.sun.dispose()
     this.scene.clear()
+  }
+
+  get dust(): DustLook {
+    return this.look.dust
   }
 
   setQuality(shadowMapSize: number): void {

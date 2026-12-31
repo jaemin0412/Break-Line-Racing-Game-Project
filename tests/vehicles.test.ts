@@ -6,6 +6,7 @@ describe('vehicle preference', () => {
     expect(isVehicleId('kart')).toBe(true)
     expect(isVehicleId('bike')).toBe(true)
     expect(isVehicleId('atv')).toBe(true)
+    expect(isVehicleId('car')).toBe(true)
     expect(isVehicleId('truck')).toBe(false)
     expect(isVehicleId(null)).toBe(false)
   })

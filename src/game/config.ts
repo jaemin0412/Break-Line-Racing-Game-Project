@@ -16,6 +16,8 @@ export const DEFAULT_CONFIG = {
     lookHeight: 1.15,
     /** Exponential follow rate, per second. */
     follow: 6.2,
+    /** 차가 움직인 거리 중 지연 없이 바로 따라가는 비율. 0이면 빠를수록 차가 멀어진다. */
+    lead: 0.72,
     /** Camera leans away from the direction of a slide, in metres per m/s of lateral speed. */
     driftLean: 0.055,
     /** Title-screen orbit radius and height around the start line. */

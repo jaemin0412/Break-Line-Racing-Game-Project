@@ -27,6 +27,7 @@ const ENGINE_TONES: Record<VehicleId, { rate: number; brightness: number }> = {
   kart: { rate: 1, brightness: 1 },
   bike: { rate: 1.12, brightness: 1.25 },
   atv: { rate: 0.78, brightness: 0.72 },
+  car: { rate: 0.88, brightness: 1.15 },
 }
 /** 공회전(약 0.16)에서 0.95배, 레드라인에서 2.8배로 재생한다. */
 const engineRate = (rpm: number, vehicle: VehicleId): number => (0.6 + clamp01(rpm) * 2.2) * ENGINE_TONES[vehicle].rate
