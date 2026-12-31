@@ -9,8 +9,9 @@
 - Verified format: glTF Binary 2.0; 1,113,692 bytes.
 - Wheel nodes in the GLB: `go-kart_wheel_front_l`, `go-kart_wheel_front_r`, `go-kart_wheel_rear_l`, `go-kart_wheel_rear_r`.
 
-# bike.glb, supercar.glb
+# atv.glb, bike.glb, supercar.glb, driver.glb
 
-- 원본: `frontend/public/models/bike1.glb`, `car1.glb` (Tripo에서 내려받은 기존 모델)
-- 가공: `scripts/build-vehicle-models.mjs` (짐칸과 거울 제거, 바퀴와 조향부 분리, 면 수 축소)
-- 라이선스: 상업적 이용과 배포 가능 여부가 확인되지 않았다. Tripo 약관(https://www.tripo3d.ai/terms)은 다른 사용자의 공개 모델을 개인적, 비상업적 용도로 제한한다. **인터넷에 배포하기 전에 직접 생성한 모델로 교체한다.**
+- 원본: 프로젝트 소유자가 Tripo 유료 요금제에서 직접 생성한 모델 (2026-12-31)
+- 원본 보관: 합쳐서 50MB가 넘어 저장소에는 넣지 않았다. 다시 가공하려면 원본 네 개가 필요하다.
+- 가공: `scripts/build-vehicle-models.mjs` (면 수 축소, 텍스처 WebP 변환, 바퀴와 조향부 분리, 드라이버 뼈대와 가중치 추가)
+- 이용 조건: https://www.tripo3d.ai/terms (유료 요금제로 직접 생성한 결과물)

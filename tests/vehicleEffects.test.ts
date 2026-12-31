@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { offRoad, skidStrength } from '../src/game/trackEffects'
-import { VEHICLE_MODELS, modelFiles } from '../src/game/vehicleModels'
+import { VEHICLE_MODELS, driverFile, modelFiles } from '../src/game/vehicleModels'
 import { VEHICLES } from '../src/game/vehicles'
 
 describe('skid marks', () => {
@@ -33,6 +33,31 @@ describe('vehicle models', () => {
   it('목록의 파일이 모두 있고 차종마다 배치가 정해져 있다', () => {
     const files = modelFiles(JSON.parse(readFileSync('public/models/manifest.json', 'utf8')))
     for (const name of Object.values(files)) expect(existsSync(`public/models/${name}`), name).toBe(true)
+    for (const { id } of VEHICLES) expect(files[id], id).toBeTruthy()
     for (const { id } of VEHICLES) expect(VEHICLE_MODELS[id].length).toBeGreaterThan(1)
+  })
+
+  it('드라이버 파일 이름을 읽고 잘못된 이름은 버린다', () => {
+    expect(driverFile({ driver: 'driver.glb' })).toBe('driver.glb')
+    expect(driverFile({ driver: '../driver.glb' })).toBeNull()
+    expect(driverFile({ vehicles: {} })).toBeNull()
+    expect(driverFile(null)).toBeNull()
+  })
+
+  it('조향부와 바퀴, 드라이버의 뼈가 코드가 찾는 이름으로 들어 있다', () => {
+    const names = (file: string): string[] => {
+      const data = readFileSync(`public/models/${file}`)
+      const json = JSON.parse(data.subarray(20, 20 + data.readUInt32LE(12)).toString('utf8')) as { nodes: { name?: string }[] }
+      return json.nodes.map(node => node.name ?? '')
+    }
+    const files = modelFiles(JSON.parse(readFileSync('public/models/manifest.json', 'utf8')))
+    for (const { id } of VEHICLES) {
+      const found = names(files[id]!)
+      const { node } = VEHICLE_MODELS[id].steering
+      if (node) expect(found, id).toContain(node)
+      expect(found.filter(name => /wheel_(front|rear)/.test(name)).length, id).toBe(id === 'bike' ? 2 : 4)
+    }
+    const limbs = ['upperarm', 'forearm', 'fingers', 'thigh', 'shin', 'boot'].flatMap(name => [`${name}_l`, `${name}_r`])
+    expect(names('driver.glb')).toEqual(expect.arrayContaining(['pelvis', 'chest', 'head', ...limbs]))
   })
 })

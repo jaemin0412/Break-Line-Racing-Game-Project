@@ -25,6 +25,18 @@ const SPINE = 0.46
 const SHOULDER_HALF = 0.185
 const HIP_HALF = 0.095
 
+// 드라이버 GLB(키 1)의 관절 위치. scripts/build-vehicle-models.mjs 의 JOINTS 와 같아야 한다.
+const HEIGHT = 1.75
+const MODEL = {
+  hip: new THREE.Vector3(0.055, 0.495, -0.008), pelvis: new THREE.Vector3(0, 0.5, -0.008), chest: new THREE.Vector3(0, 0.6, -0.01),
+  neck: new THREE.Vector3(0, 0.845, -0.01), shoulder: new THREE.Vector3(0.118, 0.782, -0.034),
+  upperArm: 0.144, forearm: 0.143, palm: 0.166, knuckle: 0.18, thigh: 0.222, shin: 0.214,
+}
+/** 손가락이 손잡이를 감싸 쥐는 각도. */
+const GRIP = 1.75
+/** 팔다리가 목표에 조금 모자라면 이만큼까지 늘린다. */
+const STRETCH = 1.1
+
 type Ring = [y: number, rx: number, rz: number, z: number, color: THREE.Color]
 
 const DARK = new THREE.Color('#15171c')
@@ -143,6 +155,12 @@ function kitFor(hex: string): Kit {
 }
 
 const Y = new THREE.Vector3(0, 1, 0)
+const Z = new THREE.Vector3(0, 0, 1)
+/** 모델 드라이버의 형상과 재질. 여러 대가 나눠 쓴다. */
+const SHARED = new Set<unknown>()
+
+type LimbBones = { upper: THREE.Object3D; lower: THREE.Object3D; end: THREE.Object3D }
+type Skeleton = { pelvis: THREE.Object3D; chest: THREE.Object3D; head: THREE.Object3D; arms: LimbBones[]; legs: LimbBones[]; skin: THREE.SkinnedMesh }
 
 /**
  * 차에 앉은 드라이버. 손은 핸들, 발은 페달이나 발판에 붙어 있고 팔다리는 두 마디 IK로 따라간다.
@@ -166,6 +184,9 @@ export class Rider {
   private readonly ay = new THREE.Vector3()
   private readonly az = new THREE.Vector3()
   private readonly euler = new THREE.Euler()
+  private readonly turn = new THREE.Quaternion()
+  private readonly waist = new THREE.Quaternion()
+  private skeleton: Skeleton | null = null
 
   constructor(color: string, number: number, private readonly anchors: RiderAnchors) {
     const kit = kitFor(color)
@@ -190,12 +211,55 @@ export class Rider {
     this.pose({ steer: 0, lean: 0, pitch: 0, tuck: 0 }, null)
   }
 
+  /** 코드로 만든 몸을 GLB 드라이버로 바꾼다. `model`은 이 드라이버만 쓰는 복제본이어야 한다. 뼈가 모자라면 그대로 둔다. */
+  useModel(model: THREE.Object3D, material: THREE.Material): boolean {
+    const bone = (name: string) => model.getObjectByName(name)
+    let skin: THREE.SkinnedMesh | null = null
+    model.traverse(object => { if (object instanceof THREE.SkinnedMesh) skin = object })
+    const [pelvis, chest, head] = ['pelvis', 'chest', 'head'].map(bone)
+    const limbs = (names: readonly string[]) => ['l', 'r'].map(side => {
+      const [upper, lower, end] = names.map(name => bone(`${name}_${side}`))
+      return upper && lower && end ? { upper, lower, end } : null
+    })
+    const arms = limbs(['upperarm', 'forearm', 'fingers'])
+    const legs = limbs(['thigh', 'shin', 'boot'])
+    if (!skin || !pelvis || !chest || !head || arms.includes(null) || legs.includes(null)) return false
+    const mesh = skin as THREE.SkinnedMesh
+    mesh.material = material
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    // 경계가 T자 자세 기준이라 화면 밖 판정에 쓸 수 없다.
+    mesh.frustumCulled = false
+    SHARED.add(mesh.geometry).add(material)
+    this.group.clear()
+    this.group.add(model)
+    // 뼈의 크기가 모델(키 1)을 차체 좌표로 키운다.
+    const unit = HEIGHT * this.anchors.scale
+    for (const object of [pelvis, chest, head, ...[...arms, ...legs].flatMap(limb => [limb!.upper, limb!.lower, limb!.end])]) object.scale.setScalar(unit)
+    this.plate.removeFromParent()
+    this.plate.geometry = modelPlateGeometry()
+    this.plate.scale.setScalar(1)
+    chest.add(this.plate)
+    this.skeleton = { pelvis, chest, head, arms: arms as LimbBones[], legs: legs as LimbBones[], skin: mesh }
+    this.pose({ steer: 0, lean: 0, pitch: 0, tuck: 0 }, null)
+    return true
+  }
+
+  /** 뼈 행렬 텍스처는 드라이버마다 따로 있다. 형상과 재질은 나눠 쓰므로 남긴다. */
+  dispose(): void {
+    this.skeleton?.skin.skeleton.dispose()
+  }
+
   /** `grips`는 조향으로 움직인 손 위치 [+X쪽, -X쪽]. 없으면 기본 위치를 쓴다. */
   pose(motion: RiderMotion, grips: readonly [THREE.Vector3, THREE.Vector3] | null): void {
     const { scale, hip, crouch, hand, foot, elbow, knee } = this.anchors
     this.hip.set(hip[0] - motion.lean * 0.12 * scale, hip[1] - Math.abs(motion.lean) * 0.02, hip[2])
     // 숙임, 코너 안쪽으로 비틀기, 안쪽으로 기울기.
     this.spine.setFromEuler(this.euler.set(crouch + motion.pitch + motion.tuck * 0.2, -motion.steer * 0.16, motion.lean * 0.42, 'YXZ'))
+    if (this.skeleton) {
+      this.poseModel(this.skeleton, motion, grips)
+      return
+    }
     this.torso.position.copy(this.hip)
     this.torso.quaternion.copy(this.spine)
     this.head.position.set(0, SPINE + 0.215, 0.035).multiplyScalar(scale).applyQuaternion(this.spine).add(this.hip)
@@ -219,8 +283,52 @@ export class Rider {
     }
   }
 
-  /** `from`에서 `to`까지 두 마디를 놓는다. 닿지 않으면 팔다리를 뻗은 채 목표 쪽을 향한다. */
-  private limb(upper: THREE.Mesh, lower: THREE.Mesh, a: number, b: number): void {
+  private poseModel(bones: Skeleton, motion: RiderMotion, grips: readonly [THREE.Vector3, THREE.Vector3] | null): void {
+    const { scale, crouch, hand, foot, elbow, knee } = this.anchors
+    const unit = HEIGHT * scale
+    // 골반은 상체의 절반만 숙여 허리가 굽는다.
+    this.waist.setFromEuler(this.euler.set((crouch + motion.pitch) * 0.5, 0, motion.lean * 0.3, 'YXZ'))
+    const place = (bone: THREE.Object3D, point: THREE.Vector3, base: THREE.Vector3, origin: THREE.Vector3, turn: THREE.Quaternion) =>
+      bone.position.subVectors(point, base).multiplyScalar(unit).applyQuaternion(turn).add(origin)
+    // 기준점은 양쪽 고관절의 가운데다.
+    bones.pelvis.position.set(0, MODEL.pelvis.y - MODEL.hip.y, 0).multiplyScalar(unit).applyQuaternion(this.waist).add(this.hip)
+    bones.pelvis.quaternion.copy(this.waist)
+    place(bones.chest, MODEL.chest, MODEL.pelvis, bones.pelvis.position, this.waist)
+    bones.chest.quaternion.copy(this.spine)
+    place(bones.head, MODEL.neck, MODEL.chest, bones.chest.position, this.spine)
+    // 머리는 상체보다 덜 기울고 가려는 쪽을 본다.
+    bones.head.quaternion.setFromEuler(this.euler.set(Math.max(0, crouch) * 0.3 + motion.tuck * 0.1, -motion.steer * 0.42, motion.lean * 0.12, 'YXZ'))
+    for (let i = 0; i < 2; i += 1) {
+      const side = i === 0 ? 1 : -1
+      const arm = bones.arms[i]
+      this.from.copy(MODEL.shoulder).sub(MODEL.chest)
+      this.from.x *= side
+      this.from.multiplyScalar(unit).applyQuaternion(this.spine).add(bones.chest.position)
+      if (grips) this.to.copy(grips[i])
+      else this.to.set(side * hand[0], hand[1], hand[2])
+      this.pole.set(side * elbow[0], elbow[1], elbow[2])
+      // 손목이 아니라 손바닥 가운데가 손잡이에 온다.
+      this.limb(arm.upper, arm.lower, MODEL.upperArm * unit, MODEL.palm * unit, unit)
+      arm.end.position.set(0, MODEL.knuckle * arm.lower.scale.y, 0).applyQuaternion(arm.lower.quaternion).add(arm.lower.position)
+      arm.end.quaternion.multiplyQuaternions(arm.lower.quaternion, this.turn.setFromAxisAngle(Z, side * GRIP))
+      const leg = bones.legs[i]
+      this.from.set(side * MODEL.hip.x, 0, 0).multiplyScalar(unit).applyQuaternion(this.waist).add(this.hip)
+      this.to.set(side * foot[0], foot[1], foot[2])
+      this.pole.set(side * (knee[0] + Math.max(0, -side * motion.lean) * 1.4), knee[1], knee[2])
+      this.limb(leg.upper, leg.lower, MODEL.thigh * unit, MODEL.shin * unit, unit)
+      leg.end.position.copy(this.to)
+      this.orient(leg.end, this.ay.set(side * 0.12, -0.2, 1).normalize(), this.pole.set(0, -1, 0))
+    }
+  }
+
+  /** `from`에서 `to`까지 두 마디를 놓는다. 닿지 않으면 팔다리를 뻗은 채 목표 쪽을 향한다. `unit`을 주면 모자란 만큼 조금 늘린다. */
+  private limb(upper: THREE.Object3D, lower: THREE.Object3D, a: number, b: number, unit = 0): void {
+    if (unit) {
+      const stretch = THREE.MathUtils.clamp(this.to.distanceTo(this.from) / ((a + b) * 0.99), 1, STRETCH)
+      a *= stretch
+      b *= stretch
+      upper.scale.y = lower.scale.y = unit * stretch
+    }
     const direction = this.ax.subVectors(this.to, this.from)
     const distance = Math.min(Math.max(direction.length(), 1e-4), (a + b) * 0.998)
     direction.normalize()
@@ -236,7 +344,7 @@ export class Rider {
   }
 
   /** 부품의 +Y를 `up`으로, +Z를 되도록 `front`로 돌린다. */
-  private orient(mesh: THREE.Mesh, up: THREE.Vector3, front: THREE.Vector3): void {
+  private orient(mesh: THREE.Object3D, up: THREE.Vector3, front: THREE.Vector3): void {
     this.az.copy(front).addScaledVector(up, -front.dot(up))
     if (this.az.lengthSq() < 1e-6) this.az.copy(Math.abs(up.y) > 0.9 ? this.az.set(0, 0, 1) : Y).addScaledVector(up, -this.az.dot(up))
     this.az.normalize()
@@ -259,6 +367,23 @@ function numberPlateGeometry(): THREE.BufferGeometry {
   }
   geometry.computeVertexNormals()
   plateGeometry = geometry
+  return geometry
+}
+
+let modelPlate: THREE.BufferGeometry | null = null
+/** GLB 드라이버의 등에 맞춘 번호판. 가슴 뼈 기준이고 단위는 모델(키 1)이다. */
+function modelPlateGeometry(): THREE.BufferGeometry {
+  if (modelPlate) return modelPlate
+  const geometry = new THREE.PlaneGeometry(0.12, 0.108, 6, 4)
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute
+  for (let i = 0; i < position.count; i += 1) {
+    const x = position.getX(i)
+    const y = position.getY(i) + 0.118
+    const back = THREE.MathUtils.lerp(0.079, 0.095, THREE.MathUtils.smoothstep(y, 0.05, 0.14))
+    position.setXYZ(i, -x, y, 0.01 - back - 0.004 + (x / 0.06) ** 2 * 0.004)
+  }
+  geometry.computeVertexNormals()
+  modelPlate = geometry
   return geometry
 }
 
@@ -288,7 +413,7 @@ function numberMaterial(number: number): THREE.Material {
 
 /** 여러 대가 나눠 쓰는 자원이라 차를 지울 때 해제하면 안 된다. */
 export function isRiderResource(resource: unknown): boolean {
-  if (resource === SUIT || resource === HELMET || resource === VISOR || resource === plateGeometry) return true
+  if (resource === SUIT || resource === HELMET || resource === VISOR || resource === plateGeometry || resource === modelPlate || SHARED.has(resource)) return true
   for (const material of NUMBER_MATERIALS.values()) if (material === resource) return true
   for (const kit of KITS.values()) if (Object.values(kit).includes(resource as THREE.BufferGeometry)) return true
   return false
