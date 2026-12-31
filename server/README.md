@@ -31,6 +31,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | `MIN_LAP_MS` | `6000` | 테스트용 최소 랩타임 조정 |
 | `FINISHED_MS` | `9000` | 테스트용 종료 후 대기 조정 |
 | `RACE_TIMEOUT_MS` | `shared/rules.json` 값 | 첫 완주 후 남은 경주 제한시간 조정 |
+| `RACE_LIMIT_MS` | `600000` | 완주자가 없어도 경주를 끝내는 전체 제한시간 |
 
 ## 프로토콜 `brakeline-v3`
 
@@ -38,7 +39,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 ### 방 연결 및 좌석
 
-`/ws?room=ABCD&action=room:create`는 새 방을 만들고, `action=room:join`은 이미 존재하는 방에만 입장한다. 중복 생성은 `room_exists`, 알 수 없는 참가 방은 `room_not_found` 오류를 돌려준다. `action`을 생략하면 테스트 편의를 위해 자동 생성 또는 참가하는 호환 경로를 사용한다.
+`/ws?room=ABCD&action=room:create`는 새 방을 만들고, `action=room:join`은 이미 존재하는 방에만 입장한다. 중복 생성은 `room_exists`(유효한 `resume` 토큰이 있으면 자기 좌석으로 복귀), 알 수 없는 참가 방은 `room_not_found` 오류를 돌려준다. `action`을 생략하면 테스트 편의를 위해 자동 생성 또는 참가하는 호환 경로를 사용한다.
 
 새 좌석은 `waiting` 단계에서만 배정된다. `countdown`, `live`, `finished` 도중의 신규 연결은 관전자다. 연결 인사 `welcome`에는 `host`, `max_players: 4`, 현재 `round`와 `phase`, `resumed`, 검증된 `progress`, 재접속 차량 상태 `resume_pose`(없으면 `null`), 네 좌석의 `grid`가 들어간다. 호스트는 연결된 첫 좌석이며 연결 종료나 `room:leave` 시 다른 연결 좌석으로 선출된다.
 
@@ -46,7 +47,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 대기실에서 좌석 클라이언트가 `{type:"room:ready", marker, room, ready, vehicle}`를 보낸다. 차량은 `kart`, `bike`, `atv` 중 하나이며 준비할 때 고른 차종은 준비부터 해당 라운드 종료까지 고정된다. `room:start`는 호스트만 요청할 수 있고, 대기 단계에서 두 명 이상의 연결된 좌석이 모두 준비됐을 때만 카운트다운을 시작한다. 자동 시작은 없다. 준비·시작 명령은 올바른 `marker`와 `room`이 필요하다.
 
-연결 좌석을 즉시 비우려면 `{type:"room:leave", marker, room}`을 보낸다. 라운드 중 자리를 비운 차량은 이후 스냅샷에서 빠진다. 카운트다운 참가자가 두 명 미만으로 줄면 카운트다운이 취소된다. 경기가 끝난 뒤에는 대기실로 돌아오며, 다시 준비하고 호스트가 시작해야 다음 라운드가 열린다.
+연결 좌석을 즉시 비우려면 `{type:"room:leave", marker, room}`을 보낸다. 라운드 중 자리를 비운 차량은 이후 스냅샷에서 빠진다. 카운트다운 참가자가 두 명 미만으로 줄면 카운트다운이 취소된다. 경기가 끝난 뒤에는 대기실로 돌아오며, 다시 준비하고 호스트가 시작해야 다음 라운드가 열린다. 경주 중 참가자가 모두 퇴장하거나 재접속 유예가 끝나면 결과 없이 바로 대기실로 돌아온다.
 
 `room` 상태 메시지는 변경 시 전송되며 `seq`, `round`, `phase`, phase 제한시간, 호스트, 최대 좌석 수, `seats`와 심판 이벤트가 포함된다. 각 좌석 상태에는 `connected`, `ready`, `playing`, `lap`, `cp`, `finished`, 서버 순위 `place`, `time_ms`가 있다.
 

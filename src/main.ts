@@ -38,6 +38,8 @@ async function boot(): Promise<void> {
   // so connection failures before the first welcome still show their status and an exit.
   let active = false
   let welcomed = false
+  /** 이번 play()에서 한 번이라도 입장했는지. 재접속 중에도 유지된다. */
+  let joined = false
   let timeAttackTrackId = DEFAULT_TRACK.id
   let lastSeq = -1
   let poseSeq = 0
@@ -102,6 +104,7 @@ async function boot(): Promise<void> {
     connection.confirmActivity()
     if (message.type === 'welcome') {
       welcomed = true
+      joined = true
       lastSeq = -1
       lastPingAt = 0
       latency = -1
@@ -155,11 +158,15 @@ async function boot(): Promise<void> {
     audio.unlock()
     audio.startMusic()
     welcomed = false
+    joined = false
     lastSeq = -1
     status = 'connecting'
     active = true
     ui.show('hud')
-    connection.discover(bootstrapUrl(location.href), BUILD, endpoint => socketUrl(endpoint, room, loadResume(room, endpoint), action))
+    connection.discover(bootstrapUrl(location.href), BUILD, endpoint => {
+      // 한 번 입장한 뒤의 재접속은 auto로 보낸다. room:create를 반복하면 자기 방에서 room_exists로 거절된다.
+      return socketUrl(endpoint, room, loadResume(room, endpoint), joined ? 'auto' : action)
+    })
   }
 
   const ui = new Ui(i18n, save, audio, input, {
@@ -189,6 +196,8 @@ async function boot(): Promise<void> {
       ui.show(open ? 'menu' : 'hud')
     },
     leave: () => {
+      // 연결만 끊으면 재접속 유예 60초 동안 좌석과 경주가 묶이므로, 퇴장을 알리고 토큰도 버린다.
+      if (connection.send(JSON.stringify({ type: 'room:leave', marker: BUILD, room }))) storeResume(room, connection.endpoint, '')
       connection.stop()
       active = false
       welcomed = false

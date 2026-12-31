@@ -21,9 +21,10 @@ function makeInput() {
     }],
   })
   const input = new Input(() => now)
-  const key = (type: KeyEventName, code: string) => {
-    const event = { code, repeat: false, target: null, preventDefault: vi.fn() } as unknown as KeyboardEvent
+  const key = (type: KeyEventName, code: string, repeat = false) => {
+    const event = { code, repeat, target: null, preventDefault: vi.fn() } as unknown as KeyboardEvent
     handlers.get(type)?.(event)
+    return event
   }
   return {
     input, key,
@@ -64,7 +65,7 @@ describe('keyboard controls', () => {
     expect(input.move.x).toBe(1)
   })
 
-  it('uses Shift to drift and Ctrl to activate boost', () => {
+  it('uses Shift to drift and Space to activate boost', () => {
     const { input, key } = makeInput()
     key('keydown', 'ShiftLeft')
     input.update()
@@ -72,10 +73,24 @@ describe('keyboard controls', () => {
     expect(input.held('boost')).toBe(false)
 
     key('keyup', 'ShiftLeft')
-    key('keydown', 'ControlRight')
+    key('keydown', 'Space')
     input.update()
     expect(input.held('handbrake')).toBe(false)
     expect(input.held('boost')).toBe(true)
+  })
+
+  it('never binds Ctrl, because Ctrl+W closes the browser tab', () => {
+    const { input, key } = makeInput()
+    key('keydown', 'ControlLeft')
+    key('keydown', 'KeyW')
+    input.update()
+    expect(input.held('boost')).toBe(false)
+    expect(input.move.y).toBe(1)
+  })
+
+  it('blocks repeated Space keydowns so a focused HUD button is not clicked', () => {
+    const { key } = makeInput()
+    expect(key('keydown', 'Space', true).preventDefault).toHaveBeenCalled()
   })
 
   it('ramps keyboard drift strength while Shift is held, then resets on release', () => {

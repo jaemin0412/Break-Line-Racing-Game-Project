@@ -9,7 +9,8 @@ export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
 const KEY_BINDINGS: Record<Action, string[]> = {
   handbrake: ['ShiftLeft', 'ShiftRight'],
-  boost: ['ControlLeft', 'ControlRight'],
+  // Ctrl은 W와 함께 누르면 브라우저 탭이 닫히므로(Ctrl+W) 주행 키로 쓰지 않는다.
+  boost: ['Space'],
   reset: ['KeyR'],
   pause: ['Escape', 'KeyP'],
   confirm: ['Enter', 'NumpadEnter'],
@@ -32,9 +33,9 @@ export class Input {
   /** Continuous drift pressure: keyboard ramps with hold time; gamepad reads LT pressure. */
   handbrakeStrength = 0
 
-  /** Space is a visual brake-light override only; it does not alter driving or braking physics. */
+  /** B is a visual brake-light override only; it does not alter driving or braking physics. */
   get brakeLightOverride(): boolean {
-    return this.keys.has('Space')
+    return this.keys.has('KeyB')
   }
 
   private keys = new Set<string>()
@@ -50,6 +51,10 @@ export class Input {
       this.listeners.push(() => target.removeEventListener(type, fn as EventListener))
     }
     on(window, 'keydown', e => {
+      // Keep the page from scrolling, but never block typing in text fields (room code).
+      // 반복 입력도 막아야 Space를 누르고 있을 때 포커스된 HUD 버튼이 눌리지 않는다.
+      const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
+      if (!typing && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault()
       if (e.repeat) return
       this.keys.add(e.code)
       if (KEY_BINDINGS.handbrake.includes(e.code) && this.driftKeyStartedAt === null) this.driftKeyStartedAt = this.now()
@@ -57,9 +62,6 @@ export class Input {
       for (const [action, codes] of Object.entries(KEY_BINDINGS) as [Action, string[]][]) {
         if (codes.includes(e.code)) this.pressed_.add(action)
       }
-      // Keep the page from scrolling, but never block typing in text fields (room code).
-      const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
-      if (!typing && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault()
     })
     on(window, 'keyup', e => {
       this.keys.delete(e.code)

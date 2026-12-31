@@ -45,6 +45,8 @@ function timing(name, fallback, min, max) {
 const rulesData = JSON.parse(readFileSync(RULES_FILE, 'utf8'));
 const COUNTDOWN_MS = timing('COUNTDOWN_MS', Number(rulesData.countdown_ms), 0, 10_000);
 const RACE_TIMEOUT_MS = timing('RACE_TIMEOUT_MS', Number(rulesData.race_timeout_ms), 100, 300_000);
+// 아무도 완주하지 않아도 방이 영원히 잠기지 않도록 하는 경주 전체 제한시간.
+const RACE_LIMIT_MS = timing('RACE_LIMIT_MS', 600_000, 100, 3_600_000);
 const CAR_KEYS = ['accel', 'brake', 'reverseAccel', 'maxSpeed', 'maxReverse', 'drag', 'rolling', 'grip', 'driftGrip', 'turnRate', 'driftTurn', 'carRadius'];
 for (const key of CAR_KEYS) {
   const value = rulesData.car?.[key];
@@ -119,13 +121,18 @@ class Room {
     this.reconcileHost();
   }
   sendError(ws, code) { send(ws, { type: 'error', marker: MARKER, room: this.code, code }); }
+  /** 재접속 유예 안에 있는 좌석의 토큰인지. */
+  resumable(state, resumeToken) {
+    return Boolean(resumeToken) && state.token === resumeToken && (!state.disconnectedAt || Date.now() - state.disconnectedAt <= RECONNECT_GRACE_MS);
+  }
+  canResume(resumeToken) { return SEATS.some(seat => this.resumable(this.seats[seat], resumeToken)); }
   claim(ws, resumeToken) {
     this.lastActivity = Date.now();
     let role = 'spectator';
     let resumed = false;
     for (const seat of SEATS) {
       const state = this.seats[seat];
-      if (resumeToken && state.token === resumeToken && (!state.disconnectedAt || Date.now() - state.disconnectedAt <= RECONNECT_GRACE_MS)) {
+      if (this.resumable(state, resumeToken)) {
         if (state.socket && state.socket !== ws && state.socket.readyState === WebSocket.OPEN) state.socket.close(4001, 'seat resumed elsewhere');
         role = seat;
         resumed = true;
@@ -319,8 +326,10 @@ class Room {
   checkRaceEnd(now) {
     if (this.phase !== 'live') return;
     const active = SEATS.filter(seat => this.seats[seat].playing);
-    const allFinished = active.length > 0 && active.every(seat => this.seats[seat].finished);
-    const timedOut = this.firstFinishAt > 0 && now - this.firstFinishAt > RACE_TIMEOUT_MS;
+    // 참가자가 모두 나갔거나 재접속 유예가 끝났으면 결과를 낼 대상이 없으므로 바로 대기실로 돌린다.
+    if (active.length === 0) { this.resetAfterRace(now); return; }
+    const allFinished = active.every(seat => this.seats[seat].finished);
+    const timedOut = (this.firstFinishAt > 0 && now - this.firstFinishAt > RACE_TIMEOUT_MS) || now - this.raceStartedAt > RACE_LIMIT_MS;
     if (!allFinished && !timedOut) return;
     const rest = active.filter(seat => !this.seats[seat].finished).sort((a, b) => this.seats[b].lap - this.seats[a].lap || this.seats[b].cp - this.seats[a].cp);
     for (const seat of rest) {
@@ -451,7 +460,8 @@ httpServer.on('upgrade', (request, socket, head) => {
   const roomCode = cleanRoomCode(url.searchParams.get('room'));
   const action = url.searchParams.get('action') || 'auto';
   if (!roomCode || !['auto', 'room:create', 'room:join'].includes(action)) { deny(socket); return; }
-  if (action === 'room:create' && rooms.has(roomCode)) {
+  // 방장이 자기 방으로 돌아오는 경우(유효한 재접속 토큰)는 중복 생성이 아니다.
+  if (action === 'room:create' && rooms.has(roomCode) && !rooms.get(roomCode).canResume(url.searchParams.get('resume') || '')) {
     websocketServer.handleUpgrade(request, socket, head, ws => {
       send(ws, { type: 'error', marker: MARKER, room: roomCode, code: 'room_exists' }); ws.close(1008, 'room exists');
     });
