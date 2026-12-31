@@ -90,6 +90,8 @@ export class Ui {
   private goUntil = 0
   private launchBoostUntil = 0
   private copiedUntil = 0
+  private noticeUntil = 0
+  private noticeKey = ''
   private selectedTrackId = ''
   private selectedVehicleId: VehicleId
   private miniMapTrackId = ''
@@ -179,6 +181,12 @@ export class Ui {
     this.audio.play('go')
   }
 
+  /** 서버가 준비나 시작 요청을 거절한 이유를 잠깐 보여 준다. */
+  notify(code: 'not_host' | 'not_ready' | 'room_locked'): void {
+    this.noticeKey = `notice.${code}`
+    this.noticeUntil = performance.now() + 2500
+  }
+
   copied(): void {
     this.copiedUntil = performance.now() + 1500
   }
@@ -202,7 +210,8 @@ export class Ui {
   private mapCoordinate(x: number, z: number): [number, number] {
     const bounds = this.miniMapBounds!
     const scale = 82 / bounds.size
-    return [50 + (x - bounds.cx) * scale, 50 - (z - bounds.cz) * scale]
+    // 추적 카메라에서 월드 +X는 화면 왼쪽이므로 X를 뒤집어야 지도와 조향 방향이 일치한다.
+    return [50 - (x - bounds.cx) * scale, 50 - (z - bounds.cz) * scale]
   }
 
   private updateMiniMap(map: HudMapView): void {
@@ -249,7 +258,7 @@ export class Ui {
           const point = arrowSamples[Math.floor((arrow / (arrowCount + 1)) * (arrowSamples.length - 1))]
           const [cx, cy] = this.mapCoordinate(point.x, point.z)
           const scale = 1.15
-          const fx = point.tx * scale
+          const fx = -point.tx * scale
           const fy = -point.tz * scale
           const px = -fy * 0.58
           const py = fx * 0.58
@@ -278,7 +287,7 @@ export class Ui {
       marker.style.display = pose ? '' : 'none'
       if (!pose) return
       const [x, y] = this.mapCoordinate(pose.x, pose.z)
-    marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(pose.yaw * 180 / Math.PI).toFixed(1)})`)
+    marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(-pose.yaw * 180 / Math.PI).toFixed(1)})`)
     }
     for (const seat of SEATS) placeMarker(`.map-seat-${seat}`, map.players[seat])
     this.q<HTMLElement>('.hud-minimap').dataset.localSeat = map.localSeat ?? ''
@@ -364,9 +373,10 @@ export class Ui {
       banner = role === 'spectator' ? t('status.raceover') : state.winner === role ? t('status.won') : t('status.lost')
       sub = t('status.next', { s: Math.ceil(view.phaseSeconds) })
     }
+    if (view.status === 'online' && !timeAttack && performance.now() < this.noticeUntil) sub = t(this.noticeKey)
     this.set('banner', banner)
     this.set('banner-sub', sub)
-    this.q('.hud-banner').classList.toggle('is-active', banner !== '')
+    this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     const arcadeText = view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')

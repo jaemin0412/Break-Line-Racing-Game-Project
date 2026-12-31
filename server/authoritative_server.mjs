@@ -26,6 +26,10 @@ const GRID_LANES = [3.6, -3.6, 7.2, -7.2];
 const CHECKPOINT_REACH = 14;
 const TRACK_MARGIN = 10;
 const MAX_LATENCY_MS = 1000;
+// pose가 이만큼 끊긴 차는 스냅샷에서 뺀다. 계속 실으면 클라이언트의 stale 판정이 동작하지 않는다.
+const POSE_STALE_MS = 1000;
+// 양쪽 예측 위치의 오차로 허용하는 충돌 거리 여유(m).
+const CONTACT_TOLERANCE = 2;
 const VEHICLE_IDS = new Set(['kart', 'bike', 'atv']);
 const MAX_MESSAGES_PER_SECOND = 90;
 const MAX_ROOMS = 128;
@@ -45,6 +49,8 @@ function timing(name, fallback, min, max) {
 const rulesData = JSON.parse(readFileSync(RULES_FILE, 'utf8'));
 const COUNTDOWN_MS = timing('COUNTDOWN_MS', Number(rulesData.countdown_ms), 0, 10_000);
 const RACE_TIMEOUT_MS = timing('RACE_TIMEOUT_MS', Number(rulesData.race_timeout_ms), 100, 300_000);
+// 아무도 완주하지 않아도 방이 영원히 잠기지 않도록 하는 경주 전체 제한시간.
+const RACE_LIMIT_MS = timing('RACE_LIMIT_MS', 600_000, 100, 3_600_000);
 const CAR_KEYS = ['accel', 'brake', 'reverseAccel', 'maxSpeed', 'maxReverse', 'drag', 'rolling', 'grip', 'driftGrip', 'turnRate', 'driftTurn', 'carRadius'];
 for (const key of CAR_KEYS) {
   const value = rulesData.car?.[key];
@@ -119,13 +125,18 @@ class Room {
     this.reconcileHost();
   }
   sendError(ws, code) { send(ws, { type: 'error', marker: MARKER, room: this.code, code }); }
+  /** 재접속 유예 안에 있는 좌석의 토큰인지. */
+  resumable(state, resumeToken) {
+    return Boolean(resumeToken) && state.token === resumeToken && (!state.disconnectedAt || Date.now() - state.disconnectedAt <= RECONNECT_GRACE_MS);
+  }
+  canResume(resumeToken) { return SEATS.some(seat => this.resumable(this.seats[seat], resumeToken)); }
   claim(ws, resumeToken) {
     this.lastActivity = Date.now();
     let role = 'spectator';
     let resumed = false;
     for (const seat of SEATS) {
       const state = this.seats[seat];
-      if (resumeToken && state.token === resumeToken && (!state.disconnectedAt || Date.now() - state.disconnectedAt <= RECONNECT_GRACE_MS)) {
+      if (this.resumable(state, resumeToken)) {
         if (state.socket && state.socket !== ws && state.socket.readyState === WebSocket.OPEN) state.socket.close(4001, 'seat resumed elsewhere');
         role = seat;
         resumed = true;
@@ -137,8 +148,7 @@ class Room {
       const seat = SEATS.find(value => !this.seats[value].token);
       if (seat) {
         role = seat;
-        Object.assign(this.seats[seat], { token: token(), ready: false, vehicle: 'kart', playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, pose: null });
-        this.attach(ws, seat);
+        this.occupy(ws, seat);
       }
     }
     if (role === 'spectator') {
@@ -148,6 +158,29 @@ class Room {
       ws.role = 'spectator';
     }
     this.reconcileHost();
+    this.sendWelcome(ws, role, resumed);
+    this.broadcast();
+  }
+  /** 빈 좌석을 새 토큰과 함께 배정한다. */
+  occupy(ws, seat) {
+    Object.assign(this.seats[seat], { token: token(), ready: false, vehicle: 'kart', playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, pose: null });
+    this.attach(ws, seat);
+  }
+  /** 대기실에 빈 좌석이 있으면 먼저 온 관전자부터 앉힌다. 스스로 나간 사람은 제외한다. */
+  promoteSpectators() {
+    let promoted = false;
+    for (const ws of this.observers) {
+      const seat = SEATS.find(value => !this.seats[value].token);
+      if (!seat) break;
+      if (ws.leftSeat || ws.readyState !== WebSocket.OPEN) continue;
+      this.observers.delete(ws);
+      this.occupy(ws, seat);
+      this.sendWelcome(ws, seat, false);
+      promoted = true;
+    }
+    if (promoted) this.broadcast();
+  }
+  sendWelcome(ws, role, resumed) {
     const state = role === 'spectator' ? null : this.seats[role];
     send(ws, {
       type: 'welcome', marker: MARKER, room: this.code, role, host: this.host, max_players: MAX_PLAYERS,
@@ -155,7 +188,6 @@ class Room {
       grid: GRID, round: this.round, phase: this.phase, resumed, progress: state ? { lap: state.lap, cp: state.cp } : { lap: 0, cp: TRACK.checkpoints - 1 },
       resume_pose: resumed && state?.pose ? poseFields(state.pose) : null,
     });
-    this.broadcast();
   }
   release(ws) {
     this.lastActivity = Date.now();
@@ -203,6 +235,7 @@ class Room {
       const state = this.seats[seat];
       Object.assign(state, emptySeat());
       ws.role = 'spectator';
+      ws.leftSeat = true;
       this.observers.add(ws);
       this.reconcileHost();
       this.lastActivity = Date.now();
@@ -238,14 +271,15 @@ class Room {
     const pair = `${carAId}:${carBId}`;
     if (now - (this.pairImpactAt.get(pair) || 0) < COLLISION.cooldown_ms) return;
     const predict = state => {
-      const age = Math.max(0, Math.min(COLLISION.pose_grace_ms, now - state.poseAt)) / 1000;
+      const age = Math.max(0, Math.min(COLLISION.pose_grace_ms, now - state.poseAt + state.pose.lat)) / 1000;
       return { x: state.pose.x + state.pose.vx * age, z: state.pose.z + state.pose.vz * age, vx: state.pose.vx, vz: state.pose.vz, yaw: state.pose.yaw };
     };
     const pa = predict(a), pb = predict(b), dx = pb.x - pa.x, dz = pb.z - pa.z, distance = Math.hypot(dx, dz);
     const diameter = CAR.carRadius * 2;
-    if (distance > diameter + CAR.maxSpeed * COLLISION.pose_grace_ms / 1000) return;
-    let nx = distance > diameter ? dx / distance : pa.vx - pb.vx;
-    let nz = distance > diameter ? dz / distance : pa.vz - pb.vz;
+    if (distance > diameter + CONTACT_TOLERANCE) return;
+    // 법선은 항상 A에서 B를 향한다. 상대 속도로 정하면 멀어지는 차를 다시 끌어당긴다.
+    let nx = distance > 0.001 ? dx : pa.vx - pb.vx;
+    let nz = distance > 0.001 ? dz : pa.vz - pb.vz;
     const length = Math.hypot(nx, nz);
     if (length < 0.001) { nx = 1; nz = 0; } else { nx /= length; nz /= length; }
     const closing = (pa.vx - pb.vx) * nx + (pa.vz - pb.vz) * nz;
@@ -319,8 +353,10 @@ class Room {
   checkRaceEnd(now) {
     if (this.phase !== 'live') return;
     const active = SEATS.filter(seat => this.seats[seat].playing);
-    const allFinished = active.length > 0 && active.every(seat => this.seats[seat].finished);
-    const timedOut = this.firstFinishAt > 0 && now - this.firstFinishAt > RACE_TIMEOUT_MS;
+    // 참가자가 모두 나갔거나 재접속 유예가 끝났으면 결과를 낼 대상이 없으므로 바로 대기실로 돌린다.
+    if (active.length === 0) { this.resetAfterRace(now); return; }
+    const allFinished = active.every(seat => this.seats[seat].finished);
+    const timedOut = (this.firstFinishAt > 0 && now - this.firstFinishAt > RACE_TIMEOUT_MS) || now - this.raceStartedAt > RACE_LIMIT_MS;
     if (!allFinished && !timedOut) return;
     const rest = active.filter(seat => !this.seats[seat].finished).sort((a, b) => this.seats[b].lap - this.seats[a].lap || this.seats[b].cp - this.seats[a].cp);
     for (const seat of rest) {
@@ -346,6 +382,7 @@ class Room {
       if (state.token && state.disconnectedAt && now - state.disconnectedAt > RECONNECT_GRACE_MS) Object.assign(state, emptySeat());
     }
     this.reconcileHost();
+    if (this.phase === 'waiting') this.promoteSpectators();
     if (this.phase === 'countdown' && this.starters().length < 2) {
       this.setPhase('waiting', 0, now);
       for (const seat of SEATS) Object.assign(this.seats[seat], { playing: false });
@@ -387,8 +424,8 @@ class Room {
     const cars = emptyCars();
     for (const seat of SEATS) {
       const state = this.seats[seat];
-      if (!this.connected(seat) || !state.playing || !state.pose) continue;
-      cars[seat] = { seat, seq: state.pose.seq, ...poseFields(state.pose), lap: state.lap, cp: state.cp, lat: state.pose.lat, place: state.place || this.rankOf(seat) };
+      if (!this.connected(seat) || !state.playing || !state.pose || now - state.poseAt > POSE_STALE_MS) continue;
+      cars[seat] = { seat, seq: state.pose.seq, ...poseFields(state.pose), lap: state.lap, cp: state.cp, lat: state.pose.lat, pose_time_ms: state.poseAt - state.pose.lat, place: state.place || this.rankOf(seat) };
     }
     return { type: 'snapshot', marker: MARKER, room: this.code, frame: this.frame, round: this.round, server_time_ms: now, cars };
   }
@@ -451,7 +488,8 @@ httpServer.on('upgrade', (request, socket, head) => {
   const roomCode = cleanRoomCode(url.searchParams.get('room'));
   const action = url.searchParams.get('action') || 'auto';
   if (!roomCode || !['auto', 'room:create', 'room:join'].includes(action)) { deny(socket); return; }
-  if (action === 'room:create' && rooms.has(roomCode)) {
+  // 방장이 자기 방으로 돌아오는 경우(유효한 재접속 토큰)는 중복 생성이 아니다.
+  if (action === 'room:create' && rooms.has(roomCode) && !rooms.get(roomCode).canResume(url.searchParams.get('resume') || '')) {
     websocketServer.handleUpgrade(request, socket, head, ws => {
       send(ws, { type: 'error', marker: MARKER, room: roomCode, code: 'room_exists' }); ws.close(1008, 'room exists');
     });

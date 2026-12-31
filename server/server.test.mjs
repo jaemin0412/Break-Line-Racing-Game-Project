@@ -180,6 +180,7 @@ test('poses are validated and folded into room-wide fixed 20 Hz snapshots with r
     assert.equal(received.marker, MARKER);
     assert.ok(received.frame > 0);
     assert.ok(received.server_time_ms > 0);
+    assert.ok(received.cars.p1.pose_time_ms < received.server_time_ms && received.cars.p1.pose_time_ms > received.server_time_ms - 200);
     assert.equal(received.cars.p1.seat, 'p1');
     assert.equal(received.cars.p1.lap, 1);
     assert.equal(received.cars.p1.cp, 0);
@@ -259,6 +260,55 @@ test('reconnect preserves current phase, retained physical pose, and validated c
   } finally { cleanup(child, players); }
 });
 
+test('a host repeating room:create resumes its own seat; other tokens still get room_exists', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    const host = await client(url, 'HOST', { action: 'room:create' }); players.push(host);
+    host.ws.close(); await once(host.ws, 'close');
+    const stranger = await opened(url, { room: 'HOST', action: 'room:create', resume: 'wrong-token' }); players.push(stranger);
+    assert.equal((await stranger.wait(value => value.type === 'error')).code, 'room_exists');
+    const again = await client(url, 'HOST', { action: 'room:create', resume: host.welcome.resume_token }); players.push(again);
+    assert.equal(again.welcome.role, 'p1');
+    assert.equal(again.welcome.host, 'p1');
+    assert.equal(again.welcome.resumed, true);
+  } finally { cleanup(child, players); }
+});
+
+test('a race every player left returns to waiting, so the room accepts new players', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    const p1 = await client(url, 'EMPTY', { action: 'room:create' });
+    const p2 = await client(url, 'EMPTY', { action: 'room:join' }); players.push(p1, p2);
+    await readyAndStart(players);
+    await p1.wait(roomMessage('live'));
+    p1.send({ type: 'room:leave' });
+    p2.send({ type: 'room:leave' });
+    await p1.waitNext(roomMessage('waiting'));
+    const fresh = await client(url, 'EMPTY', { action: 'room:join' }); players.push(fresh);
+    assert.equal(fresh.welcome.role, 'p1');
+    assert.equal(fresh.welcome.phase, 'waiting');
+  } finally { cleanup(child, players); }
+});
+
+test('a race nobody finishes ends at the overall limit and the room can race again', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer({ RACE_LIMIT_MS: '500' });
+  const players = [];
+  try {
+    const p1 = await client(url, 'LIMIT', { action: 'room:create' });
+    const p2 = await client(url, 'LIMIT', { action: 'room:join' }); players.push(p1, p2);
+    await readyAndStart(players);
+    const round = (await p1.wait(roomMessage('live'))).round;
+    await cross(p2, round, 0, 1);
+    const finished = await p1.wait(roomMessage('finished'));
+    assert.equal(finished.seats.p2.place, 1);
+    assert.equal(finished.seats.p1.place, 2);
+    assert.equal(finished.winner, 'p2');
+    await p1.waitNext(roomMessage('waiting'));
+  } finally { cleanup(child, players); }
+});
+
 test('race collisions broadcast a canonical pair, contact point and opposing impulses once per cooldown', { timeout: 15000 }, async () => {
   const { child, url } = await startServer();
   const players = [];
@@ -267,7 +317,7 @@ test('race collisions broadcast a canonical pair, contact point and opposing imp
     await readyAndStart(players);
     const round = (await players[0].wait(roomMessage('live'))).round;
     const center = CHECKPOINTS[4];
-    for (let i = 0; i < 4; i += 1) players[i].pose({ round, x: center.x + i * 0.1, z: center.z, cp: TRACK.checkpoints - 1, lap: 0, vx: i % 2 ? -10 : 10 });
+    for (let i = 0; i < 4; i += 1) players[i].pose({ round, x: center.x + i * 2, z: center.z, cp: TRACK.checkpoints - 1, lap: 0, vx: i % 2 ? -4 : 4 });
     await players[0].wait(snapshotWith('p4'));
     const events = players.map((player, index) => player.waitNext(value => value.type === 'race:collision'
       && (index < 2 ? value.carAId === 'p1' && value.carBId === 'p2' : value.carAId === 'p3' && value.carBId === 'p4')));
@@ -285,10 +335,12 @@ test('race collisions broadcast a canonical pair, contact point and opposing imp
       assert.ok(Number.isFinite(hit.contactPoint.x) && Number.isFinite(hit.contactPoint.z));
       assert.equal(hit.carAId, a);
       assert.equal(hit.carBId, b);
-      assert.ok(hit.impulseA.vx * hit.impulseB.vx < 0);
+      assert.ok(hit.impulseA.vx < 0 && hit.impulseB.vx > 0, 'cars are pushed apart, not together');
       assert.ok(Number.isFinite(hit.impulseA.yaw) && Number.isFinite(hit.impulseB.roll));
       assert.ok(hit.severity >= 0 && hit.severity <= 1);
     }
+    // p3-p4 충돌이 players[0]에도 도착한 뒤에 세어야 늦게 온 메시지를 새 충돌로 오인하지 않는다.
+    await players[0].wait(value => value.type === 'race:collision' && value.carAId === 'p3');
     const before = players[0].messages.filter(value => value.type === 'race:collision').length;
     players[0].send({ type: 'contact', round, target: 'p1' });
     players[1].send({ type: 'contact', round, target: 'p1' });
@@ -297,6 +349,70 @@ test('race collisions broadcast a canonical pair, contact point and opposing imp
     players[0].send({ type: 'contact', round, target: 'p2' });
     await sleep(80);
     assert.equal(players[0].messages.filter(value => value.type === 'race:collision').length, before, 'cooldown applies to that pair');
+  } finally { cleanup(child, players); }
+});
+
+test('overlapping cars that already separate get no impulse, and distant cars do not collide', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    for (let i = 0; i < 2; i += 1) players.push(await client(url, 'APART', { action: i ? 'room:join' : 'room:create' }));
+    const [p1, p2] = players;
+    await readyAndStart(players);
+    const round = (await p1.wait(roomMessage('live'))).round;
+    const center = CHECKPOINTS[4];
+    const at = (player, dx, vx) => player.pose({ round, x: center.x + dx, z: center.z, cp: TRACK.checkpoints - 1, lap: 0, vx });
+    // 5m 떨어져 서로 다가오는 두 차는 닿지 않았다.
+    at(p1, 0, 1); at(p2, 5, -1);
+    await p1.wait(snapshotWith('p2'));
+    p1.send({ type: 'contact', round, target: 'p2' });
+    await sleep(80);
+    assert.equal(p1.messages.some(value => value.type === 'race:collision'), false);
+    // 1m 겹쳐 있지만 이미 멀어지는 중이다.
+    at(p1, 0, -2); at(p2, 1, 2);
+    await p1.wait(snapshotWith('p2', car => car.seq === p2.seq));
+    p1.send({ type: 'contact', round, target: 'p2' });
+    const hit = await p1.wait(value => value.type === 'race:collision');
+    assert.ok(Math.abs(hit.impulseA.vx) < 1e-9 && Math.abs(hit.impulseB.vx) < 1e-9);
+    assert.ok(hit.separationA.x < 0 && hit.separationB.x > 0);
+  } finally { cleanup(child, players); }
+});
+
+test('a car whose poses stopped is dropped from snapshots and returns with its next pose', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    for (let i = 0; i < 2; i += 1) players.push(await client(url, 'STALE', { action: i ? 'room:join' : 'room:create' }));
+    const [p1, p2] = players;
+    await readyAndStart(players);
+    const round = (await p1.wait(roomMessage('live'))).round;
+    const point = CHECKPOINTS[4];
+    const pose = () => p1.pose({ round, x: point.x, z: point.z, cp: TRACK.checkpoints - 1, lap: 0 });
+    pose();
+    await p2.wait(snapshotWith('p1'));
+    await p2.waitNext(value => value.type === 'snapshot' && value.cars.p1 === null);
+    pose();
+    await p2.waitNext(snapshotWith('p1', car => car.seq === 2));
+  } finally { cleanup(child, players); }
+});
+
+test('waiting spectators take freed seats in order; the player who left is not reseated', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    for (let i = 0; i < 4; i += 1) players.push(await client(url, 'PROMO', { action: i ? 'room:join' : 'room:create' }));
+    const first = await client(url, 'PROMO'); const second = await client(url, 'PROMO'); players.push(first, second);
+    assert.equal(first.welcome.role, 'spectator');
+    players[2].send({ type: 'room:leave' });
+    const seated = await first.wait(value => value.type === 'welcome' && value.role === 'p3');
+    assert.ok(seated.resume_token.length >= 16);
+    await sleep(120);
+    assert.equal(second.messages.filter(value => value.type === 'welcome').length, 1);
+    players[3].send({ type: 'room:leave' });
+    await second.wait(value => value.type === 'welcome' && value.role === 'p4');
+    await sleep(120);
+    assert.equal(players[2].messages.filter(value => value.type === 'welcome').length, 1);
+    assert.equal(first.latestRoom().seats.p3.connected, true);
   } finally { cleanup(child, players); }
 });
 

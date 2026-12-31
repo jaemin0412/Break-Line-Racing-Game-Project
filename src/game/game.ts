@@ -8,10 +8,10 @@ import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
 import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { LaunchBoostTiming } from './launchBoostTiming'
-import { RemoteCar } from './remoteCar'
+import { angleDelta, RemoteCar } from './remoteCar'
 import { WrongWayDetector } from './wrongWay'
 import { DEFAULT_TRACK, Track, type TrackData } from './track'
-import { checkpointsForShortcut } from './progression'
+import { checkpointsForShortcut, ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
 import { DEFAULT_VEHICLE_ID } from './vehicles'
@@ -68,6 +68,9 @@ export class Game {
   private rules: Rules | null = null
   private track: Track
   private world: World
+  /** 지금 월드를 만든 코스 데이터. 같은 코스를 다시 시작하면 월드를 재사용한다. */
+  private worldKey = ''
+  private readonly warmup: Promise<unknown>
   private readonly cam = new ChaseCamera()
   private readonly own = new OwnCar()
   private readonly wrongWayDetector = new WrongWayDetector()
@@ -79,6 +82,7 @@ export class Game {
   private localVehicle: VehicleId
   private grid: Record<Seat, GridPoint>
   private progress = { lap: 0, cp: 0 }
+  private readonly progressReconciler = new ProgressReconciler()
   private input: CarInput = { ...IDLE_INPUT }
   private steerVisual = 0
   private lastEventSeq = -1
@@ -117,7 +121,7 @@ export class Game {
       this.views[seat].setEffectsScene(this.world.scene)
     }
     this.placeAll()
-    void this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
+    this.warmup = this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
   }
 
   get camera(): THREE.PerspectiveCamera {
@@ -233,6 +237,7 @@ export class Game {
     this.lastSnapshotFrame = -1
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
+    this.progressReconciler.reset()
     if (message.rules.track.id !== this.track.id || message.rules.track.laps !== this.track.laps || message.rules.track.width !== this.track.width) this.rebuild(message.rules)
     this.grid = message.grid
     this.placeAll()
@@ -270,6 +275,7 @@ export class Game {
       this.onlineLaunchTiming.clear()
       this.wrongWayDetector.reset()
       this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
+      this.progressReconciler.reset()
       this.raceStartedAt = 0
       this.raceElapsed = 0
       this.finalTime = 0
@@ -314,6 +320,20 @@ export class Game {
       this.remote[seat].push(car, snapshot.frame, snapshot.server_time_ms, serverClockOffsetMs, receivedAtMs)
       this.replaceView(seat, car.vehicle)
     }
+    this.reconcileProgress(receivedAtMs)
+  }
+
+  /** 심판이 인정하지 않은 체크포인트를 되돌린다. 그러지 않으면 로컬만 완주하고 서버 경주는 끝나지 않는다. */
+  private reconcileProgress(nowMs: number): void {
+    if (!this.ownsLiveCar()) return
+    const { lap, cp } = this.state!.seats[this.role as Seat]
+    if (!this.progressReconciler.shouldAdopt(this.progress, { lap, cp }, this.track.checkpoints, nowMs)) return
+    const wasFinished = this.progress.lap > this.track.laps
+    this.progress = { lap, cp }
+    this.urgent = true
+    if (!wasFinished) return
+    this.finalTime = 0
+    this.audio.startEngine()
   }
 
   collision(event: RaceCollision, serverClockOffsetMs: number, receivedAtMs = Date.now()): void {
@@ -358,7 +378,9 @@ export class Game {
   /** The own car to publish, or null when it is not racing. */
   ownPose(): OwnPose | null {
     if (!this.state || !this.ownsLiveCar()) return null
-    const { x, z, vx, vz, yaw } = this.own
+    const { x, z, vx, vz } = this.own
+    // 차체 yaw는 회전할수록 누적되고 서버는 |yaw| > 20을 거절하므로 한 바퀴 범위로 보낸다.
+    const yaw = angleDelta(0, this.own.yaw)
     return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, steer: this.input.steer, throttle: this.input.throttle, brake: this.input.brake, drifting: this.own.drifting, boosting: this.own.boostRemaining > 0, vehicle: this.localVehicle, urgent: this.urgent }
   }
 
@@ -659,12 +681,21 @@ export class Game {
   }
 
   private rebuild(rules: Rules, shortcuts?: TrackData['shortcuts']): void {
+    const key = JSON.stringify([rules.track, shortcuts ?? null])
+    if (key === this.worldKey) {
+      this.grid = gridFor(this.track)
+      return
+    }
+    this.worldKey = key
+    const previous = this.world
     this.track = new Track({ ...rules.track, version: 1, shortcuts })
     this.world = new World(this.track, this.renderer.shadowMapSize, this.renderer.gl)
     for (const seat of SEATS) {
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
+    // 시작 직후에는 이전 씬의 셰이더를 아직 컴파일 중일 수 있어 끝난 뒤에 해제한다.
+    void this.warmup.then(() => previous.dispose())
     this.grid = gridFor(this.track)
   }
 

@@ -3,6 +3,8 @@
  * persistent Web Audio synthesis is the local, network-free fallback.
  * Optional loop assets: engine-loop.mp3|wav, skid-loop.mp3|wav, boost-loop.mp3|wav.
  */
+import { assetUrl } from './assets'
+
 export type Sfx = 'wall' | 'count' | 'go' | 'lap' | 'finish' | 'join' | 'ui' | 'win' | 'lose'
 type LoopKind = 'engine' | 'skid' | 'boost'
 type LoopVoice = {
@@ -350,7 +352,7 @@ export class Audio {
     const context = this.context
     if (!context || this.assetsRequested) return
     this.assetsRequested = true
-    void fetch('/audio/manifest.json').then(response => response.ok ? response.json() : null).then(raw => {
+    void fetch(assetUrl('audio/manifest.json')).then(response => response.ok ? response.json() : null).then(raw => {
       if (!raw || this.context !== context || typeof raw !== 'object') return
       for (const kind of ['engine', 'skid', 'boost'] as const) {
         const filenames = (raw as Partial<Record<LoopKind, unknown>>)[kind]
@@ -384,7 +386,7 @@ export class Audio {
   private async fetchFirstLoop(context: AudioContext, filenames: string[]): Promise<AudioBuffer | null> {
     for (const filename of filenames) {
       try {
-        const response = await fetch(`/audio/${filename}`)
+        const response = await fetch(assetUrl(`audio/${filename}`))
         if (!response.ok) continue
         const buffer = await context.decodeAudioData(await response.arrayBuffer())
         return buffer

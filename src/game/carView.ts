@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { assetUrl } from '../engine/assets'
 import type { VehicleId } from './vehicles'
 
 export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff', p3: '#ffd84a', p4: '#b68cff' } as const
@@ -98,7 +99,8 @@ function vehicleLightRole(meshName: string, materialName: string): VehicleLightR
 
 function loadExternalModel(): Promise<ExternalModelAsset | null> {
   if (!externalModelPromise) {
-    externalModelPromise = fetch('/models/manifest.json')
+    externalModelPromise = Promise.resolve()
+      .then(() => fetch(assetUrl('models/manifest.json')))
       .then(response => {
         if (!response.ok) throw new Error(`model manifest request failed (${response.status})`)
         return response.json() as Promise<{ playerVehicle?: unknown }>
@@ -109,7 +111,7 @@ function loadExternalModel(): Promise<ExternalModelAsset | null> {
           console.warn('[CarModel] No playerVehicle GLB is configured in public/models/manifest.json; keeping the built-in vehicle.')
           return null
         }
-        const gltf = await modelLoader.loadAsync(`/models/${filename}`)
+        const gltf = await modelLoader.loadAsync(assetUrl(`models/${filename}`))
         const asset = { scene: gltf.scene, filename, references: 0, disposed: false }
         cachedExternalAsset = asset
         return asset
@@ -212,6 +214,7 @@ export class CarView {
   private boostTime = 0
   private modelSteering = 0
   private bodyPivotY = 0
+  private readonly groundShadow: THREE.Mesh
   private bodyPitch = 0
   private bodyPitchVelocity = 0
   private bodyRoll = 0
@@ -342,6 +345,7 @@ export class CarView {
     shadow.rotation.x = -Math.PI / 2
     shadow.position.y = 0.02
     this.root.add(shadow)
+    this.groundShadow = shadow
 
     if (vehicleId === 'bike') {
       this.buildBike(body)
@@ -381,7 +385,8 @@ export class CarView {
     const fitted = this.normalizeModel(model)
     const modelBounds = new THREE.Box3().setFromObject(model)
 
-    this.vehicleRoot.rotation.y = MODEL_YAW_OFFSET
+    // 바퀴 추출은 기울지 않은 상태에서 해야 하므로 경사 회전도 함께 초기화한다.
+    this.vehicleRoot.rotation.set(0, MODEL_YAW_OFFSET, 0)
     // Build neutral transforms while extracting wheels so an already-running sway never tilts them.
     this.bodyGroup.position.set(0, 0, 0)
     this.bodyGroup.rotation.set(0, 0, 0)
@@ -404,7 +409,7 @@ export class CarView {
     if (!this.hasModelHeadlights) this.addDummyLightBars(modelBounds, 'head')
     this.addRoadGlowLights(modelBounds)
     this.moveSelectedBoostFlames()
-    if (this.rider.parent !== this.root) this.root.attach(this.rider)
+    if (this.rider.parent !== this.vehicleRoot) this.vehicleRoot.attach(this.rider)
     this.vehicleRoot.visible = true
 
     this.disposeFallbackGroup(this.shell)
@@ -1064,6 +1069,9 @@ export class CarView {
     this.shell.rotation.z += (Math.max(-0.17, Math.min(0.17, -lateral * 0.024)) - this.shell.rotation.z) * Math.min(1, seconds * 10)
     this.shell.rotation.z += this.collisionRoll
     this.shell.rotation.x += (-Math.atan(grade) - this.shell.rotation.x) * Math.min(1, seconds * 10)
+    // GLB 차체와 바닥 그림자도 도로 경사를 따라간다.
+    this.vehicleRoot.rotation.x += (-Math.atan(grade) - this.vehicleRoot.rotation.x) * Math.min(1, seconds * 10)
+    this.groundShadow.rotation.x = -Math.PI / 2 - Math.atan(grade)
     const alternateLean = Math.max(-0.24, Math.min(0.24, -lateral * (this.vehicleId === 'bike' ? 0.035 : 0.018)))
     this.alternate.rotation.z += (alternateLean - this.alternate.rotation.z) * Math.min(1, seconds * 10)
     this.alternate.rotation.z += this.collisionRoll

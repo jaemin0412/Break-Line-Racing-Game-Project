@@ -38,6 +38,8 @@ async function boot(): Promise<void> {
   // so connection failures before the first welcome still show their status and an exit.
   let active = false
   let welcomed = false
+  /** 이번 play()에서 한 번이라도 입장했는지. 재접속 중에도 유지된다. */
+  let joined = false
   let timeAttackTrackId = DEFAULT_TRACK.id
   let lastSeq = -1
   let poseSeq = 0
@@ -96,12 +98,19 @@ async function boot(): Promise<void> {
     const message = decode(text, room, lastSeq)
     if (!message) return
     if (message.type === 'error') {
-      reject(message.code === 'room_not_found' ? 'room-not-found' : message.code === 'room_exists' ? 'room-exists' : 'error')
+      // 방에 들어갈 수 없는 오류만 연결을 끊는다. 준비나 시작이 거절된 것은 안내만 한다.
+      if (message.code !== 'room_not_found' && message.code !== 'room_exists') {
+        if (message.code === 'invalid_message') console.warn('server rejected a message')
+        else ui.notify(message.code)
+        return
+      }
+      reject(message.code === 'room_not_found' ? 'room-not-found' : 'room-exists')
       return
     }
     connection.confirmActivity()
     if (message.type === 'welcome') {
       welcomed = true
+      joined = true
       lastSeq = -1
       lastPingAt = 0
       latency = -1
@@ -120,8 +129,10 @@ async function boot(): Promise<void> {
       const rtt = performance.now() - message.t
       const sample = rtt / 2000
       if (sample >= 0 && sample <= MAX_LATENCY_MS / 1000) {
+        const offset = message.server_time_ms - Date.now() + rtt / 2
+        // 시계 오차가 핑마다 튀면 상대 차 위치도 튀므로 지연처럼 평활화한다.
+        clockOffsetMs = latency < 0 || Math.abs(offset - clockOffsetMs) > 250 ? offset : clockOffsetMs + (offset - clockOffsetMs) * 0.2
         latency = latency < 0 ? sample : latency + (sample - latency) * 0.2
-        clockOffsetMs = message.server_time_ms - Date.now() + rtt / 2
       }
     } else if (message.type === 'snapshot') {
       const receivedAt = Date.now()
@@ -155,11 +166,15 @@ async function boot(): Promise<void> {
     audio.unlock()
     audio.startMusic()
     welcomed = false
+    joined = false
     lastSeq = -1
     status = 'connecting'
     active = true
     ui.show('hud')
-    connection.discover(bootstrapUrl(location.href), BUILD, endpoint => socketUrl(endpoint, room, loadResume(room, endpoint), action))
+    connection.discover(bootstrapUrl(location.href), BUILD, endpoint => {
+      // 한 번 입장한 뒤의 재접속은 auto로 보낸다. room:create를 반복하면 자기 방에서 room_exists로 거절된다.
+      return socketUrl(endpoint, room, loadResume(room, endpoint), joined ? 'auto' : action)
+    })
   }
 
   const ui = new Ui(i18n, save, audio, input, {
@@ -189,6 +204,8 @@ async function boot(): Promise<void> {
       ui.show(open ? 'menu' : 'hud')
     },
     leave: () => {
+      // 연결만 끊으면 재접속 유예 60초 동안 좌석과 경주가 묶이므로, 퇴장을 알리고 토큰도 버린다.
+      if (connection.send(JSON.stringify({ type: 'room:leave', marker: BUILD, room }))) storeResume(room, connection.endpoint, '')
       connection.stop()
       active = false
       welcomed = false
@@ -266,15 +283,17 @@ async function boot(): Promise<void> {
     }
   }
 
+  let stepped = false
   const loop = new GameLoop({
+    begin: () => input.update(),
     step: dt => {
+      stepped = true
       if (input.consume('reset')) g.resetCar()
       g.setTimeAttackPaused(active && ui.screen !== 'hud')
       g.setInput(driving())
       g.step(dt)
     },
     render: (_alpha, frameSeconds) => {
-      input.update()
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
@@ -306,7 +325,9 @@ async function boot(): Promise<void> {
           map: g.hudMapData,
         })
       }
-      input.endFrame()
+      // 60Hz를 넘는 화면에서는 스텝 없는 프레임이 있으므로, 스텝이 읽기 전에는 입력을 지우지 않는다.
+      if (stepped) input.endFrame()
+      stepped = false
     },
   })
   loop.start()

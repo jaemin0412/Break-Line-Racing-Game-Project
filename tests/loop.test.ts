@@ -39,6 +39,17 @@ describe('GameLoop scheduling', () => {
       expect(frames.size).toBe(0)
     })
   }
+  it('스텝이 없는 프레임에서도 begin을 스텝과 렌더보다 먼저 호출한다', () => {
+    const order: string[] = []
+    const loop = new GameLoop({ begin: () => order.push('begin'), step: () => order.push('step'), render: () => order.push('render') })
+    loop.start()
+    frame(0.007)
+    expect(order).toEqual(['begin', 'render'])
+    order.length = 0
+    frame(0.0101)
+    expect(order).toEqual(['begin', 'step', 'render'])
+    loop.stop()
+  })
   it('keeps repeated failures bounded and start idempotent', () => {
     const step = vi.fn((): void => { throw new Error('broken step') })
     const loop = new GameLoop({ step, render: vi.fn() })
