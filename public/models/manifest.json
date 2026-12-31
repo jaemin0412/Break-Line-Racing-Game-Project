@@ -2,6 +2,8 @@
   "vehicles": {
     "kart": "go-kart.glb",
     "bike": "bike.glb",
+    "atv": "atv.glb",
     "car": "supercar.glb"
-  }
+  },
+  "driver": "driver.glb"
 }

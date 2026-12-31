@@ -141,6 +141,8 @@ try {
   const start = await p1.evaluate('({ x: window.__game.game.own.x, z: window.__game.game.own.z })')
   await p1.keyboard.down('ArrowUp')
   await sleep(1500)
+  // 한 프레임은 게임 시간으로 최대 50ms라, 느린 화면에서는 1.5초를 눌러도 몇 m밖에 못 간다.
+  await until(p1, `Math.hypot(window.__game.game.own.x - (${start.x}), window.__game.game.own.z - (${start.z})) > 4`, 'the car to drive 4 m')
   // Read and capture while the throttle is held: the start straight is short, a wall stops the car,
   // and a screenshot of the canvas can take long enough to hide that.
   const own = await p1.evaluate(`({
@@ -184,6 +186,8 @@ try {
   if (captureScreenshots) await p1.screenshot({ path: join(out, 'smoke-p1-menu.png') })
   await p1.keyboard.press('Escape')
   await p1.waitForSelector('.screen-hud.is-active')
+  // HUD는 메뉴 아래에서도 활성 상태다. 메뉴가 닫힌 뒤에 눌러야 다음 Escape가 같은 프레임에 합쳐지지 않는다.
+  await p1.waitForSelector('.screen-menu.is-active', { state: 'detached' })
 
   // Leaving closes the seat and returns to the title; the other player sees the seat go away.
   await p1.keyboard.press('Escape')

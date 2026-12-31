@@ -4,7 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { assetUrl } from '../engine/assets'
 import { Rider, isRiderResource } from './rider'
-import { VEHICLE_MODELS, modelFiles, type PaintKey, type VehicleModelSpec } from './vehicleModels'
+import { VEHICLE_MODELS, driverFile, modelFiles, type PaintKey, type VehicleModelSpec } from './vehicleModels'
 import type { VehicleId } from './vehicles'
 
 export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff', p3: '#ffd84a', p4: '#b68cff' } as const
@@ -109,7 +109,10 @@ type ModelWheel = { node: THREE.Object3D; pivot: THREE.Group; rollPivot: THREE.G
 type VehicleLightRole = 'brake' | 'head' | null
 // 용량을 줄인 GLB(Meshopt 압축)도 읽는다.
 const modelLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-let modelFilesPromise: Promise<ReturnType<typeof modelFiles>> | null = null
+let manifestPromise: Promise<unknown> | null = null
+let driverPromise: Promise<THREE.Group | null> | null = null
+const DRIVER_PAINT: PaintKey = { from: 0.3, to: 0.55, keepWhite: 1 }
+const driverMaterials = new Map<string, THREE.Material>()
 const externalModels = new Map<VehicleId, Promise<ExternalModelAsset | null>>()
 const pendingExternalModelConsumers = new Map<VehicleId, number>()
 const loggedWheelLists = new Set<string>()
@@ -130,11 +133,11 @@ function vehicleLightRole(meshName: string, materialName: string): VehicleLightR
 }
 
 /** 원본 텍스처의 붉은 도장만 좌석 색으로 바꾸고 클리어코트를 입힌다. 고무, 엔진, 유리는 그대로 둔다. */
-function liveryMaterial(source: THREE.MeshStandardMaterial, color: string, key: PaintKey): THREE.MeshPhysicalMaterial {
+function liveryMaterial(source: THREE.MeshStandardMaterial, color: string, key: PaintKey, gloss = true): THREE.MeshPhysicalMaterial {
   const material = new THREE.MeshPhysicalMaterial({
     name: source.name, color: source.color, map: source.map, normalMap: source.normalMap, normalScale: source.normalScale,
     roughness: source.roughness, roughnessMap: source.roughnessMap, metalness: source.metalness, metalnessMap: source.metalnessMap,
-    side: source.side, clearcoat: 1, clearcoatRoughness: 0.07,
+    side: source.side, clearcoat: gloss ? 1 : 0, clearcoatRoughness: 0.07,
   })
   material.onBeforeCompile = shader => {
     shader.uniforms.uPaint = { value: new THREE.Color(color) }
@@ -151,23 +154,54 @@ function liveryMaterial(source: THREE.MeshStandardMaterial, color: string, key: 
           base *= min(1.0, 0.62 / max(base.r, max(base.g, base.b)));
           diffuseColor.rgb = mix(base, uPaint * strength * (1.0 - faded) + vec3(strength) * faded, paintMask);
         }`)
+    // 천으로 된 옷은 도장처럼 반짝이면 안 된다.
+    if (gloss) shader.fragmentShader = shader.fragmentShader
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.4), paintMask);')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 0.12 + 0.88 * paintMask;')
   }
-  material.customProgramCacheKey = () => 'livery-v1'
+  material.customProgramCacheKey = () => (gloss ? 'livery-v1' : 'livery-cloth-v1')
+  return material
+}
+
+function loadManifest(): Promise<unknown> {
+  manifestPromise ??= fetch(assetUrl('models/manifest.json')).then(async response => {
+    if (!response.ok) throw new Error(`model manifest request failed (${response.status})`)
+    return response.json()
+  })
+  return manifestPromise
+}
+
+/** 네 대가 같은 드라이버를 나눠 쓰므로 한 번 받으면 계속 둔다. */
+function loadDriver(): Promise<THREE.Group | null> {
+  driverPromise ??= loadManifest()
+    .then(async manifest => {
+      const filename = driverFile(manifest)
+      return filename ? (await modelLoader.loadAsync(assetUrl(`models/${filename}`))).scene : null
+    })
+    .catch(error => {
+      console.error('[CarModel] driver GLB load failed; keeping the built-in driver.', error)
+      return null
+    })
+  return driverPromise
+}
+
+function driverMaterial(scene: THREE.Group, color: string): THREE.Material | null {
+  const cached = driverMaterials.get(color)
+  if (cached) return cached
+  let material: THREE.Material | null = null
+  scene.traverse(object => {
+    if (object instanceof THREE.Mesh && object.material instanceof THREE.MeshStandardMaterial) material = liveryMaterial(object.material, color, DRIVER_PAINT, false)
+  })
+  if (material) driverMaterials.set(color, material)
   return material
 }
 
 function loadExternalModel(vehicle: VehicleId): Promise<ExternalModelAsset | null> {
-  modelFilesPromise ??= fetch(assetUrl('models/manifest.json')).then(async response => {
-    if (!response.ok) throw new Error(`model manifest request failed (${response.status})`)
-    return modelFiles(await response.json())
-  })
   let model = externalModels.get(vehicle)
   if (!model) {
-    model = modelFilesPromise
-      .then(async files => {
-        const filename = files[vehicle]
+    model = loadManifest()
+      .then(async manifest => {
+        const filename = modelFiles(manifest)[vehicle]
         if (!filename) return null
         const gltf = await modelLoader.loadAsync(assetUrl(`models/${filename}`))
         return { vehicle, scene: gltf.scene, filename, references: 0, disposed: false }
@@ -244,7 +278,9 @@ export class CarView {
   private readonly externalMaterials = new Set<THREE.Material>()
   private readonly brakeMaterials = new Set<THREE.MeshStandardMaterial>()
   private readonly headlightMaterials = new Set<THREE.MeshStandardMaterial>()
-  private brakeRoadGlow: THREE.PointLight | null = null
+  // 조명 수가 바뀌면 모든 셰이더를 다시 컴파일하느라 화면이 멈춘다. 모델을 기다리지 않고 처음부터 둔다.
+  private readonly headRoadGlow = new THREE.PointLight(0xeef6ff, 0.9, 8, 2)
+  private readonly brakeRoadGlow = new THREE.PointLight(0xff1a1a, 0.06, 8, 2)
   private readonly discoveredBrakeNames = new Set<string>()
   private readonly discoveredHeadlightNames = new Set<string>()
   private readonly sparks: CollisionSpark[] = []
@@ -366,6 +402,11 @@ export class CarView {
       if (front) this.steered.push(holder)
     }
 
+    const { width, length } = this.spec
+    this.placeRoadGlowLights(new THREE.Box3(new THREE.Vector3(-width / 2, 0, -length / 2), new THREE.Vector3(width / 2, 1.3, length / 2)))
+    // 모델이 오기 전에는 차체 그룹이 숨겨져 있어 바깥에 둔다.
+    this.root.add(this.headRoadGlow, this.brakeRoadGlow)
+
     const shadow = new THREE.Mesh(new THREE.PlaneGeometry(this.spec.width * 1.12, this.spec.length * 1.12), SHADOW)
     shadow.rotation.x = -Math.PI / 2
     shadow.position.y = 0.02
@@ -384,8 +425,16 @@ export class CarView {
     if (this.spec.rider) {
       this.rider = new Rider(color, number, this.spec.rider)
       ;(boxy ? this.shell : this.alternate).add(this.rider.group)
+      void this.attachDriver(this.rider)
     }
     void this.attachExternalModel()
+  }
+
+  private async attachDriver(rider: Rider): Promise<void> {
+    const scene = await loadDriver()
+    const material = scene && driverMaterial(scene, this.seatColor)
+    if (!scene || !material || this.disposed) return
+    if (!rider.useModel(cloneSkinned(scene), material)) console.warn('[CarModel] driver GLB has no usable skeleton; keeping the built-in driver.')
   }
 
   private async attachExternalModel(): Promise<void> {
@@ -435,7 +484,8 @@ export class CarView {
     this.headlightMaterials.delete(this.fallbackHeadlightMaterial)
     if (!this.hasModelBrakeLights) this.addLamps('brake')
     if (!this.hasModelHeadlights) this.addLamps('head')
-    this.addRoadGlowLights(modelBounds)
+    this.placeRoadGlowLights(modelBounds)
+    this.bodyParts.add(this.headRoadGlow, this.brakeRoadGlow)
     this.boostFlames.length = 0
     for (const [x, y, z] of this.spec.exhausts) this.addFlame(this.bodyParts, x, y, z)
     if (this.rider) this.bodyParts.add(this.rider.group)
@@ -523,7 +573,8 @@ export class CarView {
         const wheel = /wheel|tire|tyre|rim|rubber/.test(labels)
         const body = /body|paint|chassis|bodywork|car.?shell/.test(labels) || (mesh === dominant && !glass && !wheel)
         const role = lightRole ?? (glass ? 'glass' : body ? 'body' : 'default')
-        const cacheKey = `${source.uuid}:${role}`
+        // 바퀴는 칠하지 않으므로 같은 원본 재질이라도 따로 둔다.
+        const cacheKey = `${source.uuid}:${role}:${isWheelName(mesh.name)}`
         const cached = materialCache.get(cacheKey)
         if (cached) return cached
 
@@ -653,31 +704,28 @@ export class CarView {
     for (const [x, y, z] of role === 'brake' ? this.spec.taillights : this.spec.headlights) {
       const light = new THREE.Mesh(geometry, material)
       light.position.set(x, y, z)
+      light.rotation.y = role === 'head' ? Math.sign(x) * (this.spec.lampSweep?.[0] ?? 0) : -Math.sign(x) * (this.spec.lampSweep?.[1] ?? 0)
       this.bodyParts.add(light)
     }
     if (role === 'brake') this.brakeMaterials.add(material)
     else this.headlightMaterials.add(material)
   }
 
-  private addRoadGlowLights(bounds: THREE.Box3): void {
+  private placeRoadGlowLights(bounds: THREE.Box3): void {
     if (bounds.isEmpty()) return
     const size = bounds.getSize(new THREE.Vector3())
     const center = bounds.getCenter(new THREE.Vector3())
     const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -MODEL_YAW_OFFSET)
     const halfLength = Math.abs(forward.x) * size.x / 2 + Math.abs(forward.z) * size.z / 2
     const y = bounds.min.y + size.y * 0.32
-    const front = new THREE.PointLight(0xeef6ff, 0.9, 8, 2)
-    front.castShadow = false
-    front.position.copy(center).addScaledVector(forward, halfLength * 0.82)
+    const front = this.headRoadGlow
+    // 바퀴 안에 두면 바퀴살이 하얗게 타므로 차체 바깥에 둔다.
+    front.position.copy(center).addScaledVector(forward, halfLength + 0.45)
     front.position.y = y
-    this.bodyParts.add(front)
 
-    const rear = new THREE.PointLight(0xff1a1a, 0.06, 8, 2)
-    rear.castShadow = false
-    rear.position.copy(center).addScaledVector(forward, -halfLength * 0.82)
+    const rear = this.brakeRoadGlow
+    rear.position.copy(center).addScaledVector(forward, -halfLength - 0.3)
     rear.position.y = y
-    this.bodyParts.add(rear)
-    this.brakeRoadGlow = rear
   }
 
   private collectModelWheels(model: THREE.Group, filename: string): void {
@@ -1121,6 +1169,7 @@ export class CarView {
         if (!sharedMaterials.has(material) && !isRiderResource(material) && !this.externalMaterials.has(material)) materials.add(material)
       }
     })
+    this.rider?.dispose()
     for (const geometry of geometries) geometry.dispose()
     for (const material of materials) material.dispose()
     for (const material of this.externalMaterials) material.dispose()
