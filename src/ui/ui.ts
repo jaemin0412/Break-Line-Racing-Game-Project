@@ -90,6 +90,8 @@ export class Ui {
   private goUntil = 0
   private launchBoostUntil = 0
   private copiedUntil = 0
+  private noticeUntil = 0
+  private noticeKey = ''
   private selectedTrackId = ''
   private selectedVehicleId: VehicleId
   private miniMapTrackId = ''
@@ -177,6 +179,12 @@ export class Ui {
   launchBoost(): void {
     this.launchBoostUntil = performance.now() + 1000
     this.audio.play('go')
+  }
+
+  /** 서버가 준비나 시작 요청을 거절한 이유를 잠깐 보여 준다. */
+  notify(code: 'not_host' | 'not_ready' | 'room_locked'): void {
+    this.noticeKey = `notice.${code}`
+    this.noticeUntil = performance.now() + 2500
   }
 
   copied(): void {
@@ -365,9 +373,10 @@ export class Ui {
       banner = role === 'spectator' ? t('status.raceover') : state.winner === role ? t('status.won') : t('status.lost')
       sub = t('status.next', { s: Math.ceil(view.phaseSeconds) })
     }
+    if (view.status === 'online' && !timeAttack && performance.now() < this.noticeUntil) sub = t(this.noticeKey)
     this.set('banner', banner)
     this.set('banner-sub', sub)
-    this.q('.hud-banner').classList.toggle('is-active', banner !== '')
+    this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     const arcadeText = view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')

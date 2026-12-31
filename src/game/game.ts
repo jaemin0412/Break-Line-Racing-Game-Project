@@ -68,6 +68,9 @@ export class Game {
   private rules: Rules | null = null
   private track: Track
   private world: World
+  /** 지금 월드를 만든 코스 데이터. 같은 코스를 다시 시작하면 월드를 재사용한다. */
+  private worldKey = ''
+  private readonly warmup: Promise<unknown>
   private readonly cam = new ChaseCamera()
   private readonly own = new OwnCar()
   private readonly wrongWayDetector = new WrongWayDetector()
@@ -118,7 +121,7 @@ export class Game {
       this.views[seat].setEffectsScene(this.world.scene)
     }
     this.placeAll()
-    void this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
+    this.warmup = this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
   }
 
   get camera(): THREE.PerspectiveCamera {
@@ -678,12 +681,21 @@ export class Game {
   }
 
   private rebuild(rules: Rules, shortcuts?: TrackData['shortcuts']): void {
+    const key = JSON.stringify([rules.track, shortcuts ?? null])
+    if (key === this.worldKey) {
+      this.grid = gridFor(this.track)
+      return
+    }
+    this.worldKey = key
+    const previous = this.world
     this.track = new Track({ ...rules.track, version: 1, shortcuts })
     this.world = new World(this.track, this.renderer.shadowMapSize, this.renderer.gl)
     for (const seat of SEATS) {
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
+    // 시작 직후에는 이전 씬의 셰이더를 아직 컴파일 중일 수 있어 끝난 뒤에 해제한다.
+    void this.warmup.then(() => previous.dispose())
     this.grid = gridFor(this.track)
   }
 

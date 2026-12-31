@@ -115,6 +115,8 @@ export type SnapshotCar = ResumePose & {
   lap: number
   cp: number
   lat: number
+  /** 이 pose가 유효한 서버 시각. 스냅샷 전송 시각과 최대 수십 ms 다르다. */
+  pose_time_ms?: number
   place: number
 }
 export type Snapshot = {
@@ -256,6 +258,7 @@ function validSnapshotCar(raw: unknown): raw is SnapshotCar {
     && within(raw.throttle, 1) && raw.throttle >= 0 && within(raw.brake, 1) && raw.brake >= 0
     && typeof raw.drifting === 'boolean' && typeof raw.boosting === 'boolean'
     && isVehicle(raw.vehicle) && isUint(raw.place) && raw.place <= MAX_PLAYERS
+    && (raw.pose_time_ms === undefined || isUint(raw.pose_time_ms))
 }
 
 /**

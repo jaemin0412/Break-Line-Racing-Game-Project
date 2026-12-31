@@ -693,6 +693,30 @@ export class World {
     return this.startPoint
   }
 
+  /**
+   * 이 월드가 만든 GPU 리소스를 해제한다. 차량은 먼저 다른 씬으로 옮겨야 한다.
+   * 반사 환경맵은 코스별로 캐시해 다시 쓰므로 해제하지 않는다.
+   */
+  dispose(): void {
+    const geometries = new Set<THREE.BufferGeometry>()
+    const materials = new Set<THREE.Material>()
+    const textures = new Set<THREE.Texture>()
+    this.scene.traverse(object => {
+      if (object instanceof THREE.InstancedMesh) object.dispose()
+      const { geometry, material } = object as THREE.Mesh
+      if (geometry) geometries.add(geometry)
+      for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+        materials.add(m)
+        for (const value of Object.values(m)) if (value instanceof THREE.Texture && value !== this.scene.environment) textures.add(value)
+      }
+    })
+    for (const geometry of geometries) geometry.dispose()
+    for (const material of materials) material.dispose()
+    for (const texture of textures) texture.dispose()
+    this.sun.dispose()
+    this.scene.clear()
+  }
+
   setQuality(shadowMapSize: number): void {
     const shadow = this.sun.shadow
     shadow.map?.dispose()

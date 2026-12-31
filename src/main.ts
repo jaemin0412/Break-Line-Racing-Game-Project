@@ -98,7 +98,13 @@ async function boot(): Promise<void> {
     const message = decode(text, room, lastSeq)
     if (!message) return
     if (message.type === 'error') {
-      reject(message.code === 'room_not_found' ? 'room-not-found' : message.code === 'room_exists' ? 'room-exists' : 'error')
+      // 방에 들어갈 수 없는 오류만 연결을 끊는다. 준비나 시작이 거절된 것은 안내만 한다.
+      if (message.code !== 'room_not_found' && message.code !== 'room_exists') {
+        if (message.code === 'invalid_message') console.warn('server rejected a message')
+        else ui.notify(message.code)
+        return
+      }
+      reject(message.code === 'room_not_found' ? 'room-not-found' : 'room-exists')
       return
     }
     connection.confirmActivity()
@@ -123,8 +129,10 @@ async function boot(): Promise<void> {
       const rtt = performance.now() - message.t
       const sample = rtt / 2000
       if (sample >= 0 && sample <= MAX_LATENCY_MS / 1000) {
+        const offset = message.server_time_ms - Date.now() + rtt / 2
+        // 시계 오차가 핑마다 튀면 상대 차 위치도 튀므로 지연처럼 평활화한다.
+        clockOffsetMs = latency < 0 || Math.abs(offset - clockOffsetMs) > 250 ? offset : clockOffsetMs + (offset - clockOffsetMs) * 0.2
         latency = latency < 0 ? sample : latency + (sample - latency) * 0.2
-        clockOffsetMs = message.server_time_ms - Date.now() + rtt / 2
       }
     } else if (message.type === 'snapshot') {
       const receivedAt = Date.now()

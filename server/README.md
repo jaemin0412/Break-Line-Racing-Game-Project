@@ -41,7 +41,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 `/ws?room=ABCD&action=room:create`는 새 방을 만들고, `action=room:join`은 이미 존재하는 방에만 입장한다. 중복 생성은 `room_exists`(유효한 `resume` 토큰이 있으면 자기 좌석으로 복귀), 알 수 없는 참가 방은 `room_not_found` 오류를 돌려준다. `action`을 생략하면 테스트 편의를 위해 자동 생성 또는 참가하는 호환 경로를 사용한다.
 
-새 좌석은 `waiting` 단계에서만 배정된다. `countdown`, `live`, `finished` 도중의 신규 연결은 관전자다. 연결 인사 `welcome`에는 `host`, `max_players: 4`, 현재 `round`와 `phase`, `resumed`, 검증된 `progress`, 재접속 차량 상태 `resume_pose`(없으면 `null`), 네 좌석의 `grid`가 들어간다. 호스트는 연결된 첫 좌석이며 연결 종료나 `room:leave` 시 다른 연결 좌석으로 선출된다.
+새 좌석은 `waiting` 단계에서만 배정된다. `countdown`, `live`, `finished` 도중의 신규 연결은 관전자다. 대기실에 빈 좌석이 생기면 먼저 온 관전자부터 새 `welcome`을 받고 좌석으로 옮겨진다. 연결 인사 `welcome`에는 `host`, `max_players: 4`, 현재 `round`와 `phase`, `resumed`, 검증된 `progress`, 재접속 차량 상태 `resume_pose`(없으면 `null`), 네 좌석의 `grid`가 들어간다. 호스트는 연결된 첫 좌석이며 연결 종료나 `room:leave` 시 다른 연결 좌석으로 선출된다.
 
 ### 준비와 라운드 잠금
 
@@ -55,7 +55,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 활성 차량은 현재 라운드의 단조 증가 `seq`와 함께 `x,z,vx,vz,yaw,lap,cp,lat,steer,throttle,brake,drifting,boosting,vehicle`을 보고한다. 서버는 타입·유한수·속도·월드·트랙 범위·제어 입력·차종·라운드를 검증한다. `lap`과 `cp` 주장은 순서대로 다음 체크포인트 14m 이내에 있을 때만 반영되며, 서버가 계산한 값만 외부에 공개된다. 클라이언트는 움직임을 즉시 보여주고 서버는 결정론적 차량 물리를 재실행하지 않는다.
 
-서버는 20Hz로 다음 구조의 `snapshot`을 방 전체에 전송한다: `{type, marker, room, frame, round, server_time_ms, cars}`. `cars`는 항상 `p1`–`p4` 네 키를 가지며, 연결되고 라운드에 참가 중이며 차량 상태가 있는 좌석만 서버 순위와 검증 진행이 포함된 차량 값으로 채운다. 연결이 끊긴 차는 다음 스냅샷부터 `null`이다. 입력 pose 패킷을 그대로 즉시 relay하지 않는다.
+서버는 20Hz로 다음 구조의 `snapshot`을 방 전체에 전송한다: `{type, marker, room, frame, round, server_time_ms, cars}`. `cars`는 항상 `p1`–`p4` 네 키를 가지며, 연결되고 라운드에 참가 중이며 차량 상태가 있는 좌석만 서버 순위와 검증 진행이 포함된 차량 값으로 채운다. 연결이 끊기거나 pose가 1초 넘게 오지 않은 차는 `null`이다. 각 차의 `pose_time_ms`는 그 pose가 유효한 서버 시각(수신 시각에서 송신자의 편도 지연을 뺀 값)이며, 클라이언트는 이 시각으로 보간한다. 입력 pose 패킷을 그대로 즉시 relay하지 않는다.
 
 완주는 트랙의 3랩(결승선 상태 `lap: 4`)으로 판정한다. 첫 결승선 통과는 첫 랩을 시작할 뿐 기록 랩이 아니다. 종료 순위와 기록은 서버가 확정한다.
 
