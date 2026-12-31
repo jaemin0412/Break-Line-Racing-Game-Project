@@ -5,6 +5,7 @@ export const VEHICLES = [
   { id: 'kart', label: 'vehicle.kart', description: 'vehicle.kart.description' },
   { id: 'bike', label: 'vehicle.bike', description: 'vehicle.bike.description' },
   { id: 'atv', label: 'vehicle.atv', description: 'vehicle.atv.description' },
+  { id: 'car', label: 'vehicle.car', description: 'vehicle.car.description' },
 ] as const
 
 export const DEFAULT_VEHICLE_ID: VehicleId = 'kart'

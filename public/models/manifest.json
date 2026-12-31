@@ -1,3 +1,7 @@
 {
-  "playerVehicle": "go-kart.glb"
+  "vehicles": {
+    "kart": "go-kart.glb",
+    "bike": "bike.glb",
+    "car": "supercar.glb"
+  }
 }

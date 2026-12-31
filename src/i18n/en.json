@@ -25,6 +25,8 @@
   "vehicle.bike.description": "The fastest, but it slides easily and gets knocked away in contact",
   "vehicle.atv": "ATV · Quad",
   "vehicle.atv.description": "Lower top speed, strong grip and hard to push around",
+  "vehicle.car": "Supercar",
+  "vehicle.car.description": "High top speed and solid grip, but slower to accelerate and charge boost",
   "menu.note": "W throttle · S brake · A/D steer · Shift drift · Space boost · R reset. Press throttle right at the start for a 3-second launch boost.",
   "menu.title": "Menu",
   "menu.live": "The match keeps running while this menu is open.",

@@ -244,14 +244,27 @@ export function gradeShader(grade: ColorGrade) {
       tDiffuse: { value: null },
       uShadows: { value: new THREE.Vector3(...grade.shadows) },
       uHighlights: { value: new THREE.Vector3(...grade.highlights) },
+      uBoost: { value: 0 },
       uAdjust: { value: new THREE.Vector3(grade.saturation, grade.contrast, grade.vignette) },
     },
     vertexShader: /* glsl */`varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */`
       varying vec2 vUv;
-      uniform sampler2D tDiffuse; uniform vec3 uShadows; uniform vec3 uHighlights; uniform vec3 uAdjust;
+      uniform sampler2D tDiffuse; uniform vec3 uShadows; uniform vec3 uHighlights; uniform vec3 uAdjust; uniform float uBoost;
       void main() {
         vec3 color = texture2D(tDiffuse, vUv).rgb;
+        if (uBoost > 0.01) {
+          // 부스터: 가장자리만 바깥으로 번지고 색이 살짝 갈라진다. 가운데 차와 앞길은 또렷하다.
+          vec2 away = vUv - vec2(0.5, 0.46);
+          float edge = smoothstep(0.24, 0.72, length(away)) * uBoost;
+          float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          vec3 sum = vec3(0.0);
+          for (int i = 0; i < 8; i++) {
+            float t = (float(i) + jitter) / 8.0 * edge * 0.09;
+            sum += vec3(texture2D(tDiffuse, vUv - away * (t + edge * 0.007)).r, texture2D(tDiffuse, vUv - away * t).g, texture2D(tDiffuse, vUv - away * max(0.0, t - edge * 0.007)).b);
+          }
+          color = mix(color, sum / 8.0 * (1.0 + edge * 0.12), smoothstep(0.0, 0.12, edge));
+        }
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
         color *= mix(uShadows, uHighlights, smoothstep(0.08, 0.75, luma));
         color = mix(vec3(luma), color, uAdjust.x);

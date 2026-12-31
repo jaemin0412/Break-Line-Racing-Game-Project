@@ -30,7 +30,7 @@ const MAX_LATENCY_MS = 1000;
 const POSE_STALE_MS = 1000;
 // 양쪽 예측 위치의 오차로 허용하는 충돌 거리 여유(m).
 const CONTACT_TOLERANCE = 2;
-const VEHICLE_IDS = new Set(['kart', 'bike', 'atv']);
+const VEHICLE_IDS = new Set(['kart', 'bike', 'atv', 'car']);
 const MAX_MESSAGES_PER_SECOND = 90;
 const MAX_ROOMS = 128;
 const MAX_CLIENTS = 256;

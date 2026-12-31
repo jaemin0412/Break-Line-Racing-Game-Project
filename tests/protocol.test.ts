@@ -50,9 +50,9 @@ describe('v3 room lifecycle', () => {
       const message = baseWelcome()
       return decode(JSON.stringify({ ...message, rules: { ...message.rules, vehicles } }), ROOM, 0)
     }
-    expect(withVehicles({ kart: tuning, bike: tuning, atv: tuning })).not.toBeNull()
+    expect(withVehicles({ kart: tuning, bike: tuning, atv: tuning, car: tuning })).not.toBeNull()
     expect(withVehicles({ kart: tuning, bike: tuning })).toBeNull()
-    expect(withVehicles({ kart: tuning, bike: { ...tuning, maxSpeed: 9 }, atv: tuning })).toBeNull()
+    expect(withVehicles({ kart: tuning, bike: { ...tuning, maxSpeed: 9 }, atv: tuning, car: tuning })).toBeNull()
   })
 
   it('validates room readiness and drops stale state sequence numbers', () => {

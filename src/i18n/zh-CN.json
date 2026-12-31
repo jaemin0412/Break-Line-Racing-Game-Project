@@ -25,6 +25,8 @@
   "vehicle.bike.description": "速度最快，但容易打滑，碰撞时会被撞开",
   "vehicle.atv": "全地形四轮车",
   "vehicle.atv.description": "极速较低，但抓地力强，不易被撞开",
+  "vehicle.car": "超级跑车",
+  "vehicle.car.description": "极速高、抓地力好，但加速较慢，氮气积攒也较慢",
   "menu.note": "W 加速 · S 刹车 · A/D 转向 · Shift 漂移 · Space 氮气 · R 复位。起步瞬间按下加速可获得 3 秒起步加速。",
   "menu.title": "菜单",
   "menu.live": "菜单打开时，比赛仍在进行。",

@@ -32,6 +32,7 @@ export class Renderer {
   readonly gl: THREE.WebGLRenderer
   private composer?: EffectComposer
   private bloom?: UnrealBloomPass
+  private grade?: ShaderPass
   private preset: Preset
   private scene?: THREE.Scene
   private camera?: THREE.PerspectiveCamera
@@ -118,6 +119,7 @@ export class Renderer {
     this.composer?.dispose()
     this.composer = undefined
     this.bloom = undefined
+    this.grade = undefined
   }
 
   warmup(scene: THREE.Scene, camera: THREE.PerspectiveCamera): Promise<THREE.Object3D> {
@@ -140,7 +142,8 @@ export class Renderer {
     this.bloom = new UnrealBloomPass(size, 0.55, 0.28, 1.25)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
-    this.composer.addPass(new ShaderPass(gradeShader((scene.userData.grade as ColorGrade | undefined) ?? NEUTRAL_GRADE)))
+    this.grade = new ShaderPass(gradeShader((scene.userData.grade as ColorGrade | undefined) ?? NEUTRAL_GRADE))
+    this.composer.addPass(this.grade)
     this.composer.setPixelRatio(this.preset.composerScale * this.resolutionScale)
     this.composer.setSize(size.x, size.y)
     return this.composer
@@ -170,6 +173,7 @@ export class Renderer {
     }
     const composer = this.ensureComposer(scene, camera)
     if (this.debugStats) this.gl.info.reset()
+    if (this.grade) this.grade.uniforms.uBoost.value = Number(scene.userData.boost) || 0
     if (composer) composer.render()
     else this.gl.render(scene, camera)
     if (this.debugStats) {
