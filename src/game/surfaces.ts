@@ -52,7 +52,8 @@ export class SurfaceLibrary {
     texture.needsUpdate = true
     this.textures.set(file, texture)
     const image = new Image()
-    image.src = assetUrl(`textures/${file}.webp`)
+    // `#` 뒤는 같은 이미지를 다른 반복 간격으로 쓸 때 붙이는 구분 이름이다.
+    image.src = assetUrl(`textures/${file.split('#')[0]}.webp`)
     image.decode().then(() => {
       if (this.disposed) return
       // 1픽셀로 잡은 GPU 저장소는 크기를 바꿀 수 없어 먼저 비운다.
@@ -69,6 +70,11 @@ export class SurfaceLibrary {
 
   normal(name: SurfaceName): THREE.Texture {
     return this.load(`${name}-normal`, '#8080ff', false)
+  }
+
+  /** R 가려짐, G 거칠기, B 높이를 한 장에 담은 표면 정보. */
+  surface(name: SurfaceName): THREE.Texture {
+    return this.load(`${name}-surface`, '#ffe080', false)
   }
 
   dispose(): void {
@@ -112,10 +118,32 @@ vec3 srfTriplanar(sampler2D tex, vec3 p, vec3 n, vec3 dx, vec3 dy) {
 }
 `
 
+/** 텍스처의 노멀을 월드 축에 바로 더한다. 접선 벡터 없이도 어느 방향 면에나 쓸 수 있다. */
+const RELIEF_GLSL = /* glsl */`
+vec3 srfWorldNormal; float srfAo; float srfRough;
+vec3 srfPlanarNormal(sampler2D tex, vec2 uv, vec3 n, float strength) {
+  vec2 t = (texture2D(tex, uv).xy * 2.0 - 1.0) * strength;
+  return normalize(vec3(n.x + t.x, n.y, n.z + t.y));
+}
+vec3 srfTriplanarNormal(sampler2D tex, vec3 p, vec3 n, vec3 dx, vec3 dy, float strength) {
+  vec3 w = pow(abs(n), vec3(4.0)); w /= w.x + w.y + w.z;
+  vec3 sum = n;
+  if (w.x > 0.04) { vec2 t = (textureGrad(tex, p.zy, dx.zy, dy.zy).xy * 2.0 - 1.0) * strength * w.x; sum += vec3(0.0, t.y, t.x); }
+  if (w.y > 0.04) { vec2 t = (textureGrad(tex, p.xz, dx.xz, dy.xz).xy * 2.0 - 1.0) * strength * w.y; sum += vec3(t.x, 0.0, t.y); }
+  if (w.z > 0.04) { vec2 t = (textureGrad(tex, p.xy, dx.xy, dy.xy).xy * 2.0 - 1.0) * strength * w.z; sum += vec3(t.x, t.y, 0.0); }
+  return normalize(sum);
+}
+`
+const RELIEF_PARTS = {
+  normal: 'normal = normalize((viewMatrix * vec4(srfWorldNormal, 0.0)).xyz);',
+  roughness: 'roughnessFactor = srfRough;',
+  occlusion: 'reflectedLight.indirectDiffuse *= srfAo; reflectedLight.indirectSpecular *= srfAo; reflectedLight.directDiffuse *= mix(1.0, srfAo, 0.45);',
+}
+
 type Uniforms = Record<string, THREE.IUniform>
 
 /** 표준 재질에 월드 좌표 varying과 색 코드를 끼워 넣는다. */
-function extend(material: THREE.MeshStandardMaterial, key: string, uniforms: Uniforms, parts: { vertexHead?: string; vertex?: string; head: string; color: string; roughness?: string; emissive?: string }): void {
+function extend(material: THREE.MeshStandardMaterial, key: string, uniforms: Uniforms, parts: { vertexHead?: string; vertex?: string; head: string; color: string; roughness?: string; emissive?: string; normal?: string; occlusion?: string }): void {
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms, { uNoise: { value: NOISE_TABLE } })
     shader.vertexShader = shader.vertexShader
@@ -137,6 +165,8 @@ function extend(material: THREE.MeshStandardMaterial, key: string, uniforms: Uni
       .replace('#include <map_fragment>', parts.color)
     if (parts.roughness) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${parts.roughness}`)
     if (parts.emissive) shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${parts.emissive}`)
+    if (parts.normal) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', parts.normal)
+    if (parts.occlusion) shader.fragmentShader = shader.fragmentShader.replace('#include <aomap_fragment>', parts.occlusion)
   }
   material.customProgramCacheKey = () => key
 }
@@ -152,18 +182,20 @@ export type GroundLook = {
 
 /** 기울기와 노이즈로 흙, 풀, 바위를 섞는 지면 재질. */
 export function groundMaterial(library: SurfaceLibrary, look: GroundLook): THREE.MeshStandardMaterial {
-  const material = new THREE.MeshStandardMaterial({ map: library.color(look.base), normalMap: library.normal(look.base), roughness: 0.96, metalness: 0 })
-  material.normalScale.set(0.9, 0.9)
+  const material = new THREE.MeshStandardMaterial({ map: library.color(look.base), roughness: 0.96, metalness: 0 })
   extend(material, 'ground', {
     uSecond: { value: library.color(look.second) }, uRock: { value: library.color(look.rock) },
     uBaseTint: { value: tintTo(look.baseColor, look.base) }, uSecondTint: { value: tintTo(look.secondColor, look.second) }, uRockTint: { value: tintTo(look.rockColor, look.rock) },
     uScales: { value: new THREE.Vector3(1 / look.baseScale, 1 / look.secondScale, 1 / look.rockScale) },
     uMix: { value: new THREE.Vector3(look.secondAmount, look.rockSlope, look.strata) },
+    uBaseNormal: { value: library.normal(look.base) }, uBaseSurface: { value: library.surface(look.base) },
+    uRockNormal: { value: library.normal(look.rock) }, uRockSurface: { value: library.surface(look.rock) },
     uBaseMean: { value: new THREE.Color(SURFACES[look.base]) },
   }, {
     vertexHead: 'attribute float clearance;\nvarying float vClearance;',
     vertex: 'vClearance = clearance;',
-    head: 'uniform sampler2D uSecond; uniform sampler2D uRock; uniform vec3 uBaseTint; uniform vec3 uSecondTint; uniform vec3 uRockTint; uniform vec3 uScales; uniform vec3 uMix; uniform vec3 uBaseMean; varying float vClearance;',
+    ...RELIEF_PARTS,
+    head: RELIEF_GLSL + 'uniform sampler2D uSecond; uniform sampler2D uRock; uniform sampler2D uBaseNormal; uniform sampler2D uBaseSurface; uniform sampler2D uRockNormal; uniform sampler2D uRockSurface; uniform vec3 uBaseTint; uniform vec3 uSecondTint; uniform vec3 uRockTint; uniform vec3 uScales; uniform vec3 uMix; uniform vec3 uBaseMean; varying float vClearance;',
     color: /* glsl */`
       vec2 gp = vSrfPos.xz;
       float broad = srfNoise(gp * 0.021) * 0.6 + srfNoise(gp * 0.083) * 0.4;
@@ -174,15 +206,26 @@ export function groundMaterial(library: SurfaceLibrary, look: GroundLook): THREE
       float fine = srfNoise(gp * 0.6);
       vec3 cover = texture2D(uSecond, gp * uScales.y).rgb * uSecondTint * (0.75 + fine * 0.5);
       float coverMask = smoothstep(1.0 - uMix.x, 1.18 - uMix.x, broad + fine * 0.16) * smoothstep(4.0, 9.0, vClearance);
+      vec3 soilSurface = texture2D(uBaseSurface, gp * uScales.x).rgb;
+      // 낮은 틈부터 풀과 눈이 덮이도록 흙의 높이로 경계를 가른다.
+      coverMask = clamp((coverMask - 0.5) * 2.2 + 0.5 + (0.5 - soilSurface.b) * 0.9 * step(0.02, coverMask), 0.0, 1.0);
       vec3 srfN = normalize(vSrfNormal);
       vec3 surface = mix(soil, cover, coverMask);
+      srfAo = mix(soilSurface.r, 1.0, coverMask * 0.5);
+      srfRough = mix(soilSurface.g, 0.95, coverMask);
+      srfWorldNormal = srfPlanarNormal(uBaseNormal, gp * uScales.x, srfN, 0.9 * (1.0 - coverMask * 0.6));
       float steep = smoothstep(uMix.y, uMix.y + 0.14, 1.0 - srfN.y + (broad - 0.5) * 0.2);
       vec3 stoneDx = dFdx(vSrfPos) * uScales.z; vec3 stoneDy = dFdy(vSrfPos) * uScales.z;
       // 바위가 드러나는 비탈에서만 세 방향 텍스처를 읽는다.
       if (steep > 0.01) {
         vec3 stone = srfTriplanar(uRock, vSrfPos * uScales.z, srfN, stoneDx, stoneDy) * uRockTint;
         stone *= mix(1.0, 0.72 + 0.5 * srfNoise(vec2(vSrfPos.y * 0.55, 3.0) + gp * 0.006), uMix.z);
+        vec3 stoneSurface = srfTriplanar(uRockSurface, vSrfPos * uScales.z, srfN, stoneDx, stoneDy);
+        steep = clamp((steep - 0.5) * 1.8 + 0.5 + (stoneSurface.b - 0.5) * 0.8, 0.0, 1.0) * smoothstep(0.01, 0.2, steep);
         surface = mix(surface, stone, steep);
+        srfAo = mix(srfAo, stoneSurface.r, steep);
+        srfRough = mix(srfRough, stoneSurface.g, steep);
+        srfWorldNormal = normalize(mix(srfWorldNormal, srfTriplanarNormal(uRockNormal, vSrfPos * uScales.z, srfN, stoneDx, stoneDy, 1.1), steep));
       }
       diffuseColor.rgb *= surface;
     `,
@@ -195,15 +238,22 @@ export function rockMaterial(library: SurfaceLibrary, rock: SurfaceName, color: 
   const material = new THREE.MeshStandardMaterial({ roughness: 0.94, metalness: 0 })
   extend(material, 'rock', {
     uRock: { value: library.color(rock) }, uRockTint: { value: tintTo(color, rock) }, uRockMix: { value: new THREE.Vector3(1 / scale, strata, snow) },
+    uRockNormal: { value: library.normal(rock) }, uRockSurface: { value: library.surface(rock) },
   }, {
-    head: 'uniform sampler2D uRock; uniform vec3 uRockTint; uniform vec3 uRockMix;',
+    ...RELIEF_PARTS,
+    head: RELIEF_GLSL + 'uniform sampler2D uRock; uniform sampler2D uRockNormal; uniform sampler2D uRockSurface; uniform vec3 uRockTint; uniform vec3 uRockMix;',
     color: /* glsl */`
       vec3 srfN = normalize(vSrfNormal);
-      vec3 stone = srfTriplanar(uRock, vSrfPos * uRockMix.x, srfN, dFdx(vSrfPos) * uRockMix.x, dFdy(vSrfPos) * uRockMix.x) * uRockTint;
+      vec3 stoneDx = dFdx(vSrfPos) * uRockMix.x; vec3 stoneDy = dFdy(vSrfPos) * uRockMix.x;
+      vec3 stone = srfTriplanar(uRock, vSrfPos * uRockMix.x, srfN, stoneDx, stoneDy) * uRockTint;
+      vec3 stoneSurface = srfTriplanar(uRockSurface, vSrfPos * uRockMix.x, srfN, stoneDx, stoneDy);
       stone *= mix(1.0, 0.7 + 0.55 * srfNoise(vec2(vSrfPos.y * 0.7, 3.0) + vSrfPos.xz * 0.01), uRockMix.y);
       stone *= 0.85 + srfNoise(vSrfPos.xz * 0.4 + vSrfPos.y) * 0.3;
       float cap = uRockMix.z * smoothstep(0.42, 0.66, srfN.y + (srfNoise(vSrfPos.xz * 0.6) - 0.5) * 0.3);
       diffuseColor.rgb *= mix(stone, vec3(0.8, 0.86, 0.92), cap);
+      srfAo = mix(stoneSurface.r, 1.0, cap);
+      srfRough = mix(stoneSurface.g, 0.85, cap);
+      srfWorldNormal = normalize(mix(srfTriplanarNormal(uRockNormal, vSrfPos * uRockMix.x, srfN, stoneDx, stoneDy, 1.2), srfN, cap * 0.8));
     `,
   })
   return material
@@ -290,6 +340,21 @@ export function facadeMaterial(options: { lit: number; glow: number; industrial?
     `,
     roughness: 'roughnessFactor = mix(roughnessFactor, 0.14, facadeGlass); ',
     emissive: 'totalEmissiveRadiance += facadeGlow;',
+  })
+  return material
+}
+
+/** 물결 단면의 강철 가드레일. 가까이서는 먼지와 긁힘이 보인다. */
+export function railMaterial(library: SurfaceLibrary, color: string): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({ color, roughness: 0.5, metalness: 0.75, side: THREE.DoubleSide })
+  extend(material, 'rail', { uGrime: { value: library.color('concrete') } }, {
+    head: 'uniform sampler2D uGrime; float railGrime;',
+    color: /* glsl */`
+      vec2 along = vec2(vSrfPos.x + vSrfPos.z, vSrfPos.y);
+      railGrime = clamp(srfNoise(along * vec2(0.6, 3.0)) * 0.7 + texture2D(uGrime, along * 0.22).r * 2.2 - 0.35, 0.0, 1.0);
+      diffuseColor.rgb *= 0.72 + railGrime * 0.4;
+    `,
+    roughness: 'roughnessFactor = mix(0.34, 0.72, railGrime);',
   })
   return material
 }

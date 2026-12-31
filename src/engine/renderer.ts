@@ -36,6 +36,11 @@ export class Renderer {
   private scene?: THREE.Scene
   private camera?: THREE.PerspectiveCamera
   private readonly debugStats: boolean
+  /** 프레임이 밀리면 1에서 0.6까지 낮추는 해상도 배율. */
+  private resolutionScale = 1
+  private paceWindow = 0
+  private paceFrames = 0
+  private pacePenalty = 0
   private statsWindowStart = 0
   private statsFrames = 0
   private lastRenderAt = 0
@@ -67,8 +72,44 @@ export class Renderer {
   applyQuality(quality: Quality): void {
     this.preset = QUALITY_PRESETS[quality]
     this.gl.shadowMap.enabled = this.preset.shadows
-    this.gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5, this.preset.pixelRatio))
+    this.resolutionScale = 1
+    this.applyPixelRatio()
     this.disposeComposer()
+    this.resize()
+  }
+
+  private applyPixelRatio(): void {
+    this.gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5, this.preset.pixelRatio) * this.resolutionScale)
+  }
+
+  /**
+   * 1.5초마다 평균 프레임 시간을 보고 해상도를 한 단계씩 조절한다. 45fps 아래면 낮추고 여유가 있으면 되돌린다.
+   * 되돌린 직후 다시 느려지면 그 단계로는 한동안 올리지 않아 화면이 오락가락하지 않는다.
+   */
+  private pace(now: number): void {
+    const elapsed = now - this.paceWindow
+    // 탭을 숨겼다 돌아온 구간은 재지 않는다.
+    if (document.hidden || elapsed > 6000) {
+      this.paceWindow = now
+      this.paceFrames = 0
+      return
+    }
+    this.paceFrames += 1
+    if (elapsed < 1500) return
+    const average = elapsed / this.paceFrames
+    this.paceWindow = now
+    this.paceFrames = 0
+    const before = this.resolutionScale
+    if (average > 22 && before > 0.6) {
+      this.resolutionScale = Math.max(0.6, before - 0.1)
+      this.pacePenalty = 20
+    } else if (average < 17.5 && before < 1) {
+      if (this.pacePenalty > 0) this.pacePenalty -= 1
+      else this.resolutionScale = Math.min(1, before + 0.1)
+    }
+    if (this.resolutionScale === before) return
+    this.applyPixelRatio()
+    this.composer?.setPixelRatio(this.preset.composerScale * this.resolutionScale)
     this.resize()
   }
 
@@ -100,7 +141,7 @@ export class Renderer {
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
     this.composer.addPass(new ShaderPass(gradeShader((scene.userData.grade as ColorGrade | undefined) ?? NEUTRAL_GRADE)))
-    this.composer.setPixelRatio(this.preset.composerScale)
+    this.composer.setPixelRatio(this.preset.composerScale * this.resolutionScale)
     this.composer.setSize(size.x, size.y)
     return this.composer
   }
@@ -117,6 +158,7 @@ export class Renderer {
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+    this.pace(performance.now())
     const frameTimestamp = this.debugStats ? performance.now() : 0
     const frameTimeMs = this.debugStats && this.lastRenderAt > 0 ? frameTimestamp - this.lastRenderAt : 0
     if (this.debugStats) this.lastRenderAt = frameTimestamp

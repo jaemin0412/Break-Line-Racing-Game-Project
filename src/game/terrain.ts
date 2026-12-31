@@ -8,6 +8,8 @@ export type TerrainStyle = {
   mountains: number
   /** 0이면 완만한 언덕, 1이면 협곡처럼 계단식 절벽. */
   terrace: number
+  /** 빗물이 깎은 골짜기의 깊이. 1이면 산비탈 높이차만큼 뚜렷하다. */
+  erosion: number
   /** 이 방향(단위 벡터)으로 코스를 벗어나면 바다가 된다. */
   sea?: { x: number; z: number }
 }
@@ -75,6 +77,50 @@ function ridged(x: number, z: number): number {
   return sum / weight
 }
 
+/**
+ * 침식 노이즈. 경사 방향으로 흐르는 골을 큰 것부터 잔가지까지 겹쳐 빗물이 깎은 산비탈을 만든다.
+ * `slopeX`, `slopeZ`는 깎기 전 지형의 기울기다. 결과는 대략 -1~1이다.
+ */
+export function gullies(x: number, z: number, slopeX: number, slopeZ: number): number {
+  let total = 0
+  let amplitude = 0.62
+  let frequency = 1 / 58
+  for (let octave = 0; octave < 3; octave += 1) {
+    const steep = Math.hypot(slopeX, slopeZ)
+    if (steep < 1e-4) break
+    // 등고선 방향으로 물결치게 하면 골이 비탈 아래로 이어진다.
+    const ax = -slopeZ / steep
+    const az = slopeX / steep
+    const px = x * frequency
+    const pz = z * frequency
+    const ix = Math.floor(px)
+    const iz = Math.floor(pz)
+    let cosine = 0
+    let sine = 0
+    let weight = 0
+    for (let dz = -1; dz <= 1; dz += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const ox = px - ix - dx - 0.2 - hash(ix + dx + octave * 71, iz + dz) * 0.6
+        const oz = pz - iz - dz - 0.2 - hash(ix + dx, iz + dz + 53 + octave * 71) * 0.6
+        const w = Math.exp(-(ox * ox + oz * oz) * 2.2)
+        const phase = (ox * ax + oz * az) * Math.PI * 2
+        cosine += Math.cos(phase) * w
+        sine += Math.sin(phase) * w
+        weight += w
+      }
+    }
+    const strength = Math.min(1, steep * 1.7)
+    total += (cosine / weight) * amplitude * strength
+    // 방금 깎은 골의 기울기를 더해 다음 잔가지가 큰 골로 모이게 한다.
+    const push = (-sine / weight) * amplitude * 1.5 * strength
+    slopeX += ax * push
+    slopeZ += az * push
+    amplitude *= 0.5
+    frequency *= 2.1
+  }
+  return total
+}
+
 /** 안쪽은 촘촘하고 바깥으로 갈수록 넓어지는 격자 좌표. */
 function gridAxis(min: number, max: number): Float32Array {
   const from = min - INNER_MARGIN
@@ -83,7 +129,7 @@ function gridAxis(min: number, max: number): Float32Array {
   const values: number[] = []
   for (let i = 0; i <= count; i += 1) values.push(from + ((to - from) * i) / count)
   const outer: number[] = []
-  for (let step = INNER_STEP * 1.25, reach = step; reach < OUTER_REACH; step = Math.min(13, step * 1.2), reach += step) outer.push(reach)
+  for (let step = INNER_STEP * 1.25, reach = step; reach < OUTER_REACH; step = Math.min(8.5, step * 1.2), reach += step) outer.push(reach)
   return Float32Array.from([...outer.map(reach => from - reach).reverse(), ...values, ...outer.map(reach => to + reach)])
 }
 
@@ -169,7 +215,18 @@ export class Terrain {
         let height = flush + (sum / weight - ROAD_CLEARANCE - flush) * blend
 
         let relief = style.hills * smooth(FLUSH_MARGIN + 3, 75, edge) * (fbm(x * 0.021 + 5, z * 0.021 - 3) * 1.5 - 0.28)
-        relief += style.mountains * smooth(75, 270, edge) * (0.24 + ridged(x * 0.0062 + 2.7, z * 0.0062 + 8.1) * 0.95)
+        const rise = style.mountains * smooth(75, 270, edge)
+        if (rise > 0) {
+          const shape = (px: number, pz: number) => 0.24 + ridged(px * 0.0062 + 2.7, pz * 0.0062 + 8.1) * 0.95
+          const middle = shape(x, z)
+          relief += rise * middle
+          if (style.erosion > 0) {
+            const reach = 9
+            const slopeX = ((shape(x + reach, z) - shape(x - reach, z)) * rise) / (reach * 2)
+            const slopeZ = ((shape(x, z + reach) - shape(x, z - reach)) * rise) / (reach * 2)
+            relief += gullies(x, z, slopeX, slopeZ) * style.erosion * rise * 0.115
+          }
+        }
         if (style.terrace > 0 && relief > 0) {
           const step = 9
           const level = relief / step
