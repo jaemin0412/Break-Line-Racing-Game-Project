@@ -202,7 +202,8 @@ export class Ui {
   private mapCoordinate(x: number, z: number): [number, number] {
     const bounds = this.miniMapBounds!
     const scale = 82 / bounds.size
-    return [50 + (x - bounds.cx) * scale, 50 - (z - bounds.cz) * scale]
+    // 추적 카메라에서 월드 +X는 화면 왼쪽이므로 X를 뒤집어야 지도와 조향 방향이 일치한다.
+    return [50 - (x - bounds.cx) * scale, 50 - (z - bounds.cz) * scale]
   }
 
   private updateMiniMap(map: HudMapView): void {
@@ -249,7 +250,7 @@ export class Ui {
           const point = arrowSamples[Math.floor((arrow / (arrowCount + 1)) * (arrowSamples.length - 1))]
           const [cx, cy] = this.mapCoordinate(point.x, point.z)
           const scale = 1.15
-          const fx = point.tx * scale
+          const fx = -point.tx * scale
           const fy = -point.tz * scale
           const px = -fy * 0.58
           const py = fx * 0.58
@@ -278,7 +279,7 @@ export class Ui {
       marker.style.display = pose ? '' : 'none'
       if (!pose) return
       const [x, y] = this.mapCoordinate(pose.x, pose.z)
-    marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(pose.yaw * 180 / Math.PI).toFixed(1)})`)
+    marker.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(-pose.yaw * 180 / Math.PI).toFixed(1)})`)
     }
     for (const seat of SEATS) placeMarker(`.map-seat-${seat}`, map.players[seat])
     this.q<HTMLElement>('.hud-minimap').dataset.localSeat = map.localSeat ?? ''

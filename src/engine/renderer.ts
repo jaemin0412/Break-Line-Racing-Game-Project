@@ -5,11 +5,11 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import type { Quality } from './save'
 
-type Preset = { pixelRatio: number; shadows: boolean; shadowMap: number; bloom: boolean; antialias: boolean; composerScale: number; particleLimit: number }
+type Preset = { pixelRatio: number; shadows: boolean; shadowMap: number; bloom: boolean; antialias: boolean; composerScale: number; samples: number; particleLimit: number }
 export const QUALITY_PRESETS: Record<Quality, Preset> = {
-  low: { pixelRatio: 1, shadows: true, shadowMap: 1024, bloom: false, antialias: false, composerScale: 0.45, particleLimit: 14 },
-  medium: { pixelRatio: 1.25, shadows: true, shadowMap: 1024, bloom: true, antialias: false, composerScale: 0.62, particleLimit: 28 },
-  high: { pixelRatio: 1.5, shadows: true, shadowMap: 2048, bloom: true, antialias: false, composerScale: 0.75, particleLimit: 28 },
+  low: { pixelRatio: 1, shadows: true, shadowMap: 1024, bloom: false, antialias: false, composerScale: 1, samples: 0, particleLimit: 14 },
+  medium: { pixelRatio: 1.25, shadows: true, shadowMap: 1024, bloom: true, antialias: false, composerScale: 0.85, samples: 2, particleLimit: 28 },
+  high: { pixelRatio: 1.5, shadows: true, shadowMap: 2048, bloom: true, antialias: false, composerScale: 1, samples: 4, particleLimit: 28 },
 }
 
 /** Pick a starting quality from device hints; the player can override it in Settings. */
@@ -64,11 +64,15 @@ export class Renderer {
     this.preset = QUALITY_PRESETS[quality]
     this.gl.shadowMap.enabled = this.preset.shadows
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5, this.preset.pixelRatio))
-    this.bloom?.dispose()
+    this.disposeComposer()
+    this.resize()
+  }
+
+  private disposeComposer(): void {
+    for (const pass of this.composer?.passes ?? []) pass.dispose()
     this.composer?.dispose()
     this.composer = undefined
     this.bloom = undefined
-    this.resize()
   }
 
   warmup(scene: THREE.Scene, camera: THREE.PerspectiveCamera): Promise<THREE.Object3D> {
@@ -78,10 +82,14 @@ export class Renderer {
   private ensureComposer(scene: THREE.Scene, camera: THREE.PerspectiveCamera): EffectComposer | undefined {
     if (!this.preset.bloom) return undefined
     if (this.composer && this.scene === scene && this.camera === camera) return this.composer
+    // 코스가 바뀌면 이전 렌더 타깃을 해제한다. MSAA 버퍼는 커서 누수되면 부담이 크다.
+    this.disposeComposer()
     this.scene = scene
     this.camera = camera
     const size = this.gl.getSize(new THREE.Vector2())
-    this.composer = new EffectComposer(this.gl)
+    // 후처리를 거치면 캔버스 안티에일리어싱이 적용되지 않으므로 렌더 타깃에서 MSAA를 켠다.
+    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: this.preset.samples })
+    this.composer = new EffectComposer(this.gl, target)
     this.composer.addPass(new RenderPass(scene, camera))
     this.bloom = new UnrealBloomPass(size, 0.55, 0.28, 1.25)
     this.composer.addPass(this.bloom)

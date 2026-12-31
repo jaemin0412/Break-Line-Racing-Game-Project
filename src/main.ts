@@ -266,15 +266,17 @@ async function boot(): Promise<void> {
     }
   }
 
+  let stepped = false
   const loop = new GameLoop({
+    begin: () => input.update(),
     step: dt => {
+      stepped = true
       if (input.consume('reset')) g.resetCar()
       g.setTimeAttackPaused(active && ui.screen !== 'hud')
       g.setInput(driving())
       g.step(dt)
     },
     render: (_alpha, frameSeconds) => {
-      input.update()
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
@@ -306,7 +308,9 @@ async function boot(): Promise<void> {
           map: g.hudMapData,
         })
       }
-      input.endFrame()
+      // 60Hz를 넘는 화면에서는 스텝 없는 프레임이 있으므로, 스텝이 읽기 전에는 입력을 지우지 않는다.
+      if (stepped) input.endFrame()
+      stepped = false
     },
   })
   loop.start()

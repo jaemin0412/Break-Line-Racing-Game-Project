@@ -125,7 +125,7 @@ function fallbackReflectionEnvironment(trackId: string, palette: TrackPalette): 
 function hdrEnvironmentSource(palette: TrackPalette): THREE.DataTexture {
   const width = 512
   const height = 256
-  const pixels = new Float32Array(width * height * 3)
+  const pixels = new Float32Array(width * height * 4)
   const top = new THREE.Color(palette.skyTop)
   const mid = new THREE.Color(palette.skyMid)
   const horizon = new THREE.Color(palette.skyLow)
@@ -170,14 +170,16 @@ function hdrEnvironmentSource(palette: TrackPalette): THREE.DataTexture {
         b += white.b * radiance
       }
 
-      const offset = (y * width + x) * 3
+      const offset = (y * width + x) * 4
       pixels[offset] = r
       pixels[offset + 1] = g
       pixels[offset + 2] = b
+      pixels[offset + 3] = 1
     }
   }
 
-  const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBFormat, THREE.FloatType)
+  // WebGL2에는 RGB Float 업로드 경로가 없어 RGB로 만들면 환경맵이 검게 나온다. 반드시 RGBA를 쓴다.
+  const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBAFormat, THREE.FloatType)
   texture.mapping = THREE.EquirectangularReflectionMapping
   texture.colorSpace = THREE.LinearSRGBColorSpace
   texture.magFilter = THREE.LinearFilter
@@ -998,7 +1000,8 @@ export class World {
         sample.y,
         sample.z + sample.rz * side * (this.track.halfWidth + 3.4),
       )
-      sign.rotation.y = Math.atan2(sample.tx, sample.tz)
+      // 앞면(+Z)이 다가오는 운전자를 향하도록 진행 방향의 반대로 돌린다.
+      sign.rotation.y = Math.atan2(sample.tx, sample.tz) + Math.PI
       const board = new THREE.Mesh(new THREE.BoxGeometry(4.1, 1.35, 0.24), frame)
       board.position.y = 2.25
       board.castShadow = true
@@ -1039,7 +1042,8 @@ export class World {
     const sample = shortcut.samples[Math.min(7, shortcut.samples.length - 1)]
     const span = shortcut.width / 2 + 1.1
     group.position.set(sample.x, sample.y, sample.z)
-    group.rotation.y = Math.atan2(sample.tx, sample.tz)
+    // 글자가 좌우로 뒤집히지 않도록 앞면을 진입하는 운전자 쪽으로 돌린다.
+    group.rotation.y = Math.atan2(sample.tx, sample.tz) + Math.PI
     const frame = new THREE.MeshStandardMaterial({ color: '#102337', roughness: 0.48, metalness: 0.4 })
     for (const side of [-1, 1]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.5, 0.32), frame)
@@ -1099,7 +1103,9 @@ export class World {
       new THREE.PlaneGeometry(Math.min(15, span * 1.5), 2.5),
       new THREE.MeshStandardMaterial({ map: bannerTexture(), roughness: 0.8, emissive: '#1a2233', emissiveIntensity: 0.35 }),
     )
-    banner.position.set(0, 5.7, 0.05)
+    // 단면 평면이므로 출발선으로 다가오는 운전자를 향하게 한다.
+    banner.position.set(0, 5.7, -0.05)
+    banner.rotation.y = Math.PI
     group.add(banner)
     return group
   }
@@ -1288,7 +1294,7 @@ export class World {
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 13) continue
       const sign = new THREE.Group()
       sign.position.set(anchor.x, anchor.y, anchor.z)
-      sign.rotation.y = anchor.yaw
+      sign.rotation.y = anchor.yaw + Math.PI
       for (const x of [-4.1, 4.1]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 5.8, 0.34), frameMaterial)
         post.position.set(x, 2.9, 0)
