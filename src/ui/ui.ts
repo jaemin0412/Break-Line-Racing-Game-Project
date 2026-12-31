@@ -4,11 +4,13 @@ import type { Input } from '../engine/input'
 import type { Quality, SaveData, SaveStore } from '../engine/save'
 import { SEAT_COLORS } from '../game/carView'
 import { MAX_BOOST_SLOTS } from '../game/localCar'
+import type { CornerPreview } from '../game/cornerPreview'
 import type { Track } from '../game/track'
 import { readBestTotal } from '../game/timeAttackRecord'
 import type { TimeAttackTrack } from '../game/tracks'
-import { VEHICLES, writeVehiclePreference, type VehicleId } from '../game/vehicles'
+import { VEHICLES, vehicleStats, writeVehiclePreference, type VehicleId, type VehicleStat } from '../game/vehicles'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
+import rulesJson from '../../shared/rules.json'
 
 export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results'
 /** Connection status shown before the first snapshot or when the service is not usable. */
@@ -42,6 +44,12 @@ export type HudView = {
   phaseSeconds: number
   /** km/h. */
   speed: number
+  /** 지금 차의 최고 속도(km/h). 속도계 눈금의 끝. */
+  topSpeed: number
+  gear: number
+  /** 0~1. */
+  rpm: number
+  corner: CornerPreview | null
   lap: number
   laps: number
   place: number
@@ -61,6 +69,12 @@ const ICON = {
   flag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 4h11l-1.6 3.5L16 11H5z" fill="currentColor"/><path d="M5 12h9l-1.4 3.2L14 18H5z" fill="currentColor" opacity=".55"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="16" width="16" height="3" rx="1.5" fill="currentColor"/></svg>',
 }
+
+const VEHICLE_STATS: readonly VehicleStat[] = ['speed', 'accel', 'grip', 'drift']
+/** 구간 기록 차이를 보여 주는 시간. */
+const SPLIT_VISIBLE_MS = 2600
+/** 출발하고 이 시간이 지나면 조작 안내를 치워 화면을 비운다. */
+const HINT_RACE_MS = 4000
 
 /** Glyphs for control hints, per input method. */
 const GLYPH = {
@@ -89,6 +103,8 @@ export class Ui {
   private lastMethod = ''
   private goUntil = 0
   private launchBoostUntil = 0
+  private splitUntil = 0
+  private splitDelta = 0
   private copiedUntil = 0
   private noticeUntil = 0
   private noticeKey = ''
@@ -179,6 +195,12 @@ export class Ui {
   launchBoost(): void {
     this.launchBoostUntil = performance.now() + 1000
     this.audio.play('go')
+  }
+
+  /** 최고 기록과의 구간 차이(ms). 음수면 앞서고 있다. */
+  split(deltaMs: number): void {
+    this.splitDelta = deltaMs
+    this.splitUntil = performance.now() + SPLIT_VISIBLE_MS
   }
 
   /** 서버가 준비나 시작 요청을 거절한 이유를 잠깐 보여 준다. */
@@ -300,6 +322,7 @@ export class Ui {
     const timeAttack = view.mode === 'time-attack'
     const hud = this.q<HTMLElement>('.screen-hud')
     hud.dataset.mode = view.mode
+    hud.dataset.phase = timeAttack ? 'live' : state?.phase ?? 'waiting'
     hud.dataset.drifting = String(view.drifting)
     hud.dataset.boosting = String(view.boosting)
     const wrongWayAlert = this.q<HTMLElement>('.hud-wrong-way')
@@ -309,7 +332,11 @@ export class Ui {
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
-    this.set('best', timeAttack ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
+    const splitVisible = timeAttack && performance.now() < this.splitUntil
+    this.set('best', splitVisible ? `${this.splitDelta < 0 ? '−' : '+'}${(Math.abs(this.splitDelta) / 1000).toFixed(2)}`
+      : timeAttack ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
+    this.q<HTMLElement>('.hud-best').dataset.split = splitVisible ? (this.splitDelta < 0 ? 'ahead' : 'behind') : ''
+    this.updateCorner(view.corner)
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
     this.q<HTMLElement>('.hud-drift').dataset.state = driftState
     this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
@@ -322,11 +349,12 @@ export class Ui {
     })
     this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
     this.set('speed', String(Math.round(view.speed)))
-    const speedRatio = Math.min(1, view.speed / 180)
-    this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${speedRatio})`
+    const speedRatio = Math.min(1, view.speed / Math.max(1, view.topSpeed))
+    // 막대는 회전수다. 끝까지 차면 다음 단으로 넘어간다.
+    this.q<HTMLElement>('.speed-fill').style.transform = `scaleX(${view.rpm.toFixed(3)})`
     this.root.querySelector<SVGPathElement>('.speed-arc-fill')!.style.strokeDashoffset = String(107 * (1 - speedRatio))
     this.q<HTMLElement>('.hud-speed').dataset.speedZone = speedRatio > 0.82 ? 'red' : speedRatio > 0.52 ? 'yellow' : 'cyan'
-    this.set('gear', String(Math.min(6, Math.max(1, Math.floor(view.speed / 34) + 1))))
+    this.set('gear', String(view.gear))
     if (performance.now() - this.miniMapLast >= 80) {
       this.updateMiniMap(view.map)
       this.miniMapLast = performance.now()
@@ -364,24 +392,36 @@ export class Ui {
     else if (view.status !== 'online') banner = t(`status.${view.status}`)
     else if (!state) banner = t('status.connecting')
     else if (state.phase === 'waiting') {
-      banner = t(role === 'spectator' ? 'status.watching' : 'status.waiting')
-      if (role !== 'spectator') sub = t('status.waiting.sub')
+      const alone = connected.length < 2
+      banner = t(role === 'spectator' ? 'status.watching' : alone ? 'status.waiting' : allReady ? 'status.allReady' : 'status.getReady')
+      if (role !== 'spectator') sub = t(alone ? 'status.waiting.sub' : allReady ? 'status.allReady.sub' : 'status.getReady.sub')
     } else if (state.phase === 'countdown') banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
     else if (state.phase === 'live' && performance.now() < this.goUntil) banner = t('status.go')
     else if (state.phase === 'live' && role !== 'spectator' && state.seats[role].finished) banner = t('status.finish')
     else if (state.phase === 'finished') {
-      banner = role === 'spectator' ? t('status.raceover') : state.winner === role ? t('status.won') : t('status.lost')
+      banner = role === 'spectator' ? t('status.raceover') : state.winner === role ? t('status.won') : t('status.place', { place: state.seats[role].place })
       sub = t('status.next', { s: Math.ceil(view.phaseSeconds) })
     }
     if (view.status === 'online' && !timeAttack && performance.now() < this.noticeUntil) sub = t(this.noticeKey)
     this.set('banner', banner)
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
-    const arcadeText = view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
+    // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
+    const arcadeText = banner !== '' ? '' : view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    const showHint = timeAttack || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
+    const showHint = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.q('.hint').classList.toggle('is-active', showHint)
+  }
+
+  private updateCorner(corner: CornerPreview | null): void {
+    const element = this.q<HTMLElement>('.hud-corner')
+    element.classList.toggle('is-active', corner !== null)
+    if (!corner) return
+    element.dataset.direction = corner.direction
+    element.dataset.severity = String(corner.severity)
+    // 1m 단위로 바뀌면 읽기 어려워서 10m 단위로 보여 준다.
+    this.set('corner', `${Math.max(10, Math.round(corner.distance / 10) * 10)} m`)
   }
 
   private renderHint(): void {
@@ -643,6 +683,12 @@ export class Ui {
   private renderVehicleMeta(): void {
     const vehicle = VEHICLES.find(item => item.id === this.selectedVehicleId) ?? VEHICLES[0]
     this.q('.vehicle-description').textContent = this.i18n.t(vehicle.description)
+    const stats = vehicleStats(rulesJson.vehicles, vehicle.id)
+    for (const stat of VEHICLE_STATS) {
+      const row = this.q(`.vehicle-stat[data-stat="${stat}"]`)
+      row.querySelector<HTMLElement>('u')!.style.transform = `scaleX(${stats[stat].toFixed(2)})`
+      row.setAttribute('aria-label', `${this.i18n.t(`vehicle.stat.${stat}`)} ${Math.round(stats[stat] * 100)}%`)
+    }
   }
 
   private renderTrackMeta(): void {
@@ -729,6 +775,7 @@ export class Ui {
       <label id="vehicle-select-label" for="vehicle-select" data-i18n="menu.vehicle"></label>
       <select data-nav class="vehicle-select" id="vehicle-select" aria-labelledby="vehicle-select-label"></select>
       <p class="vehicle-description"></p>
+      <div class="vehicle-stats">${VEHICLE_STATS.map(stat => `<div class="vehicle-stat" data-stat="${stat}" role="img"><span data-i18n="vehicle.stat.${stat}"></span><i><u></u></i></div>`).join('')}</div>
     </div>
     <div class="track-picker">
       <label for="track-select" data-i18n="menu.track"></label>
@@ -776,6 +823,9 @@ export class Ui {
     <div class="hud-time" data-slot="time"></div>
     <div class="hud-best" data-slot="best"></div>
   </div>
+  <div class="hud-corner" data-direction="left" data-severity="1" aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path d="M19 20v-6a5 5 0 0 0-5-5H6m5-5L6 9l5 5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><b data-slot="corner"></b>
+  </div>
   <div class="hud-top-right">
     <div class="hud-place" data-slot="place"></div>
     <button class="hud-pause" data-action="menu" data-i18n-label="menu.title">${ICON.menu}</button>
@@ -793,7 +843,7 @@ export class Ui {
   </div>
   <div class="hud-debug" aria-live="polite"></div>
   <div class="hud-speed" data-speed-zone="cyan">
-    <svg class="speed-arc" viewBox="0 0 100 88" aria-hidden="true">
+    <svg class="speed-arc" viewBox="6 34 88 48" aria-hidden="true">
       <defs><linearGradient id="speedArcGradient" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#00f0ff"/><stop offset="52%" stop-color="#ffd84a"/><stop offset="100%" stop-color="#ff365f"/></linearGradient></defs>
       <path class="speed-arc-track" d="M14 76 A36 36 0 0 1 86 76"></path>
       <path class="speed-arc-fill" d="M14 76 A36 36 0 0 1 86 76" pathLength="107" stroke-dasharray="107 107" stroke-dashoffset="107"></path>

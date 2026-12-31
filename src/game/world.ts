@@ -381,6 +381,21 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
   return geometry
 }
 
+/**
+ * 급커브 안쪽에서는 도로 옆 띠가 같은 코스의 다른 구간 위로 접힌다. 그런 곳은 그 도로 안에 들어가므로
+ * 빼야 벽이 길을 막지 않는다. 충돌 판정은 가장 가까운 중심선 기준이라 뺀 자리에는 원래 벽이 없다.
+ */
+function foldedRanges(track: Track, lateral: number): [number, number][] {
+  const reach = Math.max(0, Math.abs(lateral) - 0.15) ** 2
+  const ranges: [number, number][] = []
+  for (const sample of track.samples) {
+    const x = sample.x + sample.rx * lateral
+    const z = sample.z + sample.rz * lateral
+    if (track.samples.some(other => (x - other.x) ** 2 + (z - other.z) ** 2 < reach && Math.abs(other.y - sample.y) < 3)) ranges.push([sample.s, sample.s])
+  }
+  return ranges
+}
+
 type JoinGaps = {
   mainDetails: Map<number, [number, number][]>
   mainRails: Map<number, [number, number][]>
@@ -565,7 +580,7 @@ export class World {
         to: side * (track.halfWidth - 0.04),
         yFrom: 0.035,
         yTo: 0.035,
-        omitRanges: joinGaps.mainDetails.get(side),
+        omitRanges: [...joinGaps.mainDetails.get(side)!, ...foldedRanges(track, side * (track.halfWidth - 0.19))],
       }), lineMaterial))
     }
 
@@ -589,7 +604,7 @@ export class World {
         yFrom: 0.1,
         yTo: 0.1,
         color: (sample) => (Math.floor(sample.s / 4) % 2 ? white : red),
-        omitRanges: joinGaps.mainDetails.get(side),
+        omitRanges: [...joinGaps.mainDetails.get(side)!, ...foldedRanges(track, side * (track.halfWidth + 0.65))],
       })
       const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 })
       const mesh = new THREE.Mesh(geometry, material)
@@ -602,8 +617,9 @@ export class World {
     const glowMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false, side: THREE.DoubleSide })
     for (const side of [-1, 1]) {
       const offset = side * (track.halfWidth + GUARDRAIL_OFFSET)
-      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6, omitRanges: joinGaps.mainRails.get(side) }), railMaterial))
-      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6, omitRanges: joinGaps.mainRails.get(side) }), glowMaterial))
+      const omitRanges = [...joinGaps.mainRails.get(side)!, ...foldedRanges(track, offset)]
+      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6, omitRanges }), railMaterial))
+      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6, omitRanges }), glowMaterial))
     }
 
     const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
@@ -902,11 +918,11 @@ export class World {
       const sample = this.track.samples[i]
       for (const side of [-1, 1]) {
         const lateral = side * (this.track.halfWidth + 7.2)
-        placements.push({
-          x: sample.x + sample.rx * lateral,
-          y: sample.y,
-          z: sample.z + sample.rz * lateral,
-        })
+        const x = sample.x + sample.rx * lateral
+        const z = sample.z + sample.rz * lateral
+        // 코스가 꺾여 돌아오는 곳에서는 길 옆이 다른 구간의 도로일 수 있다.
+        if (this.track.overRoad(x, z, GUARDRAIL_OFFSET + 0.6)) continue
+        placements.push({ x, y: sample.y, z })
       }
     }
     const poleMaterial = new THREE.MeshStandardMaterial({ color: '#27313c', roughness: 0.68, metalness: 0.28 })
@@ -1018,12 +1034,11 @@ export class World {
       const sample = this.track.samples[i]
       if (Math.abs(turn) < 0.18 || sample.s - lastSignS < spacing) continue
       const side = Math.sign(turn) || 1
+      const signX = sample.x + sample.rx * side * (this.track.halfWidth + 3.4)
+      const signZ = sample.z + sample.rz * side * (this.track.halfWidth + 3.4)
+      if (this.track.overRoad(signX, signZ, GUARDRAIL_OFFSET + 0.6)) continue
       const sign = new THREE.Group()
-      sign.position.set(
-        sample.x + sample.rx * side * (this.track.halfWidth + 3.4),
-        sample.y,
-        sample.z + sample.rz * side * (this.track.halfWidth + 3.4),
-      )
+      sign.position.set(signX, sample.y, signZ)
       // 앞면(+Z)이 다가오는 운전자를 향하도록 진행 방향의 반대로 돌린다.
       sign.rotation.y = Math.atan2(sample.tx, sample.tz) + Math.PI
       const board = new THREE.Mesh(new THREE.BoxGeometry(4.1, 1.35, 0.24), frame)
@@ -1111,6 +1126,9 @@ export class World {
     const frame = new THREE.MeshStandardMaterial({ color: '#161b2a', roughness: 0.5, metalness: 0.5 })
     const span = this.track.halfWidth + 2.6
     for (const side of [-1, 1]) {
+      // 출발선 옆이 급커브 안쪽이면 기둥이 다른 구간의 도로 위에 서게 되므로 반대쪽 기둥만으로 받친다.
+      const foot = this.track.pointAt(0, side * span)
+      if (this.track.overRoad(foot.x, foot.z, 0.6)) continue
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.7, 7.4, 0.7), frame)
       post.position.set(side * span, 3.7, 0)
       post.castShadow = true
@@ -1477,6 +1495,7 @@ export class World {
     for (let i = 0; i < perSide; i += 1) {
       for (const side of [-1, 1]) {
         const point = this.track.pointAt(i * step, side * (this.track.halfWidth + 4.4))
+        if (this.track.overRoad(point.x, point.z, GUARDRAIL_OFFSET + 0.3)) continue
         matrix.makeTranslation(point.x, point.y + 1.3, point.z)
         mesh.setMatrixAt(index, matrix)
         mesh.setColorAt(index, color.set(side > 0 ? '#38d6ff' : '#ff6b4a'))

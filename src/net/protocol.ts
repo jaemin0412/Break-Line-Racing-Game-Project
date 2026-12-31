@@ -29,8 +29,13 @@ export type CarRules = {
   driftTurn: number
   carRadius: number
 }
+/** 기본 차량 규칙에 곱하는 차종별 배율. mass는 충돌에서, driftCharge는 부스터 충전에서만 쓴다. */
+export type VehicleTuning = {
+  accel: number; brake: number; maxSpeed: number; grip: number; driftGrip: number
+  turnRate: number; driftTurn: number; driftCharge: number; mass: number
+}
 export type CollisionRules = { restitution: number; max_impulse: number; cooldown_ms: number; pose_grace_ms: number }
-export type Rules = { track: TrackRules; car: CarRules; collision: CollisionRules; countdown_ms: number; race_timeout_ms: number }
+export type Rules = { track: TrackRules; car: CarRules; collision: CollisionRules; countdown_ms: number; race_timeout_ms: number; vehicles?: Record<VehicleId, VehicleTuning> }
 export type Point = { x: number; z: number }
 export type GridPoint = Point & { yaw: number }
 export type SeatState = {
@@ -46,6 +51,8 @@ export type SeatState = {
   place: number
   /** Finish time in milliseconds from race start; 0 until finished. */
   time_ms: number
+  /** 준비할 때 고른 차종. 대기실에서 상대 차를 그리는 데 쓴다. */
+  vehicle?: VehicleId
 }
 
 export type ResumePose = {
@@ -212,9 +219,20 @@ function validCollision(raw: unknown): raw is CollisionRules {
   return isObject(raw) && within(raw.restitution, 1) && raw.restitution >= 0 && within(raw.max_impulse, 50) && raw.max_impulse > 0 && isUint(raw.cooldown_ms) && raw.cooldown_ms <= 5000 && isUint(raw.pose_grace_ms) && raw.pose_grace_ms <= 1000
 }
 
+const VEHICLE_TUNING_KEYS: (keyof VehicleTuning)[] = ['accel', 'brake', 'maxSpeed', 'grip', 'driftGrip', 'turnRate', 'driftTurn', 'driftCharge', 'mass']
+
+/** 차종 배율이 없는 서버도 허용한다. 있으면 모든 차종이 0.5~2 범위여야 한다. */
+function validVehicles(raw: unknown): boolean {
+  if (raw === undefined) return true
+  return isObject(raw) && VEHICLE_IDS.every(id => {
+    const tuning = raw[id]
+    return isObject(tuning) && VEHICLE_TUNING_KEYS.every(key => isNumber(tuning[key]) && tuning[key] >= 0.5 && tuning[key] <= 2)
+  })
+}
+
 function validRules(raw: unknown): raw is Rules {
   if (!isObject(raw)) return false
-  return validTrack(raw.track) && validCar(raw.car) && validCollision(raw.collision)
+  return validTrack(raw.track) && validCar(raw.car) && validCollision(raw.collision) && validVehicles(raw.vehicles)
     && isUint(raw.countdown_ms) && raw.countdown_ms <= 10_000
     && isUint(raw.race_timeout_ms) && raw.race_timeout_ms >= 1000 && raw.race_timeout_ms <= 300_000
 }
@@ -248,6 +266,7 @@ function validSeat(raw: unknown, checkpoints: number): raw is SeatState {
     && isUint(raw.cp) && raw.cp < checkpoints
     && isUint(raw.place) && raw.place <= MAX_PLAYERS
     && isUint(raw.time_ms) && raw.time_ms <= 86_400_000
+    && (raw.vehicle === undefined || isVehicle(raw.vehicle))
 }
 
 function validSnapshotCar(raw: unknown): raw is SnapshotCar {

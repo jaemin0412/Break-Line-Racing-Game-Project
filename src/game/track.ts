@@ -373,6 +373,12 @@ export class Track {
     }
   }
 
+  /** 주 코스나 지름길의 도로 위인지. `margin`만큼 도로 바깥까지 포함한다. */
+  overRoad(x: number, z: number, margin = 0): boolean {
+    const near = (samples: readonly TrackSample[], reach: number) => samples.some(sample => Math.hypot(x - sample.x, z - sample.z) < reach)
+    return near(this.samples, this.halfWidth + margin) || this.shortcuts.some(route => near(route.samples, route.width / 2 + margin))
+  }
+
   distanceToCenter(x: number, z: number): number {
     return this.nearest(x, z).distance
   }

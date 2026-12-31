@@ -44,6 +44,17 @@ describe('v3 room lifecycle', () => {
     expect(decode(welcome({ max_players: 8 }), ROOM, -1)).toBeNull()
     expect(decode(welcome({ role: 'p5' }), ROOM, -1)).toBeNull()
   })
+  it('accepts optional vehicle tuning only when every vehicle is bounded', () => {
+    const tuning = { accel: 1, brake: 1, maxSpeed: 1, grip: 1, driftGrip: 1, turnRate: 1, driftTurn: 1, driftCharge: 1, mass: 1 }
+    const withVehicles = (vehicles: unknown) => {
+      const message = baseWelcome()
+      return decode(JSON.stringify({ ...message, rules: { ...message.rules, vehicles } }), ROOM, 0)
+    }
+    expect(withVehicles({ kart: tuning, bike: tuning, atv: tuning })).not.toBeNull()
+    expect(withVehicles({ kart: tuning, bike: tuning })).toBeNull()
+    expect(withVehicles({ kart: tuning, bike: { ...tuning, maxSpeed: 9 }, atv: tuning })).toBeNull()
+  })
+
   it('validates room readiness and drops stale state sequence numbers', () => {
     const message = decode(room(), ROOM, 3) as RoomState
     expect(message.seats.p2.ready).toBe(true)
