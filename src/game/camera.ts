@@ -14,6 +14,7 @@ export class ChaseCamera {
   private shake = 0
   private time = 0
   private fov = C.fov
+  private boostFov = 0
   private placed = false
 
   /** Title screen: a slow orbit around `center`. */
@@ -80,7 +81,10 @@ export class ChaseCamera {
     this.shake = Math.max(0, this.shake - Math.max(0, seconds) * 2.2)
     this.camera.lookAt(this.look.x, this.look.y, this.look.z)
     if (!reducedMotion && slide > 0.05) this.camera.rotateZ(-Math.sign(car.lateral || 1) * slide * 0.055)
-    this.setFov(C.fov + C.fovKick * Math.min(1, Math.max(0, speedRatio)) + slide * 2.2 + (boosting ? 2.5 : 0))
+    // 부스터가 켜지고 꺼질 때 화각이 한 프레임에 튀지 않도록 따라가게 한다.
+    const boostFov = boosting ? (reducedMotion ? 2.5 : C.boostFov) : 0
+    this.boostFov += (boostFov - this.boostFov) * (1 - Math.exp(-Math.max(0, seconds) * 7))
+    this.setFov(C.fov + C.fovKick * Math.min(1, Math.max(0, speedRatio)) + slide * 2.2 + this.boostFov)
   }
 
   private setFov(value: number): void {

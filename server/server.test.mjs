@@ -309,6 +309,29 @@ test('a race nobody finishes ends at the overall limit and the room can race aga
   } finally { cleanup(child, players); }
 });
 
+test('heavier vehicles are pushed less, and the room announces each chosen vehicle', { timeout: 15000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    for (let i = 0; i < 2; i += 1) players.push(await client(url, 'MASS', { action: i ? 'room:join' : 'room:create' }));
+    const { vehicles } = players[0].welcome.rules;
+    players[0].ready(true, 'bike');
+    players[1].ready(true, 'atv');
+    const lobby = await players[0].wait(value => value.type === 'room' && value.seats.p1.ready && value.seats.p2.ready);
+    assert.equal(lobby.seats.p1.vehicle, 'bike');
+    assert.equal(lobby.seats.p2.vehicle, 'atv');
+    players[0].send({ type: 'room:start' });
+    const round = (await players[0].wait(roomMessage('live'))).round;
+    const center = CHECKPOINTS[4];
+    for (let i = 0; i < 2; i += 1) players[i].pose({ round, x: center.x + i * 2, z: center.z, cp: TRACK.checkpoints - 1, lap: 0, vx: i ? -4 : 4 });
+    await players[0].wait(snapshotWith('p2'));
+    players[0].send({ type: 'contact', round, target: 'p2' });
+    const hit = await players[0].wait(value => value.type === 'race:collision');
+    const ratio = Math.abs(hit.impulseA.vx / hit.impulseB.vx);
+    assert.ok(Math.abs(ratio - vehicles.atv.mass / vehicles.bike.mass) < 1e-9, `momentum is conserved (${ratio})`);
+  } finally { cleanup(child, players); }
+});
+
 test('race collisions broadcast a canonical pair, contact point and opposing impulses once per cooldown', { timeout: 15000 }, async () => {
   const { child, url } = await startServer();
   const players = [];

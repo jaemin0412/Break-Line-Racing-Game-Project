@@ -8,6 +8,8 @@ export const DEFAULT_CONFIG = {
     fov: 62,
     /** Extra field of view at top speed. */
     fovKick: 15,
+    /** 부스터를 쓰는 동안 더 넓어지는 화각. */
+    boostFov: 7,
     height: 3.8,
     distance: 8.2,
     lookAhead: 6.6,

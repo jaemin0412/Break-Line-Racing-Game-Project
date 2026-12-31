@@ -4,7 +4,7 @@ import { GUARDRAIL_OFFSET, type Track } from './track'
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
 export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
 
-export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean; brakeLightOverride?: boolean }
+export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean; brakeLightOverride?: boolean; /** 키보드처럼 0과 1만 있는 조향. 램프로 부드럽게 만든다. */ digitalSteer?: boolean }
 export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, handbrakeStrength: 0, boost: false }
 
 /** Longest step the own car takes at once, so a resumed tab does not jump. */
@@ -47,9 +47,25 @@ export class OwnCar implements Motion {
   drifting = false
   driftStrength = 0
   private boostWasHeld = false
+  /** 직전 고정 스텝의 자세. 60Hz보다 빠른 화면에서 두 스텝 사이를 보간할 때 쓴다. */
+  private previous = { x: 0, z: 0, yaw: 0 }
+
+  /** 고정 스텝마다 물리를 계산하기 전에 부른다. 멈춘 스텝에서도 불러야 이전 위치로 되돌아가지 않는다. */
+  capture(): void {
+    this.previous.x = this.x
+    this.previous.z = this.z
+    this.previous.yaw = this.yaw
+  }
+
+  /** 직전 스텝과 현재 스텝 사이의 화면용 자세. alpha 1이 현재 스텝이다. */
+  renderPose(alpha: number): { x: number; z: number; yaw: number } {
+    const { x, z, yaw } = this.previous
+    return { x: x + (this.x - x) * alpha, z: z + (this.z - z) * alpha, yaw: yaw + (this.yaw - yaw) * alpha }
+  }
 
   place(x: number, z: number, yaw: number): void {
     Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, drifting: false, driftStrength: 0, boostWasHeld: false })
+    this.capture()
   }
 
   /** Applies a server-approved position correction and collision impulse. */
@@ -75,7 +91,7 @@ export class OwnCar implements Motion {
    * Advances one fixed step. Returns the outward speed lost to a wall (0 when there was no hit),
    * so the caller can shake the camera and play a scrape.
    */
-  step(seconds: number, input: CarInput, track: Track, rules: CarRules, preferredPathId?: string): number {
+  step(seconds: number, input: CarInput, track: Track, rules: CarRules & { driftCharge?: number }, preferredPathId?: string): number {
     const dt = Math.min(Math.max(seconds, 0), MAX_STEP)
     if (dt <= 0) return 0
     const count = Math.max(1, Math.ceil(dt / MAX_SUBSTEP))
@@ -85,7 +101,7 @@ export class OwnCar implements Motion {
     return wall
   }
 
-  private stepSubstep(dt: number, input: CarInput, track: Track, rules: CarRules, preferredPathId?: string): number {
+  private stepSubstep(dt: number, input: CarInput, track: Track, rules: CarRules & { driftCharge?: number }, preferredPathId?: string): number {
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
     let vf = this.vx * sin + this.vz * cos
@@ -113,7 +129,7 @@ export class OwnCar implements Motion {
     this.drifting = handbrakeStrength > 0.04 && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
     this.driftStrength = this.drifting ? handbrakeStrength : 0
     if (this.drifting) {
-      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * this.driftStrength)
+      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength)
     } else {
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
         if (this.boostSlots < MAX_BOOST_SLOTS) {

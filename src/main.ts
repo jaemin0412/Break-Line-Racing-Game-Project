@@ -12,7 +12,7 @@ import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom }
 import { Ui, type NetStatus } from './ui/ui'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
-import { readBestTotal, recordBestTotal } from './game/timeAttackRecord'
+import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
 import { readVehiclePreference } from './game/vehicles'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
@@ -196,7 +196,7 @@ async function boot(): Promise<void> {
       status = 'online'
       audio.unlock()
       audio.startMusic()
-      game.startTimeAttack(track, readBestTotal(track.id))
+      game.startTimeAttack(track, readBestTotal(track.id), readBestSplits(track.id))
       ui.show('hud')
     },
     menu: open => {
@@ -253,8 +253,11 @@ async function boot(): Promise<void> {
     contact: (round, target) => { connection.send(JSON.stringify({ type: 'contact', marker: BUILD, room, round, target })) },
     launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
-    timeAttackFinish: totalMs => {
+    timeAttackSplit: deltaMs => ui.split(deltaMs),
+    timeAttackFinish: (totalMs, splits) => {
+      const previousMs = readBestTotal(timeAttackTrackId)
       const bestTotalMs = recordBestTotal(timeAttackTrackId, totalMs)
+      if (bestTotalMs !== previousMs) recordBestSplits(timeAttackTrackId, splits)
       game?.setTimeAttackBestTotal(bestTotalMs)
       ui.refreshTrackRecords()
       ui.showTimeAttackResults(timeAttackTrackId, totalMs, bestTotalMs)
@@ -280,6 +283,7 @@ async function boot(): Promise<void> {
       handbrakeStrength: input.handbrakeStrength,
       boost: input.held('boost'),
       brakeLightOverride: input.brakeLightOverride,
+      digitalSteer: input.method === 'keyboard',
     }
   }
 
@@ -293,13 +297,13 @@ async function boot(): Promise<void> {
       g.setInput(driving())
       g.step(dt)
     },
-    render: (_alpha, frameSeconds) => {
+    render: (alpha, frameSeconds) => {
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
       audio.setPaused(active && ui.screen !== 'hud')
       connection.poll(frameSeconds)
-      g.render(frameSeconds)
+      g.render(frameSeconds, alpha)
       publish(performance.now())
       if (active) {
         ui.updateHud({
@@ -310,6 +314,10 @@ async function boot(): Promise<void> {
           state: g.state,
           phaseSeconds: g.phaseSeconds(),
           speed: g.speedKmh,
+          topSpeed: g.topSpeedKmh,
+          gear: g.gear,
+          rpm: g.rpm,
+          corner: g.nextCorner,
           lap: g.lapNumber,
           laps: g.totalLaps,
           place: g.place,

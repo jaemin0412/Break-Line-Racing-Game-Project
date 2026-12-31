@@ -57,6 +57,12 @@ for (const key of CAR_KEYS) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`Invalid car rule: ${key}`);
 }
 const CAR = Object.fromEntries(CAR_KEYS.map(key => [key, rulesData.car[key]]));
+const VEHICLES = rulesData.vehicles;
+const VEHICLE_KEYS = ['accel', 'brake', 'maxSpeed', 'grip', 'driftGrip', 'turnRate', 'driftTurn', 'driftCharge', 'mass'];
+for (const id of VEHICLE_IDS) for (const key of VEHICLE_KEYS) {
+  const value = VEHICLES?.[id]?.[key];
+  if (typeof value !== 'number' || !(value >= 0.5 && value <= 2)) throw new Error(`Invalid vehicle rule: ${id}.${key}`);
+}
 const COLLISION = rulesData.collision;
 if (!COLLISION || !['restitution', 'max_impulse', 'cooldown_ms', 'pose_grace_ms'].every(key => typeof COLLISION[key] === 'number' && Number.isFinite(COLLISION[key]))) throw new Error('Invalid collision rules');
 const trackData = JSON.parse(readFileSync(TRACK_FILE, 'utf8'));
@@ -184,7 +190,7 @@ class Room {
     const state = role === 'spectator' ? null : this.seats[role];
     send(ws, {
       type: 'welcome', marker: MARKER, room: this.code, role, host: this.host, max_players: MAX_PLAYERS,
-      resume_token: state?.token || '', rules: { track: TRACK, car: CAR, collision: COLLISION, countdown_ms: COUNTDOWN_MS, race_timeout_ms: RACE_TIMEOUT_MS },
+      resume_token: state?.token || '', rules: { track: TRACK, car: CAR, vehicles: VEHICLES, collision: COLLISION, countdown_ms: COUNTDOWN_MS, race_timeout_ms: RACE_TIMEOUT_MS },
       grid: GRID, round: this.round, phase: this.phase, resumed, progress: state ? { lap: state.lap, cp: state.cp } : { lap: 0, cp: TRACK.checkpoints - 1 },
       resume_pose: resumed && state?.pose ? poseFields(state.pose) : null,
     });
@@ -289,9 +295,11 @@ class Room {
     const separation = Math.min(2, penetration + 0.08) / 2;
     if (impulse < 0.35 && penetration < 0.15) return;
     const contactPoint = { x: (pa.x + pb.x) * 0.5, z: (pa.z + pb.z) * 0.5 };
-    const makeImpulse = (pose, position, sign) => {
-      const vx = nx * impulse * sign;
-      const vz = nz * impulse * sign;
+    // 무거운 차는 덜 밀리고 가벼운 차는 더 밀린다. 같은 차종끼리는 배율이 1이다.
+    const massA = VEHICLES[a.vehicle].mass, massB = VEHICLES[b.vehicle].mass;
+    const makeImpulse = (pose, position, sign, share) => {
+      const vx = nx * impulse * sign * share;
+      const vz = nz * impulse * sign * share;
       const armX = contactPoint.x - position.x;
       const armZ = contactPoint.z - position.z;
       const yaw = Math.max(-0.65, Math.min(0.65, (armZ * vx - armX * vz) * 0.1));
@@ -299,8 +307,8 @@ class Room {
       const roll = Math.max(-0.65, Math.min(0.65, lateral * 0.045));
       return { vx, vz, yaw, roll };
     };
-    const impulseA = makeImpulse(a.pose, pa, -1);
-    const impulseB = makeImpulse(b.pose, pb, 1);
+    const impulseA = makeImpulse(a.pose, pa, -1, 2 * massB / (massA + massB));
+    const impulseB = makeImpulse(b.pose, pb, 1, 2 * massA / (massA + massB));
     const severity = Math.max(0, Math.min(1, impulse / COLLISION.max_impulse));
     this.pairImpactAt.set(pair, now);
     this.impactId += 1;
@@ -406,7 +414,7 @@ class Room {
     this.seq += 1;
     const seats = Object.fromEntries(SEATS.map(seat => {
       const state = this.seats[seat];
-      return [seat, { connected: this.connected(seat), ready: state.ready, playing: state.playing, lap: state.lap, cp: state.cp, finished: state.finished, place: state.playing ? this.rankOf(seat) : state.place, time_ms: state.timeMs }];
+      return [seat, { connected: this.connected(seat), ready: state.ready, playing: state.playing, lap: state.lap, cp: state.cp, finished: state.finished, place: state.playing ? this.rankOf(seat) : state.place, time_ms: state.timeMs, vehicle: state.vehicle }];
     }));
     return { type: 'room', marker: MARKER, room: this.code, seq: this.seq, round: this.round, phase: this.phase, phase_ends_in_ms: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - Date.now()) : 0, race_elapsed_ms: this.phase === 'live' && this.raceStartedAt ? Math.max(0, Date.now() - this.raceStartedAt) : 0, host: this.host, max_players: MAX_PLAYERS, seats, winner: this.winner, event: { ...this.event } };
   }

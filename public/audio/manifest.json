@@ -1,5 +1,7 @@
 {
-  "engine": [],
-  "skid": [],
-  "boost": []
+  "engine": ["engine-kart.mp3"],
+  "engineBike": ["engine-bike.mp3"],
+  "skid": ["skid.mp3"],
+  "boost": [],
+  "impact": ["impact.mp3"]
 }
