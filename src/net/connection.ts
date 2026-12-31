@@ -13,6 +13,7 @@ export type ConnectionHooks = {
 
 const IDLE_SECONDS = 10
 const DISCOVERY_TIMEOUT_MS = 10_000
+const DISCOVERY_ATTEMPTS = 3
 const MAX_BOOTSTRAP_BYTES = 4096
 
 /** Same lookup as the Godot starter: `multiplayer/bootstrap.json` next to the game's index page. */
@@ -58,6 +59,10 @@ export class Connection {
     this.stop()
     this.makeUrl = makeUrl
     this.set('discovering')
+    this.lookUp(url, build, DISCOVERY_ATTEMPTS)
+  }
+
+  private lookUp(url: string, build: string, attempts: number): void {
     const generation = this.generation
     const abort = new AbortController()
     const timer = window.setTimeout(() => abort.abort(), DISCOVERY_TIMEOUT_MS)
@@ -71,6 +76,11 @@ export class Connection {
       .then(config => {
         window.clearTimeout(timer)
         if (generation !== this.generation || this.state !== 'discovering') return
+        // 느린 PC에서 모델을 처음 그리는 동안 화면이 멈추면 응답이 와 있어도 시간 초과가 된다.
+        if (!config && abort.signal.aborted && attempts > 1) {
+          this.lookUp(url, build, attempts - 1)
+          return
+        }
         const value = config as { version?: unknown; build?: unknown; signalingUrl?: unknown } | null
         if (!value || value.version !== 1 || value.build !== build || typeof value.signalingUrl !== 'string') {
           this.set('unavailable')

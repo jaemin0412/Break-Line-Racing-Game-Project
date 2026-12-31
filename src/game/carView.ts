@@ -278,7 +278,9 @@ export class CarView {
   private readonly externalMaterials = new Set<THREE.Material>()
   private readonly brakeMaterials = new Set<THREE.MeshStandardMaterial>()
   private readonly headlightMaterials = new Set<THREE.MeshStandardMaterial>()
-  private brakeRoadGlow: THREE.PointLight | null = null
+  // 조명 수가 바뀌면 모든 셰이더를 다시 컴파일하느라 화면이 멈춘다. 모델을 기다리지 않고 처음부터 둔다.
+  private readonly headRoadGlow = new THREE.PointLight(0xeef6ff, 0.9, 8, 2)
+  private readonly brakeRoadGlow = new THREE.PointLight(0xff1a1a, 0.06, 8, 2)
   private readonly discoveredBrakeNames = new Set<string>()
   private readonly discoveredHeadlightNames = new Set<string>()
   private readonly sparks: CollisionSpark[] = []
@@ -400,6 +402,11 @@ export class CarView {
       if (front) this.steered.push(holder)
     }
 
+    const { width, length } = this.spec
+    this.placeRoadGlowLights(new THREE.Box3(new THREE.Vector3(-width / 2, 0, -length / 2), new THREE.Vector3(width / 2, 1.3, length / 2)))
+    // 모델이 오기 전에는 차체 그룹이 숨겨져 있어 바깥에 둔다.
+    this.root.add(this.headRoadGlow, this.brakeRoadGlow)
+
     const shadow = new THREE.Mesh(new THREE.PlaneGeometry(this.spec.width * 1.12, this.spec.length * 1.12), SHADOW)
     shadow.rotation.x = -Math.PI / 2
     shadow.position.y = 0.02
@@ -477,7 +484,8 @@ export class CarView {
     this.headlightMaterials.delete(this.fallbackHeadlightMaterial)
     if (!this.hasModelBrakeLights) this.addLamps('brake')
     if (!this.hasModelHeadlights) this.addLamps('head')
-    this.addRoadGlowLights(modelBounds)
+    this.placeRoadGlowLights(modelBounds)
+    this.bodyParts.add(this.headRoadGlow, this.brakeRoadGlow)
     this.boostFlames.length = 0
     for (const [x, y, z] of this.spec.exhausts) this.addFlame(this.bodyParts, x, y, z)
     if (this.rider) this.bodyParts.add(this.rider.group)
@@ -703,25 +711,21 @@ export class CarView {
     else this.headlightMaterials.add(material)
   }
 
-  private addRoadGlowLights(bounds: THREE.Box3): void {
+  private placeRoadGlowLights(bounds: THREE.Box3): void {
     if (bounds.isEmpty()) return
     const size = bounds.getSize(new THREE.Vector3())
     const center = bounds.getCenter(new THREE.Vector3())
     const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -MODEL_YAW_OFFSET)
     const halfLength = Math.abs(forward.x) * size.x / 2 + Math.abs(forward.z) * size.z / 2
     const y = bounds.min.y + size.y * 0.32
-    const front = new THREE.PointLight(0xeef6ff, 0.9, 8, 2)
-    front.castShadow = false
-    front.position.copy(center).addScaledVector(forward, halfLength * 0.82)
+    const front = this.headRoadGlow
+    // 바퀴 안에 두면 바퀴살이 하얗게 타므로 차체 바깥에 둔다.
+    front.position.copy(center).addScaledVector(forward, halfLength + 0.45)
     front.position.y = y
-    this.bodyParts.add(front)
 
-    const rear = new THREE.PointLight(0xff1a1a, 0.06, 8, 2)
-    rear.castShadow = false
-    rear.position.copy(center).addScaledVector(forward, -halfLength * 0.82)
+    const rear = this.brakeRoadGlow
+    rear.position.copy(center).addScaledVector(forward, -halfLength - 0.3)
     rear.position.y = y
-    this.bodyParts.add(rear)
-    this.brakeRoadGlow = rear
   }
 
   private collectModelWheels(model: THREE.Group, filename: string): void {

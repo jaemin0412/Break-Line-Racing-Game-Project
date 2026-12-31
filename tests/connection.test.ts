@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { validEndpoint } from '../src/net/connection'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Connection, validEndpoint } from '../src/net/connection'
 
 describe('multiplayer WebSocket endpoint policy', () => {
   it('accepts secure public endpoints and local or private-LAN ws endpoints', () => {
@@ -27,5 +27,29 @@ describe('multiplayer WebSocket endpoint policy', () => {
       'ws://192.168.1.20:8787/ws?room=ABC123',
       'not a URL',
     ]) expect(validEndpoint(endpoint), endpoint).toBe(false)
+  })
+})
+
+describe('server discovery', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+  const discover = async (fetcher: (signal: AbortSignal) => Promise<unknown>) => {
+    vi.useFakeTimers()
+    const request = vi.fn((_url: string, init: { signal: AbortSignal }) => fetcher(init.signal))
+    vi.stubGlobal('fetch', request)
+    vi.stubGlobal('window', globalThis)
+    const states: string[] = []
+    new Connection({ state: state => { states.push(state) }, text: () => {}, lost: () => {} }).discover('https://race.test/bootstrap.json', 'b', value => value)
+    await vi.advanceTimersByTimeAsync(60_000)
+    return { calls: request.mock.calls.length, last: states.at(-1) }
+  }
+
+  it('시간 초과면 세 번까지 다시 찾고, 그래도 안 되면 포기한다', async () => {
+    const stuck = (signal: AbortSignal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))))
+    expect(await discover(stuck)).toEqual({ calls: 3, last: 'unavailable' })
+  })
+
+  it('서버 설정이 없으면 다시 찾지 않는다', async () => {
+    expect(await discover(async () => ({ ok: false, text: async () => '' }))).toEqual({ calls: 1, last: 'unavailable' })
   })
 })
