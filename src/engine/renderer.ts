@@ -3,13 +3,17 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { NEUTRAL_GRADE, ScenePass, gradeShader, type ColorGrade } from './postfx'
 import type { Quality } from './save'
 
-type Preset = { pixelRatio: number; shadows: boolean; shadowMap: number; bloom: boolean; antialias: boolean; composerScale: number; samples: number; particleLimit: number }
+export type { ColorGrade } from './postfx'
+
+type Preset = { pixelRatio: number; shadows: boolean; shadowMap: number; bloom: boolean; antialias: boolean; composerScale: number; samples: number; occlusionTaps: number; particleLimit: number }
 export const QUALITY_PRESETS: Record<Quality, Preset> = {
-  low: { pixelRatio: 1, shadows: true, shadowMap: 1024, bloom: false, antialias: false, composerScale: 1, samples: 0, particleLimit: 14 },
-  medium: { pixelRatio: 1.25, shadows: true, shadowMap: 1024, bloom: true, antialias: false, composerScale: 0.85, samples: 2, particleLimit: 28 },
-  high: { pixelRatio: 1.5, shadows: true, shadowMap: 2048, bloom: true, antialias: false, composerScale: 1, samples: 4, particleLimit: 28 },
+  low: { pixelRatio: 1, shadows: true, shadowMap: 1024, bloom: false, antialias: false, composerScale: 1, samples: 0, occlusionTaps: 0, particleLimit: 14 },
+  medium: { pixelRatio: 1.25, shadows: true, shadowMap: 2048, bloom: true, antialias: false, composerScale: 0.85, samples: 2, occlusionTaps: 0, particleLimit: 28 },
+  high: { pixelRatio: 1.5, shadows: true, shadowMap: 4096, bloom: true, antialias: false, composerScale: 1, samples: 4, occlusionTaps: 14, particleLimit: 28 },
 }
 
 /** Pick a starting quality from device hints; the player can override it in Settings. */
@@ -47,7 +51,7 @@ export class Renderer {
     this.gl.outputColorSpace = THREE.SRGBColorSpace
     this.gl.toneMapping = THREE.ACESFilmicToneMapping
     this.gl.toneMappingExposure = 1.18
-    this.gl.shadowMap.type = THREE.PCFSoftShadowMap
+    this.gl.shadowMap.type = THREE.PCFShadowMap
     this.applyQuality(quality)
     window.addEventListener('resize', () => this.resize())
   }
@@ -88,12 +92,14 @@ export class Renderer {
     this.camera = camera
     const size = this.gl.getSize(new THREE.Vector2())
     // 후처리를 거치면 캔버스 안티에일리어싱이 적용되지 않으므로 렌더 타깃에서 MSAA를 켠다.
-    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: this.preset.samples })
+    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: this.preset.occlusionTaps ? 0 : this.preset.samples })
     this.composer = new EffectComposer(this.gl, target)
-    this.composer.addPass(new RenderPass(scene, camera))
+    // 높음에서는 장면을 전용 타깃에 그려 깊이로 접촉 음영을 구한다. MSAA도 그 타깃에서만 켠다.
+    this.composer.addPass(this.preset.occlusionTaps ? new ScenePass(scene, camera, this.preset.samples, this.preset.occlusionTaps) : new RenderPass(scene, camera))
     this.bloom = new UnrealBloomPass(size, 0.55, 0.28, 1.25)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
+    this.composer.addPass(new ShaderPass(gradeShader((scene.userData.grade as ColorGrade | undefined) ?? NEUTRAL_GRADE)))
     this.composer.setPixelRatio(this.preset.composerScale)
     this.composer.setSize(size.x, size.y)
     return this.composer
