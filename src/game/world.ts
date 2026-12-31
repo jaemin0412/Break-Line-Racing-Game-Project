@@ -1,6 +1,12 @@
 import * as THREE from 'three'
 import { GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
 import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js'
+import { assetUrl } from '../engine/assets'
+import type { ColorGrade } from '../engine/renderer'
+import { SEA_LEVEL, Terrain, fbm, type TerrainStyle } from './terrain'
+import { SurfaceLibrary, facadeMaterial, groundMaterial, roadMaterial, rockMaterial, type GroundLook } from './surfaces'
+import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, palmGeometry, pineGeometry, placed, scatter, seededRandom, slopeAt, type Spot } from './scenery'
 
 type TrackPalette = {
   skyTop: string; skyMid: string; skyLow: string; fog: string
@@ -19,71 +25,57 @@ function paletteFor(trackId: string): TrackPalette {
   return TRACK_PALETTES[trackId] ?? TRACK_PALETTES['harbor-tech-loop']
 }
 
-function asphaltTexture(): THREE.CanvasTexture {
-  const size = 512
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const g = canvas.getContext('2d')!
-  g.fillStyle = '#272f38'
-  g.fillRect(0, 0, size, size)
-  // Fine, restrained aggregate grain and broad patches break up the road without noisy tiling.
-  for (let i = 0; i < 15000; i += 1) {
-    const shade = 37 + Math.random() * 38
-    g.fillStyle = `rgba(${shade},${shade + 4},${shade + 10},${0.06 + Math.random() * 0.16})`
-    g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2.5, 1 + Math.random() * 2.5)
-  }
-  for (let i = 0; i < 240; i += 1) {
-    g.fillStyle = `rgba(9, 14, 20, ${0.018 + Math.random() * 0.035})`
-    g.beginPath()
-    g.ellipse(Math.random() * size, Math.random() * size, 8 + Math.random() * 42, 3 + Math.random() * 18, Math.random() * Math.PI, 0, Math.PI * 2)
-    g.fill()
-  }
-  // A faint broken centre guide and twin, looping rubber bands make the road read as used asphalt.
-  g.fillStyle = 'rgba(225, 230, 237, 0.34)'
-  for (let y = 0; y < size; y += 64) g.fillRect(size / 2 - 1.5, y + 14, 3, 28)
-  for (const base of [size * 0.32, size * 0.68]) {
-    for (let offset = -4; offset <= 4; offset += 2) {
-      g.beginPath()
-      for (let y = 0; y <= size; y += 8) {
-        const x = base + offset + Math.sin((y / size) * Math.PI * 12 + offset) * 1.8
-        if (y === 0) g.moveTo(x, y)
-        else g.lineTo(x, y)
-      }
-      g.strokeStyle = `rgba(12, 15, 22, ${0.07 + (4 - Math.abs(offset)) * 0.012})`
-      g.lineWidth = 1.4
-      g.stroke()
-    }
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-  texture.repeat.set(1, 4)
-  texture.anisotropy = 4
-  return texture
+/** 하늘 이미지는 모두 해가 이 방위에 오도록 돌려 두었다. 바다도 이쪽에 둬 물에 햇빛이 비친다. */
+const SUN_AZIMUTH = 0.5718
+const SUN_SIDE = { x: Math.cos(SUN_AZIMUTH), z: Math.sin(SUN_AZIMUTH) }
+
+type TrackLook = {
+  /** 조명으로 쓰는 해의 높이(도). 낮을수록 그림자가 길다. */
+  sunElevation: number
+  skyTint: string; skyGain: number
+  fogDensity: number; environment: number; hemisphere: number
+  road: string; wetness: number
+  terrain: TerrainStyle
+  ground: GroundLook
+  grade: ColorGrade
 }
 
-function asphaltRoughnessTexture(): THREE.CanvasTexture {
-  const size = 512
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const g = canvas.getContext('2d')!
-  g.fillStyle = '#d8d8d8'
-  g.fillRect(0, 0, size, size)
-  for (let i = 0; i < 9000; i += 1) {
-    const shade = 145 + Math.random() * 100
-    g.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.12 + Math.random() * 0.22})`
-    g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 3, 1 + Math.random() * 3)
-  }
-  for (const x of [size * 0.32, size * 0.68]) {
-    g.fillStyle = 'rgba(112, 112, 112, 0.23)'
-    g.fillRect(x - 5, 0, 10, size)
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-  texture.repeat.set(1, 4)
-  texture.colorSpace = THREE.NoColorSpace
-  texture.anisotropy = 4
-  return texture
+const TRACK_LOOKS: Record<string, TrackLook> = {
+  'sunset-coast': {
+    sunElevation: 19, skyTint: '#ffd9c0', skyGain: 1.15, fogDensity: 0.0017, environment: 0.75, hemisphere: 0.35, road: '#4a4644', wetness: 0,
+    terrain: { hills: 13, mountains: 85, terrace: 0, sea: SUN_SIDE },
+    ground: { base: 'sand', baseColor: '#c2a274', baseScale: 5, second: 'drygrass', secondColor: '#867d4c', secondScale: 9, secondAmount: 0.5, rock: 'rock', rockColor: '#a07a5c', rockScale: 14, rockSlope: 0.2, strata: 0.3 },
+    grade: { shadows: [0.98, 0.98, 1.05], highlights: [1.06, 1.0, 0.92], saturation: 1.1, contrast: 1.06, vignette: 0.24 },
+  },
+  'neon-jetty': {
+    sunElevation: 38, skyTint: '#34416e', skyGain: 0.5, fogDensity: 0.0021, environment: 0.3, hemisphere: 0.5, road: '#33363d', wetness: 0.85,
+    terrain: { hills: 1.5, mountains: 5, terrace: 0, sea: SUN_SIDE },
+    ground: { base: 'concrete', baseColor: '#4d5056', baseScale: 7, second: 'asphalt', secondColor: '#33363c', secondScale: 6, secondAmount: 0.5, rock: 'concrete', rockColor: '#4a505c', rockScale: 9, rockSlope: 0.4, strata: 0 },
+    grade: { shadows: [0.98, 1.0, 1.06], highlights: [1.03, 0.98, 1.05], saturation: 1.04, contrast: 1.08, vignette: 0.32 },
+  },
+  'harbor-tech-loop': {
+    sunElevation: 46, skyTint: '#ffffff', skyGain: 1.0, fogDensity: 0.0014, environment: 0.8, hemisphere: 0.35, road: '#45484c', wetness: 0.12,
+    terrain: { hills: 2.5, mountains: 26, terrace: 0, sea: SUN_SIDE },
+    ground: { base: 'concrete', baseColor: '#7f7f78', baseScale: 8, second: 'grass', secondColor: '#66703f', secondScale: 6, secondAmount: 0.6, rock: 'rock', rockColor: '#7d776c', rockScale: 12, rockSlope: 0.25, strata: 0 },
+    grade: { shadows: [0.96, 1.0, 1.04], highlights: [1.03, 1.01, 0.96], saturation: 1.08, contrast: 1.06, vignette: 0.2 },
+  },
+  'canyon-switchback': {
+    sunElevation: 27, skyTint: '#ffd9b4', skyGain: 1.1, fogDensity: 0.0014, environment: 0.7, hemisphere: 0.35, road: '#4b4541', wetness: 0,
+    terrain: { hills: 26, mountains: 120, terrace: 0.85 },
+    ground: { base: 'redground', baseColor: '#b0704a', baseScale: 6, second: 'drygrass', secondColor: '#b39064', secondScale: 7, secondAmount: 0.42, rock: 'cliff', rockColor: '#b06a42', rockScale: 22, rockSlope: 0.16, strata: 0.9 },
+    grade: { shadows: [1.0, 0.98, 1.03], highlights: [1.05, 1.0, 0.93], saturation: 1.08, contrast: 1.08, vignette: 0.24 },
+  },
+  'glacier-crown': {
+    sunElevation: 25, skyTint: '#f2f8ff', skyGain: 1.05, fogDensity: 0.0016, environment: 0.7, hemisphere: 0.3, road: '#454a51', wetness: 0.1,
+    terrain: { hills: 20, mountains: 150, terrace: 0 },
+    ground: { base: 'snow', baseColor: '#dfe7ee', baseScale: 7, second: 'snow', secondColor: '#cfdbe6', secondScale: 17, secondAmount: 0.5, rock: 'rock', rockColor: '#6d7378', rockScale: 18, rockSlope: 0.24, strata: 0.5 },
+    grade: { shadows: [0.94, 0.99, 1.08], highlights: [1.03, 1.0, 0.97], saturation: 1.05, contrast: 1.07, vignette: 0.2 },
+  },
+}
+
+/** 하늘 이미지에서 잰 지평선 색. 안개를 같은 색으로 맞춰 먼 산이 하늘에 자연스럽게 녹는다. */
+const SKY_HORIZONS: Record<string, string> = {
+  'sunset-coast': '#d9a183', 'neon-jetty': '#cdd7df', 'harbor-tech-loop': '#a5a9b4', 'canyon-switchback': '#c9b597', 'glacier-crown': '#c9d6de',
 }
 
 const PMREM_ENVIRONMENTS = new WeakMap<THREE.WebGLRenderer, Map<string, THREE.WebGLRenderTarget>>()
@@ -217,53 +209,59 @@ function reflectionEnvironment(trackId: string, palette: TrackPalette, renderer?
   }
 }
 
-function groundTexture(base: string, speckle: string): THREE.CanvasTexture {
-  const size = 512
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const g = canvas.getContext('2d')!
-  g.fillStyle = base
-  g.fillRect(0, 0, size, size)
-  for (let i = 0; i < 6200; i += 1) {
-    g.globalAlpha = 0.08 + Math.random() * 0.14
-    g.fillStyle = speckle
-    g.beginPath()
-    g.ellipse(Math.random() * size, Math.random() * size, 1 + Math.random() * 3.5, 1 + Math.random() * 2.5, Math.random() * Math.PI, 0, Math.PI * 2)
-    g.fill()
+/** 실제 하늘 HDR을 받아 반사 환경맵을 바꾼다. 받기 전이나 실패하면 절차 생성 환경맵을 그대로 쓴다. */
+async function loadSkyEnvironment(trackId: string, renderer: THREE.WebGLRenderer): Promise<THREE.Texture | null> {
+  const key = `sky:${trackId}`
+  const cached = PMREM_ENVIRONMENTS.get(renderer)?.get(key)
+  if (cached) return cached.texture
+  try {
+    const source = await new HDRLoader().loadAsync(assetUrl(`textures/env-${trackId}.hdr`))
+    source.mapping = THREE.EquirectangularReflectionMapping
+    const generator = new THREE.PMREMGenerator(renderer)
+    const target = generator.fromEquirectangular(source)
+    source.dispose()
+    generator.dispose()
+    PMREM_ENVIRONMENTS.get(renderer)?.set(key, target)
+    return target.texture
+  } catch (error) {
+    console.warn(`[World] 하늘 환경맵을 불러오지 못했습니다: ${trackId}`, error)
+    return null
   }
-  g.globalAlpha = 1
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-  texture.repeat.set(70, 70)
-  return texture
 }
 
-function harborWaterTexture(): THREE.CanvasTexture {
-  const size = 512
+/** 이어 붙여도 경계가 없는 물결 노멀맵. */
+function waveNormalTexture(): THREE.CanvasTexture {
+  const size = 256
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = size
   const g = canvas.getContext('2d')!
-  g.fillStyle = '#25515e'
-  g.fillRect(0, 0, size, size)
-  // Fine, low-contrast wave glints add a maritime horizon without looking like a tiled checker.
-  for (let row = 0; row < 96; row += 1) {
-    const y = row * 5.35
-    g.beginPath()
-    for (let x = 0; x <= size; x += 8) {
-      const waveY = y + Math.sin((x / size) * Math.PI * 8 + row * 0.7) * 1.5
-      if (x === 0) g.moveTo(x, waveY)
-      else g.lineTo(x, waveY)
+  const image = g.createImageData(size, size)
+  const random = seededRandom(5)
+  const waves = Array.from({ length: 26 }, () => {
+    const kx = Math.round((random() - 0.5) * 22)
+    const ky = Math.round((random() - 0.5) * 22)
+    return { kx, ky, phase: random() * 6.28, amplitude: 1 / (3 + Math.hypot(kx, ky)) }
+  })
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      let dx = 0
+      let dy = 0
+      for (const wave of waves) {
+        const slope = Math.cos(((x * wave.kx + y * wave.ky) / size) * Math.PI * 2 + wave.phase) * wave.amplitude
+        dx += slope * wave.kx
+        dy += slope * wave.ky
+      }
+      const offset = (y * size + x) * 4
+      image.data[offset] = 128 + dx * 17
+      image.data[offset + 1] = 128 + dy * 17
+      image.data[offset + 2] = 235
+      image.data[offset + 3] = 255
     }
-    g.strokeStyle = row % 5 === 0 ? 'rgba(207, 235, 231, 0.16)' : 'rgba(151, 200, 207, 0.075)'
-    g.lineWidth = row % 5 === 0 ? 1.4 : 0.8
-    g.stroke()
   }
+  g.putImageData(image, 0, 0)
   const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-  texture.repeat.set(18, 18)
-  texture.anisotropy = 4
+  texture.anisotropy = 8
   return texture
 }
 
@@ -514,6 +512,10 @@ function pierOverlapsDriveableRoad(track: Track, x: number, z: number, height: n
   })
 }
 
+/** 그림자를 그리는 영역의 절반 폭(m). */
+const SHADOW_REACH = 78
+const anisotropyFor = (shadowMapSize: number) => (shadowMapSize >= 4096 ? 8 : 2)
+
 /**
  * The whole visible circuit plus sky, ground, scenery and the sun. The track geometry is rebuilt
  * from `Track`, so a server that sends a different layout is rendered exactly as it is refereed.
@@ -523,48 +525,58 @@ export class World {
   readonly sun: THREE.DirectionalLight
   private readonly palette: TrackPalette
   private readonly startPoint: { x: number; z: number; y: number; grade: number; yaw: number }
+  private readonly look: TrackLook
+  private readonly library: SurfaceLibrary
+  private readonly terrain: Terrain
+  private readonly waves: THREE.Texture[] = []
+  private readonly sunOffset = new THREE.Vector3()
+  private disposed = false
   private readonly overpassDirection = new THREE.Vector3()
   private readonly overpassVisuals: { shortcut: TrackShortcut; materials: THREE.Material[] }[] = []
 
   constructor(readonly track: Track, shadowMapSize: number, renderer?: THREE.WebGLRenderer) {
     this.palette = paletteFor(track.id)
-    const fog = new THREE.Color(this.palette.fog)
+    this.look = TRACK_LOOKS[track.id] ?? TRACK_LOOKS['harbor-tech-loop']
+    this.library = new SurfaceLibrary(anisotropyFor(shadowMapSize))
+    this.terrain = new Terrain(track, this.look.terrain)
+    const lookId = TRACK_LOOKS[track.id] ? track.id : 'harbor-tech-loop'
+    const skyColor = new THREE.Color(this.look.skyTint).multiplyScalar(this.look.skyGain)
+    const fog = new THREE.Color(SKY_HORIZONS[lookId]).multiply(skyColor)
     this.scene.background = fog.clone()
-    this.scene.fog = new THREE.FogExp2(fog, 0.00175)
+    this.scene.fog = new THREE.FogExp2(fog, this.look.fogDensity)
+    this.scene.userData.grade = this.look.grade
     this.scene.environment = reflectionEnvironment(track.id, this.palette, renderer)
-    this.scene.environmentIntensity = 0.68
-    this.scene.add(new THREE.HemisphereLight(this.palette.hemiSky, this.palette.hemiGround, 1.25))
+    this.scene.environmentIntensity = this.look.environment
+    if (renderer) {
+      void loadSkyEnvironment(lookId, renderer).then(environment => {
+        if (environment && !this.disposed) this.scene.environment = environment
+      })
+    }
+    this.scene.add(new THREE.HemisphereLight(this.palette.hemiSky, this.palette.hemiGround, this.look.hemisphere))
+    const elevation = THREE.MathUtils.degToRad(this.look.sunElevation)
+    this.sunOffset.set(SUN_SIDE.x * Math.cos(elevation), Math.sin(elevation), SUN_SIDE.z * Math.cos(elevation)).multiplyScalar(190)
 
-    this.sun = new THREE.DirectionalLight(this.palette.sun, this.palette.sunIntensity)
+    this.sun = new THREE.DirectionalLight(this.palette.sun, this.palette.sunIntensity * 1.35)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
     this.sun.shadow.radius = 2
     const camera = this.sun.shadow.camera
-    camera.left = camera.bottom = -48
-    camera.right = camera.top = 48
+    camera.left = camera.bottom = -SHADOW_REACH
+    camera.right = camera.top = SHADOW_REACH
     camera.near = 1
-    camera.far = 280
-    this.sun.shadow.bias = -0.0006
+    camera.far = 420
+    this.sun.shadow.bias = -0.0004
+    this.sun.shadow.normalBias = 0.05
     this.scene.add(this.sun, this.sun.target)
 
-    this.scene.add(this.sky())
-    if (track.id === 'harbor-tech-loop') this.scene.add(this.harborWater())
+    this.scene.add(this.sky(lookId, skyColor))
+    if (this.look.terrain.sea) this.scene.add(this.water())
     this.scene.add(this.ground())
-    this.scene.add(this.horizonLandmarks())
     this.scene.add(this.roadsideLights())
+    this.scene.add(grandstands(track, this.terrain, track.id === 'neon-jetty'))
 
     const joinGaps = shortcutJoinGaps(track)
-    const roadRoughness = asphaltRoughnessTexture()
-    const asphalt = new THREE.MeshPhysicalMaterial({
-      map: asphaltTexture(),
-      roughnessMap: roadRoughness,
-      bumpMap: roadRoughness,
-      bumpScale: 0.024,
-      roughness: 0.82,
-      metalness: 0.045,
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.72,
-    })
+    const asphalt = roadMaterial(this.library, track.width, this.look.road, this.look.wetness)
     const road = new THREE.Mesh(
       strip(track, { from: -track.halfWidth, to: track.halfWidth, yFrom: 0.02, yTo: 0.02, uvLength: 24 }),
       asphalt,
@@ -592,9 +604,10 @@ export class World {
         : track.id === 'canyon-switchback' ? '#bd8054'
           : track.id === 'sunset-coast' ? '#baa27d'
             : track.id === 'neon-jetty' ? '#293954' : '#78847a'
+      const runoffMaterial = roadMaterial(this.library, track.width, runoffColor, this.look.wetness * 0.6, false)
       const runoff = new THREE.Mesh(
         strip(track, { from: side * (track.halfWidth + 1.3), to: side * (track.halfWidth + 4.2), yFrom: 0.018, yTo: 0.018, uvLength: 14, omitRanges: joinGaps.mainDetails.get(side) }),
-        new THREE.MeshStandardMaterial({ color: runoffColor, roughness: 1 }),
+        runoffMaterial
       )
       runoff.receiveShadow = true
       this.scene.add(runoff)
@@ -625,22 +638,19 @@ export class World {
     const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
     // Branches share a short pavement area with the main road at their fork/merge. Render the
     // shortcut surface consistently on top there instead of allowing coplanar asphalt to flicker.
-    const shortcutAsphalt = asphalt.clone()
-    shortcutAsphalt.polygonOffset = true
-    shortcutAsphalt.polygonOffsetFactor = -1
-    shortcutAsphalt.polygonOffsetUnits = -1
     for (const shortcut of track.shortcuts) {
       const raised = (shortcut.bridgeLift ?? 0) > 0
       const occlusionMaterials: THREE.Material[] = []
       const openPath = { samples: shortcut.samples, closed: false }
       const branchHalfWidth = shortcut.width / 2
-      const roadMaterial = shortcutAsphalt.clone()
-      roadMaterial.color.set(raised ? '#c7d9df' : '#9bcbd0')
-      roadMaterial.metalness = raised ? 0.12 : 0.08
-      if (raised) occlusionMaterials.push(roadMaterial)
+      const branchMaterial = roadMaterial(this.library, shortcut.width, raised ? '#565d61' : '#4b5557', this.look.wetness)
+      branchMaterial.polygonOffset = true
+      branchMaterial.polygonOffsetFactor = -1
+      branchMaterial.polygonOffsetUnits = -1
+      if (raised) occlusionMaterials.push(branchMaterial)
       const branchRoad = new THREE.Mesh(strip(track, {
         ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 24,
-      }), roadMaterial)
+      }), branchMaterial)
       branchRoad.renderOrder = 1
       branchRoad.receiveShadow = true
       this.scene.add(branchRoad)
@@ -692,11 +702,11 @@ export class World {
     this.scene.add(this.cornerChevrons())
     this.scene.add(this.startLine())
     this.scene.add(this.gantry())
-    if (track.id === 'sunset-coast') this.scene.add(this.coastPalms())
-    if (track.id === 'neon-jetty') this.scene.add(this.cityLandmarks(), this.pylons(), this.neonBillboards())
-    if (track.id === 'harbor-tech-loop') this.scene.add(this.harborLandmarks())
-    if (track.id === 'canyon-switchback') this.scene.add(this.canyonLandmarks())
-    if (track.id === 'glacier-crown') this.scene.add(this.glacierLandmarks())
+    if (track.id === 'sunset-coast') this.scene.add(this.coastPalms(), this.rocks(140, 4, 1.4), this.grass(5200, ['#8a8f4c', '#a89a5a', '#6f7a3e', '#c2ad6d']))
+    if (track.id === 'neon-jetty') this.scene.add(this.skyline(150, 26, 118), this.pylons(), this.neonBillboards())
+    if (track.id === 'harbor-tech-loop') this.scene.add(this.harborLandmarks(), this.warehouses(), this.skyline(46, 16, 60), this.grass(2600, ['#6d7a40', '#87904f', '#a19a5e']))
+    if (track.id === 'canyon-switchback') this.scene.add(this.canyonLandmarks(), this.rocks(260, 5, 2), this.grass(2800, ['#b59a5e', '#9a8a52', '#c7ae74', '#8d7f4a']))
+    if (track.id === 'glacier-crown') this.scene.add(this.pines(460), this.rocks(200, 7, 3))
     this.updateSun(0, 0)
     this.scene.traverse(object => {
       if (object === this.sun || object === this.sun.target) return
@@ -729,6 +739,8 @@ export class World {
     for (const geometry of geometries) geometry.dispose()
     for (const material of materials) material.dispose()
     for (const texture of textures) texture.dispose()
+    this.library.dispose()
+    this.disposed = true
     this.sun.dispose()
     this.scene.clear()
   }
@@ -738,6 +750,7 @@ export class World {
     shadow.map?.dispose()
     shadow.map = null
     shadow.mapSize.set(shadowMapSize, shadowMapSize)
+    this.library.setAnisotropy(anisotropyFor(shadowMapSize))
     // Shadow support is compiled into shaders: recompile after toggling shadows at runtime.
     this.scene.traverse(object => {
       const material = (object as THREE.Mesh).material
@@ -792,121 +805,28 @@ export class World {
   }
 
   /** Keeps the shadow frustum around the car; the sun itself never moves in the sky. */
-  updateSun(x: number, z: number): void {
-    const y = this.track.nearest(x, z).y
-    this.sun.position.set(x + 70, y + 95, z + 45)
+  updateSun(x: number, z: number, yaw?: number): void {
+    // 뒤쪽보다 앞쪽이 많이 보이므로 그림자 영역을 진행 방향으로 밀어 둔다.
+    if (yaw !== undefined) {
+      x += Math.sin(yaw) * SHADOW_REACH * 0.62
+      z += Math.cos(yaw) * SHADOW_REACH * 0.62
+    }
+    // 그림자 텍셀 단위로 움직여야 달릴 때 경계가 떨리지 않는다.
+    const texel = (SHADOW_REACH * 2) / this.sun.shadow.mapSize.x * 16
+    x = Math.round(x / texel) * texel
+    z = Math.round(z / texel) * texel
+    const y = Math.round(this.terrain.heightAt(x, z) / texel) * texel
     this.sun.target.position.set(x, y, z)
+    this.sun.position.copy(this.sun.target.position).add(this.sunOffset)
     this.sun.target.updateMatrixWorld()
+    const seconds = performance.now() / 1000
+    this.waves.forEach((wave, index) => wave.offset.set(seconds * (0.006 + index * 0.003), seconds * 0.009))
   }
 
-  /** Low-poly silhouettes add depth beyond the circuit without placing props on the racing line. */
-  private horizonLandmarks(): THREE.Group {
-    const group = new THREE.Group()
-    const urban = this.track.id === 'neon-jetty' || this.track.id === 'harbor-tech-loop'
-    const harbor = this.track.id === 'harbor-tech-loop'
-    const glacier = this.track.id === 'glacier-crown'
-    const baseColor = this.track.id === 'canyon-switchback' ? '#8d573f'
-      : glacier ? '#8db9c8'
-        : this.track.id === 'sunset-coast' ? '#a76760'
-          : this.track.id === 'neon-jetty' ? '#18233f' : '#52636a'
-    const material = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 1, flatShading: true })
-    const capMaterial = new THREE.MeshStandardMaterial({ color: '#eaf8fc', roughness: 0.9, flatShading: true })
-    const accentMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
-    const windowMaterial = new THREE.MeshBasicMaterial({ color: this.track.id === 'neon-jetty' ? '#79dfff' : '#f3c67b', toneMapped: false })
-    const portDoorMatrices: THREE.Matrix4[] = []
-    const portTrimMatrices: THREE.Matrix4[] = []
-    const portVentMatrices: THREE.Matrix4[] = []
-    const portPart = new THREE.Object3D()
-    const count = 30
-    for (let i = 0; i < count; i += 1) {
-      const angle = (i / count) * Math.PI * 2
-      const distance = 300 + (i % 4) * 18
-      const x = Math.cos(angle) * distance
-      const z = Math.sin(angle) * distance
-      if (urban) {
-        const width = harbor ? 24 + (i % 4) * 4 : 12 + (i % 5) * 3
-        const depth = harbor ? 18 + (i % 3) * 4 : 12 + (i % 3) * 4
-        const height = harbor ? 13 + ((i * 11) % 24) : 20 + ((i * 17) % 43)
-        const building = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material)
-        building.position.set(x, height / 2 - 2, z)
-        group.add(building)
-        if (harbor) {
-          for (let bay = 0; bay < 3; bay += 1) {
-            const bayX = x + (bay - 1) * width * 0.29
-            portPart.position.set(bayX, 2.25, z + depth / 2 + 0.12)
-            portPart.rotation.set(0, 0, 0)
-            portPart.scale.set(2.8, 4.2, 0.16)
-            portPart.updateMatrix()
-            portDoorMatrices.push(portPart.matrix.clone())
-            portPart.position.y = 4.48
-            portPart.scale.set(2.95, 0.16, 0.2)
-            portPart.updateMatrix()
-            portTrimMatrices.push(portPart.matrix.clone())
-          }
-          for (const ventX of [-0.28, 0.28]) {
-            portPart.position.set(x + width * ventX, height - 1.35, z)
-            portPart.scale.set(1.5, 1.3, 1.5)
-            portPart.updateMatrix()
-            portVentMatrices.push(portPart.matrix.clone())
-          }
-        }
-        if (i % 2 === 0) {
-          const windows = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, 0.45, 0.22), windowMaterial)
-          windows.position.set(x, height * 0.58 - 2, z + depth / 2 + 0.16)
-          group.add(windows)
-        }
-        if (this.track.id === 'neon-jetty' && i % 3 === 0) {
-          const strip = new THREE.Mesh(new THREE.BoxGeometry(0.35, height * 0.68, 0.3), accentMaterial)
-          strip.position.set(x + width * 0.28, height * 0.45 - 2, z + depth / 2 + 0.2)
-          group.add(strip)
-        }
-      } else {
-        const height = 34 + ((i * 23) % 58)
-        const radius = 22 + (i % 4) * 7
-        const foothill = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), material)
-        foothill.scale.set(radius * 1.35, height * 0.22, radius * 0.82)
-        foothill.position.set(x, height * 0.06 - 4, z)
-        foothill.rotation.y = angle * 0.65
-        group.add(foothill)
-        const peak = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 5), material)
-        peak.position.set(x, height / 2 - 3, z)
-        peak.rotation.y = angle * 0.7
-        group.add(peak)
-        if (glacier) {
-          const cap = new THREE.Mesh(new THREE.ConeGeometry(radius * 0.34, height * 0.3, 5), capMaterial)
-          cap.position.set(x, height * 0.84 - 3, z)
-          cap.rotation.y = angle * 0.7
-          group.add(cap)
-        }
-      }
-    }
-    if (harbor) {
-      const doors = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
-        new THREE.MeshStandardMaterial({ color: '#304854', roughness: 0.84, metalness: 0.22 }),
-        portDoorMatrices.length,
-      )
-      const trims = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
-        new THREE.MeshStandardMaterial({ color: '#d99b48', roughness: 0.68, metalness: 0.2 }),
-        portTrimMatrices.length,
-      )
-      const vents = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
-        new THREE.MeshStandardMaterial({ color: '#263944', roughness: 0.86, metalness: 0.3 }),
-        portVentMatrices.length,
-      )
-      portDoorMatrices.forEach((transform, index) => doors.setMatrixAt(index, transform))
-      portTrimMatrices.forEach((transform, index) => trims.setMatrixAt(index, transform))
-      portVentMatrices.forEach((transform, index) => vents.setMatrixAt(index, transform))
-      for (const mesh of [doors, trims, vents]) {
-        mesh.instanceMatrix.needsUpdate = true
-        mesh.computeBoundingBox()
-        mesh.computeBoundingSphere()
-        group.add(mesh)
-      }
-    }
-    return group
+  /** 지면 높이에 맞춘 소품 기준점. 도로 높이를 쓰면 비탈에서 소품이 공중에 뜬다. */
+  private groundAt(s: number, lateral: number): { x: number; z: number; y: number; yaw: number } {
+    const point = this.track.pointAt(s, lateral)
+    return { x: point.x, z: point.z, yaw: point.yaw, y: this.terrain.heightAt(point.x, point.z) }
   }
 
   /** Repeated roadside lights add close-range detail while two instanced meshes keep draw calls low. */
@@ -950,46 +870,122 @@ export class World {
     return group
   }
 
-  private sky(): THREE.Mesh {
-    const geometry = new THREE.SphereGeometry(650, 32, 16)
-    const position = geometry.getAttribute('position')
-    const colors = new Float32Array(position.count * 3)
-    const color = new THREE.Color()
-    for (let i = 0; i < position.count; i += 1) {
-      const h = position.getY(i) / 650
-      if (h >= 0) color.set(this.palette.skyMid).lerp(new THREE.Color(this.palette.skyTop), Math.min(1, h * 1.35))
-      else color.set(this.palette.skyMid).lerp(new THREE.Color(this.palette.skyLow), Math.min(1, -h * 3.2))
-      colors.set([color.r, color.g, color.b], i * 3)
-    }
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-    return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }))
-  }
-
-  private ground(): THREE.Mesh {
-    const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(900, 900),
-      new THREE.MeshStandardMaterial({ map: groundTexture(this.palette.ground, this.palette.speckle), roughness: 1, metalness: 0 }),
-    )
-    mesh.rotation.x = -Math.PI / 2
-    mesh.position.y = -0.06
-    mesh.receiveShadow = true
+  /** 실사 하늘 돔. 카메라를 따라다니며 깊이는 항상 가장 멀다. */
+  private sky(lookId: string, tint: THREE.Color): THREE.Mesh {
+    const map = this.library.load(`sky-${lookId}`, SKY_HORIZONS[lookId], true)
+    map.wrapT = THREE.ClampToEdgeWrapping
+    const material = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: { uMap: { value: map }, uTint: { value: tint } },
+      vertexShader: /* glsl */`
+        varying vec3 vDirection;
+        void main() {
+          vDirection = position;
+          vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+          gl_Position = clip.xyww;
+        }`,
+      fragmentShader: /* glsl */`
+        uniform sampler2D uMap; uniform vec3 uTint; varying vec3 vDirection;
+        void main() {
+          vec3 d = normalize(vDirection);
+          float u = atan(d.z, d.x) / 6.2831853 + 0.5;
+          // 이미지는 천정부터 지평선 아래 8도까지만 담고 있다.
+          float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265 * 180.0 / 98.0;
+          // u가 한 바퀴 도는 경계에서 밉맵이 튀지 않도록 가장 선명한 단계를 직접 읽는다.
+          vec3 color = textureLod(uMap, vec2(u, 1.0 - min(v, 0.999)), 0.0).rgb;
+          gl_FragColor = vec4(color * uTint * (1.0 + smoothstep(0.86, 1.0, max(color.r, max(color.g, color.b))) * 0.45), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    })
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), material)
+    mesh.frustumCulled = false
+    // 불투명 물체 뒤에 그려 가려진 하늘 픽셀을 계산하지 않는다.
+    mesh.renderOrder = 3
     return mesh
   }
 
-  /** A single low-cost water plane peeks beyond the harbor's land perimeter. */
-  private harborWater(): THREE.Mesh {
+  /** 도로 높이를 따라 이어지는 지형 메시. */
+  private ground(): THREE.Mesh {
+    const { xs, zs, heights, clearances } = this.terrain
+    const width = xs.length
+    const positions = new Float32Array(width * zs.length * 3)
+    const uvs = new Float32Array(width * zs.length * 2)
+    const scale = this.look.ground.baseScale
+    for (let iz = 0; iz < zs.length; iz += 1) {
+      for (let ix = 0; ix < width; ix += 1) {
+        const index = iz * width + ix
+        positions.set([xs[ix], heights[index], zs[iz]], index * 3)
+        uvs.set([xs[ix] / scale, zs[iz] / scale], index * 2)
+      }
+    }
+    const indices = new Uint32Array((width - 1) * (zs.length - 1) * 6)
+    let cursor = 0
+    for (let iz = 0; iz < zs.length - 1; iz += 1) {
+      for (let ix = 0; ix < width - 1; ix += 1) {
+        const a = iz * width + ix
+        indices.set([a, a + width, a + 1, a + 1, a + width, a + width + 1], cursor)
+        cursor += 6
+      }
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
+    geometry.setAttribute('clearance', new THREE.BufferAttribute(clearances, 1))
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+    geometry.computeVertexNormals()
+    const mesh = new THREE.Mesh(geometry, groundMaterial(this.library, this.look.ground))
+    mesh.receiveShadow = true
+    // 화면을 넓게 덮으므로 도로와 소품을 먼저 그린 뒤 남은 픽셀만 칠한다.
+    mesh.renderOrder = 2
+    return mesh
+  }
+
+  /** 하늘을 비추며 물결이 흐르는 바다. */
+  private water(): THREE.Mesh {
+    const normalMap = waveNormalTexture()
+    normalMap.repeat.set(150, 150)
+    this.waves.push(normalMap)
+    const night = this.track.id === 'neon-jetty'
     const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(1800, 1800),
-      new THREE.MeshPhysicalMaterial({
-        map: harborWaterTexture(), color: '#d7e7e7', roughness: 0.3, metalness: 0.16,
-        clearcoat: 0.42, clearcoatRoughness: 0.24,
-      }),
+      new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: night ? '#0b1626' : this.track.id === 'sunset-coast' ? '#1d5262' : '#234d57', normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.16, metalness: 0.05, envMapIntensity: 1.5 }),
     )
-    water.rotation.x = -Math.PI / 2
-    water.position.y = -0.09
-    water.receiveShadow = false
-    water.castShadow = false
+    water.position.y = SEA_LEVEL
     return water
+  }
+
+  /** 도로에서 떨어진 땅에 자연스럽게 흩어 놓은 바위. */
+  private rocks(count: number, near: number, size: number): THREE.Group {
+    const group = new THREE.Group()
+    const random = seededRandom(count)
+    const { ground } = this.look
+    const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.45, ground.strata, this.track.id === 'glacier-crown' ? 1 : 0)
+    const spots = scatter(this.terrain, count, near + 4, 95, random)
+    for (let shape = 0; shape < 3; shape += 1) {
+      const matrices = spots.filter((_, i) => i % 3 === shape).map(spot => {
+        // 도로에 가까운 바위는 작게 둬서 시야를 가리지 않는다.
+        const room = Math.min(1, this.terrain.clearanceAt(spot.x, spot.z) / 40)
+        const scale = 0.35 + spot.scale ** 3 * size * 2.6 * room
+        return placed(spot.x, spot.y - scale * 0.12, spot.z, spot.yaw, scale * (1 + spot.roll * 0.5), scale, scale)
+      })
+      group.add(instances(boulderGeometry(shape + 1, 0.8), material, matrices, true))
+    }
+    return group
+  }
+
+  private grass(count: number, tones: string[]): THREE.InstancedMesh {
+    const random = seededRandom(count + 1)
+    const { geometry, material } = grassTuft(tones, random)
+    const spots = scatter(this.terrain, count, 4.6, 34, random, (x, _y, z) => fbm(x * 0.06, z * 0.06, 2) > 0.47 && slopeAt(this.terrain, x, z) < 0.6)
+    const mesh = instances(geometry, material, spots.map(spot => {
+      const scale = 0.7 + spot.scale * 0.9
+      return placed(spot.x, spot.y - 0.04, spot.z, spot.yaw, scale, scale * (0.7 + spot.roll * 0.6), scale)
+    }), false)
+    mesh.receiveShadow = true
+    return mesh
   }
 
   private guideArrows(samples: readonly TrackSample[], width: number, spacing: number, color: string): THREE.Group {
@@ -1154,152 +1150,100 @@ export class World {
 
   private coastPalms(): THREE.Group {
     const group = new THREE.Group()
-    const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#80523a', roughness: 0.95 })
-    const leafMaterial = new THREE.MeshStandardMaterial({ color: '#326d54', roughness: 0.9, flatShading: true })
-    const sea = new THREE.MeshStandardMaterial({ color: '#287f9a', roughness: 0.3, metalness: 0.2 })
-    const sand = new THREE.MeshStandardMaterial({ map: groundTexture('#c3a47a', '#ecd7a8'), roughness: 1 })
-    for (const side of [-1, 1]) {
-      const beach = new THREE.Mesh(strip(this.track, {
-        from: side * (this.track.halfWidth + 4.5),
-        to: side * (this.track.halfWidth + 19),
-        yFrom: -0.035,
-        yTo: -0.035,
-        uvLength: 18,
-      }), sand)
-      beach.receiveShadow = true
-      group.add(beach)
-    }
-    for (const [x, z, width, depth] of [[0, -510, 900, 180], [0, 510, 900, 180], [-510, 0, 180, 900], [510, 0, 180, 900]] as const) {
-      const water = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), sea)
-      water.rotation.x = -Math.PI / 2
-      water.position.set(x, -0.045, z)
-      group.add(water)
-    }
-    const palms: { x: number; y: number; z: number; yaw: number; height: number }[] = []
-    for (let s = 20; s < this.track.length; s += 48) {
-      for (const side of [-1, 1]) {
-        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 22 + Math.random() * 12))
-        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 13) continue
-        const height = 6 + Math.random() * 2.5
-        palms.push({ x: anchor.x, y: anchor.y, z: anchor.z, yaw: anchor.yaw, height })
-      }
-    }
-    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.34, 1, 7), trunkMaterial, palms.length)
-    const foliage = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.12, 3.8), leafMaterial, palms.length * 7)
-    const palmTransform = new THREE.Object3D()
-    const partTransform = new THREE.Object3D()
-    const trunkMatrix = new THREE.Matrix4()
-    let leafIndex = 0
-    for (let i = 0; i < palms.length; i += 1) {
-      const palm = palms[i]
-      palmTransform.position.set(palm.x, palm.y, palm.z)
-      palmTransform.rotation.set(0, palm.yaw, 0)
-      palmTransform.updateMatrix()
-
-      partTransform.position.set(0, palm.height / 2, 0)
-      partTransform.rotation.set(0, 0, 0)
-      partTransform.scale.set(1, palm.height, 1)
-      partTransform.updateMatrix()
-      trunkMatrix.multiplyMatrices(palmTransform.matrix, partTransform.matrix)
-      trunks.setMatrixAt(i, trunkMatrix)
-
-      partTransform.position.set(0, palm.height - 0.2, 1.25)
-      partTransform.rotation.x = -0.26
-      partTransform.scale.set(1, 1, 1)
-      for (let frond = 0; frond < 7; frond += 1) {
-        partTransform.rotation.y = frond * (Math.PI * 2 / 7)
-        partTransform.updateMatrix()
-        trunkMatrix.multiplyMatrices(palmTransform.matrix, partTransform.matrix)
-        foliage.setMatrixAt(leafIndex++, trunkMatrix)
-      }
-    }
-    trunks.instanceMatrix.needsUpdate = true
-    foliage.instanceMatrix.needsUpdate = true
-    trunks.computeBoundingBox()
-    trunks.computeBoundingSphere()
-    foliage.computeBoundingBox()
-    foliage.computeBoundingSphere()
-    group.add(trunks, foliage)
+    const random = seededRandom(31)
+    const { trunk, leaves, leafMaterial } = palmGeometry(random)
+    const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#86694f', roughness: 0.95 })
+    const spots = scatter(this.terrain, 190, 11, 75, random, (x, y, z) => y < 34 && fbm(x * 0.025, z * 0.025, 2) > 0.44 && slopeAt(this.terrain, x, z) < 0.5)
+    const matrices = spots.map(spot => placed(spot.x, spot.y - 0.2, spot.z, spot.yaw, 0.8 + spot.scale * 0.65))
+    group.add(instances(trunk, trunkMaterial, matrices, true), instances(leaves, leafMaterial, matrices, true))
     return group
   }
 
-  private cityLandmarks(): THREE.Group {
+  private pines(count: number): THREE.Group {
     const group = new THREE.Group()
-    const bodies: { matrix: THREE.Matrix4; color: THREE.Color }[] = []
-    const stripes: { matrix: THREE.Matrix4; color: THREE.Color }[] = []
-    const roofs: { matrix: THREE.Matrix4; color: THREE.Color }[] = []
-    const facades = ['#263b61', '#35294f', '#234c5b', '#503253']
-    const neon = ['#38d6ff', '#f04fff', '#7cffd8']
-    const buildingTransform = new THREE.Object3D()
-    const partTransform = new THREE.Object3D()
-    const matrix = new THREE.Matrix4()
-    for (let s = 16, i = 0; s < this.track.length; s += 42, i += 1) {
-      for (const side of [-1, 1]) {
-        const offset = side * (this.track.halfWidth + 24 + (i % 3) * 5)
-        const anchor = this.track.pointAt(s, offset)
-        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 14) continue
-        const height = 13 + ((i * 17 + (side > 0 ? 5 : 0)) % 23)
-        const depth = 8 + (i % 3) * 3
-        buildingTransform.position.set(anchor.x, anchor.y, anchor.z)
-        buildingTransform.rotation.set(0, anchor.yaw, 0)
-        buildingTransform.scale.set(1, 1, 1)
-        buildingTransform.updateMatrix()
+    const random = seededRandom(count)
+    const { trunk, leaves, leafMaterial } = pineGeometry(random, true)
+    const spots = scatter(this.terrain, count, 11, 150, random, (x, y, z) => y < 75 && fbm(x * 0.02 + 9, z * 0.02, 3) > 0.47 && slopeAt(this.terrain, x, z) < 0.75)
+    const matrices = spots.map(spot => placed(spot.x, spot.y - 0.25, spot.z, spot.yaw, 0.65 + spot.scale * 0.85))
+    group.add(instances(trunk, new THREE.MeshStandardMaterial({ color: '#4a3b30', roughness: 0.96 }), matrices, true), instances(leaves, leafMaterial, matrices, true))
+    return group
+  }
 
-        partTransform.position.set(0, height / 2, 0)
-        partTransform.rotation.set(0, 0, 0)
-        partTransform.scale.set(8 + (i % 2) * 3, height, depth)
-        partTransform.updateMatrix()
-        matrix.multiplyMatrices(buildingTransform.matrix, partTransform.matrix)
-        bodies.push({ matrix: matrix.clone(), color: new THREE.Color(facades[i % facades.length]) })
-
-        partTransform.position.set(side * 2.2, height * 0.56, depth / 2 + 0.08)
-        partTransform.scale.set(0.34, height * 0.72, 0.12)
-        partTransform.updateMatrix()
-        matrix.multiplyMatrices(buildingTransform.matrix, partTransform.matrix)
-        stripes.push({ matrix: matrix.clone(), color: new THREE.Color(neon[i % neon.length]) })
-
-        partTransform.position.set(0, height + 0.2, 0)
-        partTransform.scale.set(8.5, 0.35, depth + 0.4)
-        partTransform.updateMatrix()
-        matrix.multiplyMatrices(buildingTransform.matrix, partTransform.matrix)
-        roofs.push({ matrix: matrix.clone(), color: new THREE.Color(neon[(i + 1) % neon.length]) })
+  /** 창문이 있는 건물 숲. 서로 겹치지 않는 자리만 쓴다. */
+  private skyline(count: number, low: number, high: number): THREE.Group {
+    const group = new THREE.Group()
+    const random = seededRandom(count)
+    const night = this.track.id === 'neon-jetty'
+    const spots: (Spot & { width: number; depth: number; height: number })[] = []
+    for (const spot of scatter(this.terrain, count * 3, night ? 24 : 130, 300, random)) {
+      if (spots.length >= count) break
+      const clearance = this.terrain.clearanceAt(spot.x, spot.z)
+      const width = 11 + random() * 13
+      const depth = 11 + random() * 13
+      if (clearance < Math.hypot(width, depth) / 2 + 9) continue
+      if (spots.some(other => Math.hypot(other.x - spot.x, other.z - spot.z) < (Math.hypot(width, depth) + Math.hypot(other.width, other.depth)) / 2 + 2)) continue
+      // 도로 가까이는 낮은 건물, 뒤로 갈수록 고층이 되도록 한다.
+      const height = low + (high - low) * random() ** 1.7 * (0.35 + 0.65 * Math.min(1, clearance / 150))
+      spots.push({ ...spot, width, depth, height, yaw: Math.round(random() * 3) * 0.12 })
+    }
+    const walls = night ? ['#4a5472', '#5a4c70', '#3f5d6d', '#6a5264', '#59606f'] : ['#9a9c9c', '#a8a294', '#7f8b94', '#8d8378']
+    const bodies: THREE.Matrix4[] = []
+    const colors: THREE.Color[] = []
+    const roofs: THREE.Matrix4[] = []
+    const strips: THREE.Matrix4[] = []
+    const stripColors: THREE.Color[] = []
+    const skirt = 6
+    for (const spot of spots) {
+      const color = new THREE.Color(walls[Math.floor(random() * walls.length)])
+      const add = (height: number, inset: number) => {
+        bodies.push(placed(spot.x, spot.y - skirt + (height + skirt) / 2, spot.z, spot.yaw, spot.width * inset, height + skirt, spot.depth * inset))
+        colors.push(color)
       }
+      add(spot.height * (spot.height > 45 ? 0.72 : 1), 1)
+      if (spot.height > 45) add(spot.height, 0.7)
+      const top = spot.y + spot.height
+      roofs.push(placed(spot.x + 1.2, top + 0.9, spot.z - 0.8, spot.yaw, 3.4, 1.8, 2.6))
+      if (spot.height > 60) roofs.push(placed(spot.x, top + 5, spot.z, 0, 0.3, 10, 0.3))
+      if (!night || random() < 0.45) continue
+      const glow = new THREE.Color(['#38d6ff', '#f04fff', '#7cffd8', '#ff8a4c'][Math.floor(random() * 4)])
+      const inset = spot.height > 45 ? 0.7 : 1
+      strips.push(placed(spot.x, top + 0.1, spot.z, spot.yaw, spot.width * inset + 0.5, 0.45, spot.depth * inset + 0.5))
+      stripColors.push(glow)
     }
-    const bodyMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0.28 }),
-      bodies.length,
-    )
-    const stripeMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }),
-      stripes.length,
-    )
-    const roofMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }),
-      roofs.length,
-    )
-    for (let i = 0; i < bodies.length; i += 1) {
-      bodyMesh.setMatrixAt(i, bodies[i].matrix)
-      bodyMesh.setColorAt(i, bodies[i].color)
-      stripeMesh.setMatrixAt(i, stripes[i].matrix)
-      stripeMesh.setColorAt(i, stripes[i].color)
-      roofMesh.setMatrixAt(i, roofs[i].matrix)
-      roofMesh.setColorAt(i, roofs[i].color)
+    group.add(instances(new THREE.BoxGeometry(1, 1, 1), facadeMaterial(night ? { lit: 0.46, glow: 0.85 } : { lit: 0, glow: 0 }), bodies, true, colors))
+    group.add(instances(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: '#4d545c', roughness: 0.8, metalness: 0.2 }), roofs, false))
+    if (strips.length) group.add(instances(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ toneMapped: false }), strips, false, stripColors))
+    return group
+  }
+
+  /** 박공지붕 창고와 저장 탱크. */
+  private warehouses(): THREE.Group {
+    const group = new THREE.Group()
+    const random = seededRandom(404)
+    const shape = new THREE.Shape([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.28], [0, 0.5], [-0.5, 0.28]].map(([x, y]) => new THREE.Vector2(x, y)))
+    const shed = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false }).translate(0, 0, -0.5)
+    const tank = new THREE.CylinderGeometry(0.5, 0.5, 1, 32)
+    const sheds: THREE.Matrix4[] = []
+    const colors: THREE.Color[] = []
+    const tanks: THREE.Matrix4[] = []
+    const used: { x: number; z: number; r: number }[] = []
+    for (const spot of scatter(this.terrain, 260, 30, 150, random)) {
+      const isTank = random() < 0.28
+      const width = isTank ? 13 + random() * 8 : 20 + random() * 10
+      const depth = isTank ? width : 30 + random() * 26
+      const radius = Math.hypot(width, depth) / 2
+      if (this.terrain.clearanceAt(spot.x, spot.z) < radius + 9 || used.some(other => Math.hypot(other.x - spot.x, other.z - spot.z) < other.r + radius + 3)) continue
+      used.push({ x: spot.x, z: spot.z, r: radius })
+      const height = isTank ? 9 + random() * 6 : 11 + random() * 6
+      if (isTank) tanks.push(placed(spot.x, spot.y + height / 2 - 1.5, spot.z, 0, width, height + 3, width))
+      else {
+        sheds.push(placed(spot.x, spot.y - 4 + (height + 4) / 2, spot.z, Math.round(random() * 4) * 0.4, width, height + 4, depth))
+        colors.push(new THREE.Color(['#8f9aa0', '#5f7f8d', '#a08a72', '#9c5b4a', '#b4b3a8'][Math.floor(random() * 5)]))
+      }
+      if (used.length >= 34) break
     }
-    bodyMesh.instanceMatrix.needsUpdate = true
-    stripeMesh.instanceMatrix.needsUpdate = true
-    roofMesh.instanceMatrix.needsUpdate = true
-    if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true
-    if (stripeMesh.instanceColor) stripeMesh.instanceColor.needsUpdate = true
-    if (roofMesh.instanceColor) roofMesh.instanceColor.needsUpdate = true
-    bodyMesh.castShadow = true
-    for (const mesh of [bodyMesh, stripeMesh, roofMesh]) {
-      mesh.computeBoundingBox()
-      mesh.computeBoundingSphere()
-      group.add(mesh)
-    }
+    group.add(instances(shed, facadeMaterial({ lit: 0, glow: 0, industrial: true }), sheds, true, colors))
+    group.add(instances(tank, new THREE.MeshStandardMaterial({ color: '#d3d6d4', roughness: 0.5, metalness: 0.35 }), tanks, true))
     return group
   }
 
@@ -1332,7 +1276,7 @@ export class World {
     let index = 0
     for (let s = 64; s < this.track.length; s += 168, index += 1) {
       const side = index % 2 === 0 ? 1 : -1
-      const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 16))
+      const anchor = this.groundAt(s, side * (this.track.halfWidth + 16))
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 13) continue
       const sign = new THREE.Group()
       sign.position.set(anchor.x, anchor.y, anchor.z)
@@ -1358,26 +1302,24 @@ export class World {
 
   private canyonLandmarks(): THREE.Group {
     const group = new THREE.Group()
-    const rockMaterials = ['#a75e3d', '#bd7649', '#80503f', '#d0945b'].map(color =>
-      new THREE.MeshStandardMaterial({ color, roughness: 1, flatShading: true }),
-    )
-    for (let s = 12, i = 0; s < this.track.length; s += 54, i += 1) {
-      for (const side of [-1, 1]) {
-        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 32 + (i % 3) * 8))
-        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 20) continue
-        const width = 8 + (i % 4) * 2
-        const height = 18 + (i * 11) % 30
-        const rock = new THREE.Mesh(new THREE.ConeGeometry(width, height, 5), rockMaterials[(i + (side > 0 ? 1 : 0)) % rockMaterials.length])
-        rock.position.set(anchor.x, anchor.y + height / 2 - 2, anchor.z)
-        rock.rotation.y = (i % 5) * 0.31
-        rock.castShadow = true
-        group.add(rock)
-      }
+    const random = seededRandom(12)
+    const { ground } = this.look
+    const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.8, 1)
+    const spots = scatter(this.terrain, 54, 26, 190, random)
+    for (let shape = 0; shape < 3; shape += 1) {
+      const matrices = spots.filter((_, i) => i % 3 === shape).flatMap(spot => {
+        const room = this.terrain.clearanceAt(spot.x, spot.z)
+        const radius = Math.min(room - 14, 7 + spot.scale * 24)
+        if (radius < 5) return []
+        const height = 10 + spot.roll * 34 * Math.min(1, room / 90)
+        return [placed(spot.x, spot.y - 5, spot.z, spot.yaw, radius, height + 5, radius * (0.7 + spot.scale * 0.5))]
+      })
+      group.add(instances(butteGeometry(shape + 1), material, matrices, true))
     }
     const cactusSites: { x: number; y: number; z: number }[] = []
     for (let s = 24, i = 0; s < this.track.length; s += 47, i += 1) {
       for (const side of [-1, 1]) {
-        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 23 + (i % 3) * 4))
+        const anchor = this.groundAt(s, side * (this.track.halfWidth + 23 + (i % 3) * 4))
         if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 18) continue
         cactusSites.push({ x: anchor.x, y: anchor.y, z: anchor.z })
       }
@@ -1407,69 +1349,6 @@ export class World {
       }
     }
     for (const mesh of [trunks, arms, joints]) {
-      mesh.instanceMatrix.needsUpdate = true
-      mesh.computeBoundingBox()
-      mesh.computeBoundingSphere()
-      mesh.castShadow = false
-      group.add(mesh)
-    }
-    return group
-  }
-
-  private glacierLandmarks(): THREE.Group {
-    const group = new THREE.Group()
-    const ice = new THREE.MeshStandardMaterial({ color: '#83b8cf', roughness: 0.34, metalness: 0.18, flatShading: true })
-    const snow = new THREE.MeshStandardMaterial({ color: '#eefaff', roughness: 0.92, flatShading: true })
-    for (let s = 10, i = 0; s < this.track.length; s += 58, i += 1) {
-      for (const side of [-1, 1]) {
-        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 34 + (i % 2) * 10))
-        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 21) continue
-        const height = 16 + (i % 4) * 8
-        const peak = new THREE.Mesh(new THREE.ConeGeometry(8 + (i % 3) * 2, height, 5), ice)
-        peak.position.set(anchor.x, anchor.y + height / 2 - 2, anchor.z)
-        peak.rotation.y = i * 0.37
-        peak.castShadow = true
-        const cap = new THREE.Mesh(new THREE.ConeGeometry(4.8 + (i % 2), height * 0.36, 5), snow)
-        cap.position.set(anchor.x, anchor.y + height * 0.78 - 2, anchor.z)
-        cap.rotation.y = peak.rotation.y
-        group.add(peak, cap)
-      }
-    }
-    const treeSites: { x: number; y: number; z: number; yaw: number }[] = []
-    for (let s = 20, i = 0; s < this.track.length; s += 42, i += 1) {
-      for (const side of [-1, 1]) {
-        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 19 + (i % 3) * 4))
-        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 15) continue
-        treeSites.push({ x: anchor.x, y: anchor.y, z: anchor.z, yaw: anchor.yaw + i * 0.63 })
-      }
-    }
-    const bark = new THREE.MeshStandardMaterial({ color: '#4a5555', roughness: 0.96 })
-    const evergreen = new THREE.MeshStandardMaterial({ color: '#294c53', roughness: 0.9, flatShading: true })
-    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.17, 0.25, 1, 6), bark, treeSites.length)
-    const foliage = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7), evergreen, treeSites.length * 3)
-    const snowTips = new THREE.InstancedMesh(new THREE.ConeGeometry(0.48, 0.9, 7), snow, treeSites.length)
-    const transform = new THREE.Object3D()
-    let foliageIndex = 0
-    for (let i = 0; i < treeSites.length; i += 1) {
-      const tree = treeSites[i]
-      transform.position.set(tree.x, tree.y + 1.55, tree.z)
-      transform.rotation.set(0, tree.yaw, 0)
-      transform.scale.set(1, 3.1, 1)
-      transform.updateMatrix()
-      trunks.setMatrixAt(i, transform.matrix)
-      for (let layer = 0; layer < 3; layer += 1) {
-        const radius = 1.6 - layer * 0.34
-        transform.position.set(tree.x, tree.y + 1.8 + layer * 1.05, tree.z)
-        transform.scale.set(radius, 2.5 - layer * 0.18, radius)
-        transform.updateMatrix()
-        foliage.setMatrixAt(foliageIndex++, transform.matrix)
-      }
-      transform.position.set(tree.x, tree.y + 4.75, tree.z)
-      transform.scale.set(1, 1, 1)
-      transform.updateMatrix()
-      snowTips.setMatrixAt(i, transform.matrix)
-    }
-    for (const mesh of [trunks, foliage, snowTips]) {
       mesh.instanceMatrix.needsUpdate = true
       mesh.computeBoundingBox()
       mesh.computeBoundingSphere()
@@ -1543,7 +1422,7 @@ export class World {
 
     for (let i = 0; i < cranePoints.length; i += 1) {
       const side = i === 1 ? -1 : 1
-      const anchor = this.track.pointAt(this.track.length * cranePoints[i], side * (this.track.halfWidth + 27))
+      const anchor = this.groundAt(this.track.length * cranePoints[i], side * (this.track.halfWidth + 27))
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 17) continue
 
       const crane = new THREE.Group()
@@ -1592,7 +1471,7 @@ export class World {
     for (let i = 0; i < 6; i += 1) {
       const side = i % 2 === 0 ? -1 : 1
       const arc = this.track.length * (0.08 + i * 0.145)
-      const anchor = this.track.pointAt(arc, side * (this.track.halfWidth + 20))
+      const anchor = this.groundAt(arc, side * (this.track.halfWidth + 20))
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 12) continue
 
       const stack = new THREE.Group()

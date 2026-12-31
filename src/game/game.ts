@@ -577,7 +577,7 @@ export class Game {
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
       this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath)
-      this.world.updateSun(this.own.x, this.own.z)
+      this.world.updateSun(focus.x, focus.z, focus.yaw)
       const throttle = this.ownsLiveCar() ? this.input.throttle : 0
       this.gearbox.update(this.speedRatio(), throttle, frameSeconds)
       this.audio.setEngine(this.gearbox.rpm, throttle, this.gearbox.shifting)

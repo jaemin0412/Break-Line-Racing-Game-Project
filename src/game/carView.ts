@@ -8,6 +8,23 @@ export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff', p3: '#ffd84a', p4: '#
 
 const PAINT: Record<string, THREE.MeshPhysicalMaterial> = {}
 
+/** 가장자리로 갈수록 옅어지는 차체 아래 그림자. 단색 판이면 사각형이 그대로 보인다. */
+function contactShadowTexture(): THREE.DataTexture {
+  const size = 32
+  const pixels = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const edge = (value: number) => Math.min(1, Math.max(0, (1 - Math.abs((value + 0.5) / size * 2 - 1)) / 0.55))
+      const shade = Math.round((edge(x) * edge(y)) ** 1.3 * 255)
+      pixels.set([shade, shade, shade, 255], (y * size + x) * 4)
+    }
+  }
+  const texture = new THREE.DataTexture(pixels, size, size)
+  texture.magFilter = texture.minFilter = THREE.LinearFilter
+  texture.needsUpdate = true
+  return texture
+}
+
 function paint(color: string): THREE.MeshPhysicalMaterial {
   if (!PAINT[color]) PAINT[color] = new THREE.MeshPhysicalMaterial({
     color, metalness: 0.85, roughness: 0.15, clearcoat: 0.92, clearcoatRoughness: 0.12,
@@ -23,7 +40,7 @@ const HELMET = new THREE.MeshStandardMaterial({ color: '#f2f3ef', metalness: 0.2
 const VISOR = new THREE.MeshStandardMaterial({ color: '#172d42', metalness: 0.72, roughness: 0.18 })
 const HEAD = new THREE.MeshStandardMaterial({ color: '#fff8dd', emissive: '#fff1b8', emissiveIntensity: 2.4, toneMapped: false })
 const TAIL = new THREE.MeshStandardMaterial({ color: '#ff3654', emissive: '#ff2244', emissiveIntensity: 2.6, toneMapped: false })
-const SHADOW = new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.34, depthWrite: false })
+const SHADOW = new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.55, depthWrite: false, alphaMap: contactShadowTexture() })
 const BOOST_OUTER_MATERIAL = new THREE.MeshBasicMaterial({ color: '#ff6b24', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
 const BOOST_CORE_MATERIAL = new THREE.MeshBasicMaterial({ color: '#d9fbff', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
 const BOOST_OUTER_GEOMETRY = new THREE.ConeGeometry(0.22, 0.95, 10)

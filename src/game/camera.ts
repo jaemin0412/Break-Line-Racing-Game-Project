@@ -8,7 +8,7 @@ const C = CONFIG.camera
  * opens the field of view with speed. The title screen uses `orbit()` instead.
  */
 export class ChaseCamera {
-  readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.1, 700)
+  readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.25, 1100)
   private readonly position = new THREE.Vector3()
   private readonly look = new THREE.Vector3()
   private shake = 0
