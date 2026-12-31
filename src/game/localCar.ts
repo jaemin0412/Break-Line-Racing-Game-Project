@@ -1,5 +1,5 @@
 import type { CarRules } from '../net/protocol'
-import type { Track } from './track'
+import { GUARDRAIL_OFFSET, type Track } from './track'
 
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
 export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
@@ -178,10 +178,10 @@ export class OwnCar implements Motion {
     return this.collide(track, rules, preferredPathId)
   }
 
-  /** Keeps the car inside the track walls; returns the outward speed that was removed. */
+  /** Keeps the car inside the visible guardrails, leaving the kerb and runoff driveable. */
   private collide(track: Track, rules: CarRules, preferredPathId?: string): number {
     const near = track.nearest(this.x, this.z, preferredPathId)
-    const limit = Math.max(0.5, near.halfWidth - rules.carRadius)
+    const limit = Math.max(0.5, near.halfWidth + GUARDRAIL_OFFSET - rules.carRadius)
     const overshoot = Math.abs(near.lateral) - limit
     if (overshoot <= 0) return 0
     const side = Math.sign(near.lateral) || 1

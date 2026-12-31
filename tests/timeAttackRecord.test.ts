@@ -1,32 +1,34 @@
 import { describe, expect, it } from 'vitest'
-import { bestLapStorageKey, parseBestLap, readBestLap, recordBestLap } from '../src/game/timeAttackRecord'
+import { bestTotalStorageKey, parseBestTotal, readBestTotal, recordBestTotal } from '../src/game/timeAttackRecord'
 
 function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
   const values = new Map<string, string>()
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => void values.set(key, value) }
 }
 
-describe('time-attack lap records', () => {
+describe('time-attack total records', () => {
   it('ignores missing, corrupt, non-positive and implausible records', () => {
-    expect(parseBestLap(null)).toBe(0)
-    expect(parseBestLap('nope')).toBe(0)
-    expect(parseBestLap('-2')).toBe(0)
-    expect(parseBestLap('86400001')).toBe(0)
-    expect(parseBestLap('81234')).toBe(81234)
+    expect(parseBestTotal(null)).toBe(0)
+    expect(parseBestTotal('nope')).toBe(0)
+    expect(parseBestTotal('-2')).toBe(0)
+    expect(parseBestTotal('86400001')).toBe(0)
+    expect(parseBestTotal('142345')).toBe(142345)
   })
 
-  it('stores a personal best per track and only replaces it with a faster lap', () => {
+  it('stores the fastest complete run independently for each track', () => {
     const storage = memoryStorage()
-    expect(recordBestLap('harbor-tech-loop', 92_345, storage)).toBe(92_345)
-    expect(storage.getItem(bestLapStorageKey('harbor-tech-loop'))).toBe('92345')
-    expect(recordBestLap('harbor-tech-loop', 95_000, storage)).toBe(92_345)
-    expect(recordBestLap('harbor-tech-loop', 90_000, storage)).toBe(90_000)
-    expect(readBestLap('other-track', storage)).toBe(0)
+    expect(recordBestTotal('harbor-tech-loop', 142_345, storage)).toBe(142_345)
+    expect(storage.getItem(bestTotalStorageKey('harbor-tech-loop'))).toBe('142345')
+    expect(recordBestTotal('harbor-tech-loop', 145_000, storage)).toBe(142_345)
+    expect(recordBestTotal('harbor-tech-loop', 140_000, storage)).toBe(140_000)
+    expect(readBestTotal('other-track', storage)).toBe(0)
+    expect(recordBestTotal('other-track', 155_000, storage)).toBe(155_000)
+    expect(readBestTotal('harbor-tech-loop', storage)).toBe(140_000)
   })
 
-  it('keeps functioning when storage throws', () => {
+  it('keeps the current result usable when storage throws', () => {
     const storage = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
-    expect(readBestLap('harbor-tech-loop', storage)).toBe(0)
-    expect(recordBestLap('harbor-tech-loop', 1000, storage)).toBe(1000)
+    expect(readBestTotal('harbor-tech-loop', storage)).toBe(0)
+    expect(recordBestTotal('harbor-tech-loop', 120_000, storage)).toBe(120_000)
   })
 })

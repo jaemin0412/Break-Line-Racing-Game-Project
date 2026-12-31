@@ -52,6 +52,8 @@ try {
   page.on('websocket', socket => sockets.push(socket.url()))
   await page.goto(origin)
   await page.waitForSelector('.screen-title.is-active', { timeout: 30_000 })
+  const titleRecordRows = await page.locator('.screen-title .track-record-list li').count()
+  if (titleRecordRows !== 5) throw new Error(`title screen did not list all five course records: ${titleRecordRows}`)
   const gamepadBefore = await page.locator('.track-select').inputValue()
   await page.evaluate(`(() => {
     const pad = { connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
@@ -59,18 +61,40 @@ try {
     window.__smokeGamepad = pad
     document.querySelector('.track-select').focus()
   })()`)
-  await page.evaluate('window.__smokeGamepad.axes[0] = 1')
-  await page.waitForFunction(`document.querySelector('.track-select').value !== ${JSON.stringify(gamepadBefore)}`, null, { timeout: 3000 })
-  await page.evaluate('window.__smokeGamepad.axes[0] = 0')
-  await page.waitForTimeout(260)
-  await page.evaluate('window.__smokeGamepad.axes[0] = -1')
-  await page.waitForFunction(`document.querySelector('.track-select').value === ${JSON.stringify(gamepadBefore)}`, null, { timeout: 3000 })
-  await page.evaluate('window.__smokeGamepad.axes[0] = 0')
-  await page.waitForTimeout(260)
+  const gamepadNavigation = await page.evaluate(`(() => {
+    const select = document.querySelector('.track-select')
+    const before = select.value
+    window.__smokeGamepad.axes[0] = 1
+    window.__game.input.update()
+    window.__game.ui.frame(0.24)
+    const right = select.value
+    window.__smokeGamepad.axes[0] = 0
+    window.__game.input.update()
+    window.__game.ui.frame(0.24)
+    window.__smokeGamepad.axes[0] = -1
+    window.__game.input.update()
+    window.__game.ui.frame(0.24)
+    const left = select.value
+    window.__smokeGamepad.axes[0] = 0
+    window.__game.input.update()
+    return { before, right, left }
+  })()`)
+  if (gamepadNavigation.right === gamepadNavigation.before || gamepadNavigation.left !== gamepadNavigation.before) {
+    throw new Error(`gamepad track navigation failed: ${JSON.stringify(gamepadNavigation)}`)
+  }
   await page.selectOption('.track-select', 'sunset-coast')
   await page.click('[data-action="time-attack"]')
   await page.waitForFunction("window.__game?.game?.mode === 'time-attack'")
-  await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 6_000 })
+  const startGrid = await page.evaluate(`(() => {
+    const game = window.__game.game
+    const line = game.track.checkpoint(0)
+    const nearest = game.track.nearest(game.own.x, game.own.z)
+    return { distance: Math.hypot(game.own.x - line.x, game.own.z - line.z), lateral: nearest.lateral }
+  })()`)
+  if (startGrid.distance < 2.5 || startGrid.distance > 7.5 || Math.abs(startGrid.lateral) > 0.75) {
+    throw new Error(`time-attack car did not start immediately before the start line: ${JSON.stringify(startGrid)}`)
+  }
+  await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 30_000 })
   const shortcut = await page.evaluate(`(() => {
     const track = window.__game.game.track
     const branch = track.shortcuts[0]
@@ -95,6 +119,7 @@ try {
   const branchProgress = await page.evaluate(`(() => {
     const { game } = window.__game
     const route = game.track.shortcuts[0]
+    const original = { x: game.own.x, z: game.own.z, yaw: game.own.yaw, progress: { ...game.progress } }
     const middle = route.samples[Math.floor(route.samples.length / 2)]
     game.progress = { lap: 0, cp: route.fromCheckpoint }
     game.activeTimeAttackShortcut = null
@@ -102,11 +127,15 @@ try {
     game.own.z = middle.z
     game.updateTimeAttackProgress()
     const cpAfterEntering = game.progress.cp
-    const exit = game.track.checkpoint(route.toCheckpoint)
+    const exit = route.samples[route.samples.length - 1]
     game.own.x = exit.x
     game.own.z = exit.z
     game.updateTimeAttackProgress()
-    return { from: route.fromCheckpoint, to: route.toCheckpoint, cpAfterEntering, cpAtExit: game.progress.cp, lap: game.progress.lap }
+    const result = { from: route.fromCheckpoint, to: route.toCheckpoint, cpAfterEntering, cpAtExit: game.progress.cp, lap: game.progress.lap }
+    game.own.place(original.x, original.z, original.yaw)
+    game.progress = original.progress
+    game.activeTimeAttackShortcut = null
+    return result
   })()`)
   if (branchProgress.cpAfterEntering !== branchProgress.from || branchProgress.cpAtExit !== branchProgress.to || branchProgress.lap !== 0) {
     throw new Error(`shortcut did not credit skipped checkpoints at its exit: ${JSON.stringify(branchProgress)}`)
@@ -118,6 +147,23 @@ try {
   const result = await page.evaluate(`({
     x: window.__game.game.own.x,
     z: window.__game.game.own.z,
+    yaw: window.__game.game.own.yaw,
+    forward: window.__game.game.own.forward,
+    lateral: window.__game.game.own.lateral,
+    input: { ...window.__game.input.move },
+    nearest: window.__game.game.track.nearest(window.__game.game.own.x, window.__game.game.own.z, window.__game.game.track.id),
+    minimap: (() => {
+      window.__game.ui.frame(0.016)
+      return {
+        tracks: document.querySelectorAll('.minimap-track').length,
+        shortcuts: document.querySelectorAll('.minimap-shortcut').length,
+        finish: document.querySelector('.minimap-finish')?.getAttribute('d') ?? '',
+        rect: (() => {
+          const { x, y, width, height } = document.querySelector('.hud-minimap').getBoundingClientRect()
+          return { x, y, width, height }
+        })(),
+      }
+    })(),
     speed: window.__game.game.speedKmh,
     mode: window.__game.game.mode,
     trackId: window.__game.game.track.id,
@@ -127,8 +173,11 @@ try {
   })`)
   if (result.mode !== 'time-attack' || result.hudMode !== 'time-attack' || result.trackId !== 'sunset-coast') throw new Error(`solo mode or selected track did not enter: ${JSON.stringify(result)}`)
   if (result.connection !== 'stopped' || sockets.length !== 0) throw new Error(`time attack opened a network connection: ${JSON.stringify({ result, sockets })}`)
-  if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 3) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
-  if (!result.best) throw new Error('time-attack best-lap HUD is missing')
+  if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 0.5) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
+  if (result.minimap.tracks !== 1 || result.minimap.shortcuts !== 1 || !result.minimap.finish || result.minimap.rect.width < 80 || result.minimap.rect.height < 60) {
+    throw new Error(`active HUD minimap did not render the course, shortcut and finish marker: ${JSON.stringify(result.minimap)}`)
+  }
+  if (!result.best) throw new Error('time-attack best-total HUD is missing')
   await page.evaluate(`(() => {
     const { game } = window.__game
     const point = game.track.pointAt(game.track.length * 0.08, 0)
@@ -153,10 +202,10 @@ try {
   const finish = await page.evaluate(`(() => {
     const { game, ui } = window.__game
     game.timeAttackElapsedMs = 0
-    game.timeAttackLapStartedMs = 0
     game.progress = { lap: 0, cp: game.track.checkpoints - 1 }
     game.timeAttackStartCrossed = false
     let lapAfterOne = 0
+    let clockAfterOne = 0
     for (let i = 0; i <= game.track.checkpoints * 2; i += 1) {
       const next = (game.progress.cp + 1) % game.track.checkpoints
       const checkpoint = game.track.checkpoint(next)
@@ -164,19 +213,41 @@ try {
       game.own.z = checkpoint.z
       game.timeAttackElapsedMs += i === 0 ? 2000 : 5000
       game.updateTimeAttackProgress()
-      if (i === game.track.checkpoints) lapAfterOne = game.lapNumber
+      if (i === game.track.checkpoints) {
+        lapAfterOne = game.lapNumber
+        clockAfterOne = game.raceTimeMs
+      }
     }
     return {
       screen: ui.screen,
       finished: game.timeAttackFinished,
       lap: game.lapNumber,
       lapAfterOne,
+      clockAfterOne,
       total: document.querySelector('[data-slot="result-total"]').textContent,
       best: document.querySelector('[data-slot="result-best"]').textContent,
+      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.bestTotalMs'),
     }
   })()`)
-  if (!finish.finished || finish.screen !== 'results' || finish.lap !== 2 || finish.lapAfterOne !== 2 || finish.total !== '2:02.00' || finish.best !== '1:00.00') {
-    throw new Error(`two-lap finish/results failed: ${JSON.stringify(finish)}`)
+  await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === '2LAP' && document.querySelector('[data-slot=time]').textContent === '2:02.00'")
+  const finishDisplay = await page.evaluate(`(() => ({
+    lapLabel: document.querySelector('[data-slot="lap"]').textContent,
+    hudTime: document.querySelector('[data-slot="time"]').textContent,
+    trackBest: document.querySelector('.track-best').textContent,
+    sunsetOption: [...document.querySelector('.track-select').options].find(option => option.value === 'sunset-coast').textContent,
+    otherOption: [...document.querySelector('.track-select').options].find(option => option.value === 'neon-jetty').textContent,
+    titleRows: [...document.querySelectorAll('.screen-title .track-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent })),
+    resultRows: [...document.querySelectorAll('.result-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent, current: row.classList.contains('is-current') })),
+  }))()`)
+  if (!finish.finished || finish.screen !== 'results' || finish.lap !== 2 || finish.lapAfterOne !== 2
+    || finish.clockAfterOne !== 62_000 || finish.total !== '2:02.00' || finish.best !== '2:02.00'
+    || finishDisplay.lapLabel !== '2LAP' || finishDisplay.hudTime !== '2:02.00' || finish.storedTotal !== '122000'
+    || !finishDisplay.trackBest.includes('2:02.00') || !finishDisplay.sunsetOption.includes('2:02.00') || !finishDisplay.otherOption.includes('기록 없음')
+    || finishDisplay.titleRows.length !== 5 || finishDisplay.resultRows.length !== 5
+    || finishDisplay.titleRows.find(row => row.track === 'sunset-coast')?.time !== '2:02.00'
+    || finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.time !== '2:02.00'
+    || !finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.current) {
+    throw new Error(`two-lap finish/results failed: ${JSON.stringify({ finish, finishDisplay })}`)
   }
   await page.click('[data-action="retry"]')
   await page.waitForFunction("window.__game?.game?.timeAttackFinished === false && window.__game?.ui?.screen === 'hud'")

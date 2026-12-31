@@ -237,6 +237,34 @@ function groundTexture(base: string, speckle: string): THREE.CanvasTexture {
   return texture
 }
 
+function harborWaterTexture(): THREE.CanvasTexture {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const g = canvas.getContext('2d')!
+  g.fillStyle = '#25515e'
+  g.fillRect(0, 0, size, size)
+  // Fine, low-contrast wave glints add a maritime horizon without looking like a tiled checker.
+  for (let row = 0; row < 96; row += 1) {
+    const y = row * 5.35
+    g.beginPath()
+    for (let x = 0; x <= size; x += 8) {
+      const waveY = y + Math.sin((x / size) * Math.PI * 8 + row * 0.7) * 1.5
+      if (x === 0) g.moveTo(x, waveY)
+      else g.lineTo(x, waveY)
+    }
+    g.strokeStyle = row % 5 === 0 ? 'rgba(207, 235, 231, 0.16)' : 'rgba(151, 200, 207, 0.075)'
+    g.lineWidth = row % 5 === 0 ? 1.4 : 0.8
+    g.stroke()
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.repeat.set(18, 18)
+  texture.anisotropy = 4
+  return texture
+}
+
 function checkerTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = 256
@@ -478,6 +506,8 @@ export class World {
   readonly sun: THREE.DirectionalLight
   private readonly palette: TrackPalette
   private readonly startPoint: { x: number; z: number; y: number; grade: number; yaw: number }
+  private readonly overpassDirection = new THREE.Vector3()
+  private readonly overpassVisuals: { shortcut: TrackShortcut; materials: THREE.Material[] }[] = []
 
   constructor(readonly track: Track, shadowMapSize: number, renderer?: THREE.WebGLRenderer) {
     this.palette = paletteFor(track.id)
@@ -501,6 +531,7 @@ export class World {
     this.scene.add(this.sun, this.sun.target)
 
     this.scene.add(this.sky())
+    if (track.id === 'harbor-tech-loop') this.scene.add(this.harborWater())
     this.scene.add(this.ground())
     this.scene.add(this.horizonLandmarks())
     this.scene.add(this.roadsideLights())
@@ -582,19 +613,22 @@ export class World {
     shortcutAsphalt.polygonOffsetUnits = -1
     for (const shortcut of track.shortcuts) {
       const raised = (shortcut.bridgeLift ?? 0) > 0
+      const occlusionMaterials: THREE.Material[] = []
       const openPath = { samples: shortcut.samples, closed: false }
       const branchHalfWidth = shortcut.width / 2
       const roadMaterial = shortcutAsphalt.clone()
       roadMaterial.color.set(raised ? '#c7d9df' : '#9bcbd0')
       roadMaterial.metalness = raised ? 0.12 : 0.08
+      if (raised) occlusionMaterials.push(roadMaterial)
       const branchRoad = new THREE.Mesh(strip(track, {
         ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 24,
       }), roadMaterial)
       branchRoad.renderOrder = 1
       branchRoad.receiveShadow = true
       this.scene.add(branchRoad)
-      if ((shortcut.bridgeLift ?? 0) > 0) {
+      if (raised) {
         const supportMaterial = new THREE.MeshStandardMaterial({ color: '#59616e', roughness: 0.86, metalness: 0.12 })
+        occlusionMaterials.push(supportMaterial)
         for (let i = 18; i < shortcut.samples.length - 18; i += 26) {
           const sample = shortcut.samples[i]
           const height = Math.max(0.5, sample.y - 0.3)
@@ -613,6 +647,7 @@ export class World {
       const branchEdgeMaterial = raised ? shortcutEdge.clone() : shortcutEdge
       const branchRailMaterial = raised ? railMaterial.clone() : railMaterial
       const branchGlowMaterial = raised ? glowMaterial.clone() : glowMaterial
+      if (raised) occlusionMaterials.push(branchEdgeMaterial, branchRailMaterial, branchGlowMaterial)
       for (const side of [-1, 1]) {
         this.scene.add(new THREE.Mesh(strip(track, {
           ...openPath,
@@ -630,6 +665,7 @@ export class World {
         }), branchGlowMaterial))
       }
       this.scene.add(this.guideArrows(shortcut.samples, shortcut.width, 24, '#39e6f2'))
+      if (raised) this.overpassVisuals.push({ shortcut, materials: occlusionMaterials })
       this.scene.add(this.shortcutSign(shortcut))
     }
 
@@ -639,7 +675,7 @@ export class World {
     this.scene.add(this.startLine())
     this.scene.add(this.gantry())
     if (track.id === 'sunset-coast') this.scene.add(this.coastPalms())
-    if (track.id === 'neon-jetty') this.scene.add(this.cityLandmarks(), this.pylons())
+    if (track.id === 'neon-jetty') this.scene.add(this.cityLandmarks(), this.pylons(), this.neonBillboards())
     if (track.id === 'harbor-tech-loop') this.scene.add(this.harborLandmarks())
     if (track.id === 'canyon-switchback') this.scene.add(this.canyonLandmarks())
     if (track.id === 'glacier-crown') this.scene.add(this.glacierLandmarks())
@@ -667,6 +703,52 @@ export class World {
     })
   }
 
+  /** Fades an elevated shortcut only when the camera's centre sightline crosses its deck. */
+  updateOverpassOcclusion(camera: THREE.Camera, activePathId: string | null, enabled = true): void {
+    let occludedGroup = -1
+    if (enabled && this.overpassVisuals.length > 0) {
+      const direction = camera.getWorldDirection(this.overpassDirection)
+      const origin = camera.position
+      for (let groupIndex = 0; groupIndex < this.overpassVisuals.length; groupIndex += 1) {
+        const { shortcut } = this.overpassVisuals[groupIndex]
+        if (shortcut.id === activePathId) continue
+        const lateralLimit = shortcut.width / 2 + GUARDRAIL_OFFSET
+        const lateralLimitSquared = lateralLimit * lateralLimit
+        const inverseLength = 1 / Math.max(1, shortcut.length)
+        for (let sampleIndex = 0; sampleIndex < shortcut.samples.length; sampleIndex += 1) {
+          const sample = shortcut.samples[sampleIndex]
+          const progress = sample.s * inverseLength
+          const lift = (shortcut.bridgeLift ?? 0) * Math.sin(Math.PI * progress) ** 2
+          if (lift < 1.2) continue
+          const vx = sample.x - origin.x
+          const vy = sample.y + 0.035 - origin.y
+          const vz = sample.z - origin.z
+          const along = vx * direction.x + vy * direction.y + vz * direction.z
+          if (along < 0.5 || along > 22) continue
+          const dx = vx - direction.x * along
+          const dy = vy - direction.y * along
+          const dz = vz - direction.z * along
+          if (dx * dx + dz * dz > lateralLimitSquared || Math.abs(dy) > 0.8) continue
+          occludedGroup = groupIndex
+          break
+        }
+        if (occludedGroup >= 0) break
+      }
+    }
+
+    for (let groupIndex = 0; groupIndex < this.overpassVisuals.length; groupIndex += 1) {
+      const faded = groupIndex === occludedGroup
+      const opacity = faded ? 0.28 : 1
+      for (const material of this.overpassVisuals[groupIndex].materials) {
+        if (material.transparent === faded && material.opacity === opacity) continue
+        material.transparent = faded
+        material.opacity = opacity
+        material.depthWrite = !faded
+        material.needsUpdate = true
+      }
+    }
+  }
+
   /** Keeps the shadow frustum around the car; the sun itself never moves in the sky. */
   updateSun(x: number, z: number): void {
     const y = this.track.nearest(x, z).y
@@ -679,6 +761,7 @@ export class World {
   private horizonLandmarks(): THREE.Group {
     const group = new THREE.Group()
     const urban = this.track.id === 'neon-jetty' || this.track.id === 'harbor-tech-loop'
+    const harbor = this.track.id === 'harbor-tech-loop'
     const glacier = this.track.id === 'glacier-crown'
     const baseColor = this.track.id === 'canyon-switchback' ? '#8d573f'
       : glacier ? '#8db9c8'
@@ -688,6 +771,10 @@ export class World {
     const capMaterial = new THREE.MeshStandardMaterial({ color: '#eaf8fc', roughness: 0.9, flatShading: true })
     const accentMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
     const windowMaterial = new THREE.MeshBasicMaterial({ color: this.track.id === 'neon-jetty' ? '#79dfff' : '#f3c67b', toneMapped: false })
+    const portDoorMatrices: THREE.Matrix4[] = []
+    const portTrimMatrices: THREE.Matrix4[] = []
+    const portVentMatrices: THREE.Matrix4[] = []
+    const portPart = new THREE.Object3D()
     const count = 30
     for (let i = 0; i < count; i += 1) {
       const angle = (i / count) * Math.PI * 2
@@ -695,12 +782,32 @@ export class World {
       const x = Math.cos(angle) * distance
       const z = Math.sin(angle) * distance
       if (urban) {
-        const width = 12 + (i % 5) * 3
-        const depth = 12 + (i % 3) * 4
-        const height = 20 + ((i * 17) % 43)
+        const width = harbor ? 24 + (i % 4) * 4 : 12 + (i % 5) * 3
+        const depth = harbor ? 18 + (i % 3) * 4 : 12 + (i % 3) * 4
+        const height = harbor ? 13 + ((i * 11) % 24) : 20 + ((i * 17) % 43)
         const building = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material)
         building.position.set(x, height / 2 - 2, z)
         group.add(building)
+        if (harbor) {
+          for (let bay = 0; bay < 3; bay += 1) {
+            const bayX = x + (bay - 1) * width * 0.29
+            portPart.position.set(bayX, 2.25, z + depth / 2 + 0.12)
+            portPart.rotation.set(0, 0, 0)
+            portPart.scale.set(2.8, 4.2, 0.16)
+            portPart.updateMatrix()
+            portDoorMatrices.push(portPart.matrix.clone())
+            portPart.position.y = 4.48
+            portPart.scale.set(2.95, 0.16, 0.2)
+            portPart.updateMatrix()
+            portTrimMatrices.push(portPart.matrix.clone())
+          }
+          for (const ventX of [-0.28, 0.28]) {
+            portPart.position.set(x + width * ventX, height - 1.35, z)
+            portPart.scale.set(1.5, 1.3, 1.5)
+            portPart.updateMatrix()
+            portVentMatrices.push(portPart.matrix.clone())
+          }
+        }
         if (i % 2 === 0) {
           const windows = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, 0.45, 0.22), windowMaterial)
           windows.position.set(x, height * 0.58 - 2, z + depth / 2 + 0.16)
@@ -729,6 +836,32 @@ export class World {
           cap.rotation.y = angle * 0.7
           group.add(cap)
         }
+      }
+    }
+    if (harbor) {
+      const doors = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: '#304854', roughness: 0.84, metalness: 0.22 }),
+        portDoorMatrices.length,
+      )
+      const trims = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: '#d99b48', roughness: 0.68, metalness: 0.2 }),
+        portTrimMatrices.length,
+      )
+      const vents = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: '#263944', roughness: 0.86, metalness: 0.3 }),
+        portVentMatrices.length,
+      )
+      portDoorMatrices.forEach((transform, index) => doors.setMatrixAt(index, transform))
+      portTrimMatrices.forEach((transform, index) => trims.setMatrixAt(index, transform))
+      portVentMatrices.forEach((transform, index) => vents.setMatrixAt(index, transform))
+      for (const mesh of [doors, trims, vents]) {
+        mesh.instanceMatrix.needsUpdate = true
+        mesh.computeBoundingBox()
+        mesh.computeBoundingSphere()
+        group.add(mesh)
       }
     }
     return group
@@ -799,6 +932,22 @@ export class World {
     mesh.position.y = -0.06
     mesh.receiveShadow = true
     return mesh
+  }
+
+  /** A single low-cost water plane peeks beyond the harbor's land perimeter. */
+  private harborWater(): THREE.Mesh {
+    const water = new THREE.Mesh(
+      new THREE.PlaneGeometry(1800, 1800),
+      new THREE.MeshPhysicalMaterial({
+        map: harborWaterTexture(), color: '#d7e7e7', roughness: 0.3, metalness: 0.16,
+        clearcoat: 0.42, clearcoatRoughness: 0.24,
+      }),
+    )
+    water.rotation.x = -Math.PI / 2
+    water.position.y = -0.09
+    water.receiveShadow = false
+    water.castShadow = false
+    return water
   }
 
   private guideArrows(samples: readonly TrackSample[], width: number, spacing: number, color: string): THREE.Group {
@@ -960,6 +1109,18 @@ export class World {
     const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#80523a', roughness: 0.95 })
     const leafMaterial = new THREE.MeshStandardMaterial({ color: '#326d54', roughness: 0.9, flatShading: true })
     const sea = new THREE.MeshStandardMaterial({ color: '#287f9a', roughness: 0.3, metalness: 0.2 })
+    const sand = new THREE.MeshStandardMaterial({ map: groundTexture('#c3a47a', '#ecd7a8'), roughness: 1 })
+    for (const side of [-1, 1]) {
+      const beach = new THREE.Mesh(strip(this.track, {
+        from: side * (this.track.halfWidth + 4.5),
+        to: side * (this.track.halfWidth + 19),
+        yFrom: -0.035,
+        yTo: -0.035,
+        uvLength: 18,
+      }), sand)
+      beach.receiveShadow = true
+      group.add(beach)
+    }
     for (const [x, z, width, depth] of [[0, -510, 900, 180], [0, 510, 900, 180], [-510, 0, 180, 900], [510, 0, 180, 900]] as const) {
       const water = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), sea)
       water.rotation.x = -Math.PI / 2
@@ -1094,6 +1255,59 @@ export class World {
     return group
   }
 
+  /** Road-facing neon wayfinding panels make the night-city circuit feel inhabited. */
+  private neonBillboards(): THREE.Group {
+    const group = new THREE.Group()
+    const canvas = document.createElement('canvas')
+    canvas.width = 512
+    canvas.height = 160
+    const g = canvas.getContext('2d')!
+    g.fillStyle = '#071322'
+    g.fillRect(0, 0, canvas.width, canvas.height)
+    g.strokeStyle = '#27ddff'
+    g.lineWidth = 8
+    g.strokeRect(8, 8, canvas.width - 16, canvas.height - 16)
+    g.fillStyle = '#f3f7ff'
+    g.font = '700 48px sans-serif'
+    g.textAlign = 'center'
+    g.fillText('NEON JETTY', 256, 76)
+    g.fillStyle = '#ff4fc8'
+    g.font = '600 23px sans-serif'
+    g.fillText('NIGHT GRID  /  CITY CIRCUIT', 256, 122)
+    const texture = new THREE.CanvasTexture(canvas)
+    texture.colorSpace = THREE.SRGBColorSpace
+    const panelMaterial = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false, side: THREE.DoubleSide })
+    const frameMaterial = new THREE.MeshStandardMaterial({ color: '#18263b', roughness: 0.5, metalness: 0.45 })
+    const cyan = new THREE.MeshBasicMaterial({ color: '#28e3ff', toneMapped: false })
+    const magenta = new THREE.MeshBasicMaterial({ color: '#ff4fc8', toneMapped: false })
+
+    let index = 0
+    for (let s = 64; s < this.track.length; s += 168, index += 1) {
+      const side = index % 2 === 0 ? 1 : -1
+      const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 16))
+      if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 13) continue
+      const sign = new THREE.Group()
+      sign.position.set(anchor.x, anchor.y, anchor.z)
+      sign.rotation.y = anchor.yaw
+      for (const x of [-4.1, 4.1]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 5.8, 0.34), frameMaterial)
+        post.position.set(x, 2.9, 0)
+        sign.add(post)
+      }
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(8.7, 2.5, 0.32), frameMaterial)
+      frame.position.set(0, 6.1, 0)
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(8.25, 2.05), panelMaterial)
+      panel.position.set(0, 6.1, 0.18)
+      const top = new THREE.Mesh(new THREE.BoxGeometry(8.55, 0.08, 0.36), cyan)
+      top.position.set(0, 7.36, 0)
+      const bottom = new THREE.Mesh(new THREE.BoxGeometry(8.55, 0.08, 0.36), magenta)
+      bottom.position.set(0, 4.84, 0)
+      sign.add(frame, panel, top, bottom)
+      group.add(sign)
+    }
+    return group
+  }
+
   private canyonLandmarks(): THREE.Group {
     const group = new THREE.Group()
     const rockMaterials = ['#a75e3d', '#bd7649', '#80503f', '#d0945b'].map(color =>
@@ -1111,6 +1325,45 @@ export class World {
         rock.castShadow = true
         group.add(rock)
       }
+    }
+    const cactusSites: { x: number; y: number; z: number }[] = []
+    for (let s = 24, i = 0; s < this.track.length; s += 47, i += 1) {
+      for (const side of [-1, 1]) {
+        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 23 + (i % 3) * 4))
+        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 18) continue
+        cactusSites.push({ x: anchor.x, y: anchor.y, z: anchor.z })
+      }
+    }
+    const cactusMaterial = new THREE.MeshStandardMaterial({ color: '#47734c', roughness: 0.94, flatShading: true })
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.25, 0.38, 1, 6), cactusMaterial, cactusSites.length)
+    const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(0.18, 1.2, 0.18), cactusMaterial, cactusSites.length * 2)
+    const joints = new THREE.InstancedMesh(new THREE.BoxGeometry(0.82, 0.17, 0.17), cactusMaterial, cactusSites.length * 2)
+    const transform = new THREE.Object3D()
+    let armIndex = 0
+    let jointIndex = 0
+    for (let i = 0; i < cactusSites.length; i += 1) {
+      const site = cactusSites[i]
+      transform.position.set(site.x, site.y + 1.55, site.z)
+      transform.scale.set(1, 3.1, 1)
+      transform.updateMatrix()
+      trunks.setMatrixAt(i, transform.matrix)
+      for (const side of [-1, 1]) {
+        transform.position.set(site.x + side * 0.48, site.y + 2.1, site.z)
+        transform.scale.set(1, 1, 1)
+        transform.updateMatrix()
+        arms.setMatrixAt(armIndex++, transform.matrix)
+        transform.position.set(site.x + side * 0.26, site.y + 1.48, site.z)
+        transform.scale.set(1, 1, 1)
+        transform.updateMatrix()
+        joints.setMatrixAt(jointIndex++, transform.matrix)
+      }
+    }
+    for (const mesh of [trunks, arms, joints]) {
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.computeBoundingBox()
+      mesh.computeBoundingSphere()
+      mesh.castShadow = false
+      group.add(mesh)
     }
     return group
   }
@@ -1133,6 +1386,47 @@ export class World {
         cap.rotation.y = peak.rotation.y
         group.add(peak, cap)
       }
+    }
+    const treeSites: { x: number; y: number; z: number; yaw: number }[] = []
+    for (let s = 20, i = 0; s < this.track.length; s += 42, i += 1) {
+      for (const side of [-1, 1]) {
+        const anchor = this.track.pointAt(s, side * (this.track.halfWidth + 19 + (i % 3) * 4))
+        if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 15) continue
+        treeSites.push({ x: anchor.x, y: anchor.y, z: anchor.z, yaw: anchor.yaw + i * 0.63 })
+      }
+    }
+    const bark = new THREE.MeshStandardMaterial({ color: '#4a5555', roughness: 0.96 })
+    const evergreen = new THREE.MeshStandardMaterial({ color: '#294c53', roughness: 0.9, flatShading: true })
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.17, 0.25, 1, 6), bark, treeSites.length)
+    const foliage = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7), evergreen, treeSites.length * 3)
+    const snowTips = new THREE.InstancedMesh(new THREE.ConeGeometry(0.48, 0.9, 7), snow, treeSites.length)
+    const transform = new THREE.Object3D()
+    let foliageIndex = 0
+    for (let i = 0; i < treeSites.length; i += 1) {
+      const tree = treeSites[i]
+      transform.position.set(tree.x, tree.y + 1.55, tree.z)
+      transform.rotation.set(0, tree.yaw, 0)
+      transform.scale.set(1, 3.1, 1)
+      transform.updateMatrix()
+      trunks.setMatrixAt(i, transform.matrix)
+      for (let layer = 0; layer < 3; layer += 1) {
+        const radius = 1.6 - layer * 0.34
+        transform.position.set(tree.x, tree.y + 1.8 + layer * 1.05, tree.z)
+        transform.scale.set(radius, 2.5 - layer * 0.18, radius)
+        transform.updateMatrix()
+        foliage.setMatrixAt(foliageIndex++, transform.matrix)
+      }
+      transform.position.set(tree.x, tree.y + 4.75, tree.z)
+      transform.scale.set(1, 1, 1)
+      transform.updateMatrix()
+      snowTips.setMatrixAt(i, transform.matrix)
+    }
+    for (const mesh of [trunks, foliage, snowTips]) {
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.computeBoundingBox()
+      mesh.computeBoundingSphere()
+      mesh.castShadow = false
+      group.add(mesh)
     }
     return group
   }
@@ -1191,7 +1485,12 @@ export class World {
       return [sideMaterial, sideMaterial, plainMaterial, plainMaterial, plainMaterial, plainMaterial]
     })
     const containerGeometry = new THREE.BoxGeometry(4.4, 2.7, 10.5)
+    const craneFootGeometry = new THREE.BoxGeometry(1.6, 0.32, 1.6)
+    const craneBraceGeometry = new THREE.BoxGeometry(0.28, 18, 0.28)
+    const beaconGeometry = new THREE.SphereGeometry(0.24, 8, 6)
+    const beaconMaterial = new THREE.MeshBasicMaterial({ color: '#ffd15a', toneMapped: false })
     const cranePoints = [0.16, 0.48, 0.78]
+    const braceAngle = Math.atan2(8.1, 16)
 
     for (let i = 0; i < cranePoints.length; i += 1) {
       const side = i === 1 ? -1 : 1
@@ -1207,11 +1506,30 @@ export class World {
         post.position.set(x, 4.5, 0)
         post.castShadow = true
         crane.add(post)
+        const foot = new THREE.Mesh(craneFootGeometry, darkMaterial)
+        foot.position.set(x, 0.16, 0)
+        foot.castShadow = true
+        crane.add(foot)
+      }
+      // Open steel X-bracing gives the gantry a readable industrial silhouette from the track.
+      for (const z of [-0.62, 0.62]) {
+        for (const angle of [-braceAngle, braceAngle]) {
+          const brace = new THREE.Mesh(craneBraceGeometry, darkMaterial)
+          brace.position.set(0, 4.5, z)
+          brace.rotation.z = angle
+          brace.castShadow = true
+          crane.add(brace)
+        }
       }
       const beam = new THREE.Mesh(new THREE.BoxGeometry(17.5, 0.95, 1.25), craneMaterial)
       beam.position.y = 8.7
       beam.castShadow = true
       crane.add(beam)
+      for (const x of [-7.4, 7.4]) {
+        const beacon = new THREE.Mesh(beaconGeometry, beaconMaterial)
+        beacon.position.set(x, 9.3, 0)
+        crane.add(beacon)
+      }
       const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.8, 1.8), darkMaterial)
       cabin.position.set(-6.4, 7.2, 0.2)
       cabin.castShadow = true

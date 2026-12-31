@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import rulesJson from '../shared/rules.json'
-import { DEFAULT_TRACK, Track } from '../src/game/track'
+import { DEFAULT_TRACK, GUARDRAIL_OFFSET, Track } from '../src/game/track'
 import { IDLE_INPUT, OwnCar, speedKmh, type CarInput } from '../src/game/localCar'
 import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 
@@ -255,19 +255,33 @@ describe('own car', () => {
     expect(car.boostSlots).toBe(2)
   })
 
-  it('keeps the car inside the walls and reports the hit', () => {
-    const car = onGrid(track.halfWidth + 4)
-    const wall = car.step(STEP, IDLE_INPUT, track, rules)
+  it('keeps the car inside the guardrails and reports the hit', () => {
+    const course = wideTrack()
+    const start = course.pointAt(0, course.halfWidth + 4)
+    const car = new OwnCar()
+    car.place(start.x, start.z, start.yaw)
+    const wall = car.step(STEP, IDLE_INPUT, course, rules)
     expect(wall).toBeGreaterThanOrEqual(0)
-    const near = track.nearest(car.x, car.z)
-    expect(Math.abs(near.lateral)).toBeLessThanOrEqual(track.halfWidth - rules.carRadius + 1e-6)
+    const near = course.nearest(car.x, car.z)
+    expect(Math.abs(near.lateral)).toBeLessThanOrEqual(course.halfWidth + GUARDRAIL_OFFSET - rules.carRadius + 1e-6)
+  })
+
+  it('allows the car onto kerbs and runoff instead of colliding at the painted road edge', () => {
+    const course = wideTrack()
+    const start = course.pointAt(0, course.halfWidth + 0.5)
+    const car = new OwnCar()
+    car.place(start.x, start.z, start.yaw)
+    car.step(STEP, IDLE_INPUT, course, rules)
+    const near = course.nearest(car.x, car.z)
+    expect(Math.abs(near.lateral)).toBeGreaterThan(course.halfWidth - rules.carRadius)
+    expect(Math.abs(near.lateral)).toBeLessThanOrEqual(course.halfWidth + GUARDRAIL_OFFSET - rules.carRadius)
   })
 
   it('prevents high-speed boundary penetration on every time-attack circuit', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       const sample = course.samples[Math.floor(course.samples.length * 0.17)]
-      const limit = course.halfWidth - rules.carRadius
+      const limit = course.halfWidth + GUARDRAIL_OFFSET - rules.carRadius
       const yaw = Math.atan2(sample.rx, sample.rz)
       const car = new OwnCar()
       car.place(sample.x + sample.rx * (limit - 0.25), sample.z + sample.rz * (limit - 0.25), yaw)
@@ -280,12 +294,16 @@ describe('own car', () => {
   })
 
   it('loses speed into a wall instead of gaining it', () => {
-    const car = onGrid(track.halfWidth - rules.carRadius - 0.1)
+    const course = wideTrack()
+    const limit = course.halfWidth + GUARDRAIL_OFFSET - rules.carRadius
+    const start = course.pointAt(0, limit - 0.1)
+    const car = new OwnCar()
+    car.place(start.x, start.z, start.yaw)
     // Drive straight at the wall: the car is already angled across the track.
     car.yaw += Math.PI / 2
-    drive(car, throttle(), 1.2)
+    for (let elapsed = 0; elapsed < 1.2; elapsed += STEP) car.step(STEP, throttle(), course, rules)
     expect(Math.hypot(car.vx, car.vz)).toBeLessThan(rules.maxSpeed)
-    expect(Math.abs(track.nearest(car.x, car.z).lateral)).toBeLessThanOrEqual(track.halfWidth - rules.carRadius + 1e-6)
+    expect(Math.abs(course.nearest(car.x, car.z).lateral)).toBeLessThanOrEqual(limit + 1e-6)
   })
 
   it('resets onto the centreline, facing along the track', () => {

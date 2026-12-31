@@ -12,7 +12,7 @@ import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom }
 import { Ui, type NetStatus } from './ui/ui'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
-import { readBestLap, recordBestLap } from './game/timeAttackRecord'
+import { readBestTotal, recordBestTotal } from './game/timeAttackRecord'
 import { readVehiclePreference } from './game/vehicles'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
@@ -181,7 +181,7 @@ async function boot(): Promise<void> {
       status = 'online'
       audio.unlock()
       audio.startMusic()
-      game.startTimeAttack(track, readBestLap(track.id))
+      game.startTimeAttack(track, readBestTotal(track.id))
       ui.show('hud')
     },
     menu: open => {
@@ -236,8 +236,12 @@ async function boot(): Promise<void> {
     contact: (round, target) => { connection.send(JSON.stringify({ type: 'contact', marker: BUILD, room, round, target })) },
     launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
-    timeAttackLap: lapMs => game?.setTimeAttackBestLap(recordBestLap(timeAttackTrackId, lapMs)),
-    timeAttackFinish: totalMs => ui.showTimeAttackResults(timeAttackTrackId, totalMs, game?.timeAttackBestLapMs ?? 0),
+    timeAttackFinish: totalMs => {
+      const bestTotalMs = recordBestTotal(timeAttackTrackId, totalMs)
+      game?.setTimeAttackBestTotal(bestTotalMs)
+      ui.refreshTrackRecords()
+      ui.showTimeAttackResults(timeAttackTrackId, totalMs, bestTotalMs)
+    },
   }, selectedVehicle)
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {
@@ -291,7 +295,7 @@ async function boot(): Promise<void> {
           laps: g.totalLaps,
           place: g.place,
           timeMs: g.raceTimeMs,
-          bestLapMs: g.timeAttackBestLapMs,
+          bestTotalMs: g.timeAttackBestTotalMs,
           driftCharge: g.driftCharge,
           boostCharge: g.boostCharge,
           boostSlots: g.boostSlots,

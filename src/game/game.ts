@@ -7,6 +7,7 @@ import { ChaseCamera } from './camera'
 import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
 import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
+import { LaunchBoostTiming } from './launchBoostTiming'
 import { RemoteCar } from './remoteCar'
 import { WrongWayDetector } from './wrongWay'
 import { DEFAULT_TRACK, Track, type TrackData } from './track'
@@ -23,7 +24,6 @@ export type GameHooks = {
   contact(round: number, target: Seat): void
   launchBoost(): void
   timeAttackStart(): void
-  timeAttackLap(lapMs: number): void
   timeAttackFinish(totalMs: number): void
 }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
@@ -32,6 +32,7 @@ export type OwnPose = { round: number; x: number; z: number; vx: number; vz: num
 /** Two staggered slots close to the start line, but outside the 14 m checkpoint trigger. */
 const GRID_OFFSETS = [-16, -22, -28, -34]
 const GRID_LANES = [3.6, -3.6, 7.2, -7.2]
+const TIME_ATTACK_START_OFFSET = -5
 /** A checkpoint counts when the car passes this close to its centre. */
 const CHECKPOINT_REACH = 14
 function timeAttackRules(data: TimeAttackTrack): Rules {
@@ -95,13 +96,12 @@ export class Game {
   private lastSnapshotFrame = -1
   private time = 0
   private timeAttackCountdownMs = 0
-  private onlineLaunchWindowMs = 0
-  private timeAttackLaunchArmed = false
+  private readonly onlineLaunchTiming = new LaunchBoostTiming()
+  private readonly timeAttackLaunchTiming = new LaunchBoostTiming()
   private timeAttackElapsedMs = 0
-  private timeAttackLapStartedMs = 0
   private timeAttackStartCrossed = false
   private activeTimeAttackShortcut: string | null = null
-  private timeAttackBestMs = 0
+  private timeAttackBestTotal = 0
   private timeAttackPaused = false
   private timeAttackFinished = false
 
@@ -155,7 +155,7 @@ export class Game {
   }
 
   get raceTimeMs(): number {
-    if (this.mode === 'time-attack') return this.timeAttackFinished ? this.finalTime : Math.max(0, this.timeAttackElapsedMs - this.timeAttackLapStartedMs)
+    if (this.mode === 'time-attack') return this.timeAttackFinished ? this.finalTime : this.timeAttackElapsedMs
     if (this.finalTime > 0) return this.finalTime
     if (this.state?.phase === 'live' && this.raceStartedAt > 0) return performance.now() - this.raceStartedAt
     return this.raceElapsed
@@ -173,7 +173,7 @@ export class Game {
     return Math.max(0, (this.phaseEndsAt - nowMs) / 1000)
   }
 
-  get timeAttackBestLapMs(): number { return this.timeAttackBestMs }
+  get timeAttackBestTotalMs(): number { return this.timeAttackBestTotal }
 
   get driftCharge(): number { return this.own.driftCharge }
   get boostCharge(): number { return this.own.boostCharge }
@@ -188,7 +188,7 @@ export class Game {
     this.replaceView(seat, vehicle)
   }
 
-  startTimeAttack(trackData: TimeAttackTrack, bestLapMs: number): void {
+  startTimeAttack(trackData: TimeAttackTrack, bestTotalMs: number): void {
     this.mode = 'time-attack'
     this.role = 'p1'
     this.replaceView('p1', this.localVehicle)
@@ -196,17 +196,17 @@ export class Game {
     this.state = null
     this.rules = timeAttackRules(trackData)
     this.rebuild(this.rules, trackData.shortcuts)
+    this.grid = { ...this.grid, p1: this.track.pointAt(TIME_ATTACK_START_OFFSET, 0) }
     this.round = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.timeAttackCountdownMs = this.rules.countdown_ms
-    this.timeAttackLaunchArmed = true
-    this.onlineLaunchWindowMs = 0
+    this.onlineLaunchTiming.clear()
+    this.timeAttackLaunchTiming.arm()
     this.timeAttackElapsedMs = 0
-    this.timeAttackLapStartedMs = 0
     this.timeAttackStartCrossed = false
     this.activeTimeAttackShortcut = null
     this.wrongWayDetector.reset()
-    this.timeAttackBestMs = bestLapMs
+    this.timeAttackBestTotal = bestTotalMs
     this.timeAttackPaused = false
     this.timeAttackFinished = false
     this.finalTime = 0
@@ -214,13 +214,15 @@ export class Game {
     this.cam.snapTo({ ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y })
   }
 
-  setTimeAttackBestLap(bestLapMs: number): void { this.timeAttackBestMs = bestLapMs }
+  setTimeAttackBestTotal(bestTotalMs: number): void { this.timeAttackBestTotal = bestTotalMs }
 
   setTimeAttackPaused(paused: boolean): void { this.timeAttackPaused = paused }
 
   welcome(message: Welcome): void {
     this.mode = 'online'
     this.role = message.role
+    this.onlineLaunchTiming.clear()
+    this.timeAttackLaunchTiming.clear()
     this.wrongWayDetector.reset()
     for (const seat of SEATS) this.replaceView(seat, seat === message.role ? this.localVehicle : DEFAULT_VEHICLE_ID)
     this.state = null
@@ -265,7 +267,7 @@ export class Game {
       this.round = state.round
       this.collisionIds.clear()
       this.hitStopSeconds = 0
-      this.onlineLaunchWindowMs = 0
+      this.onlineLaunchTiming.clear()
       this.wrongWayDetector.reset()
       this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
       this.raceStartedAt = 0
@@ -280,7 +282,8 @@ export class Game {
       this.raceElapsed = 0
       this.lastCount = 0
     }
-    if (state.phase === 'live' && previous?.phase === 'countdown' && this.role !== 'spectator') this.onlineLaunchWindowMs = 350
+    if (state.phase === 'countdown' && (previous?.phase !== 'countdown' || state.round !== previous?.round) && this.role !== 'spectator') this.onlineLaunchTiming.arm()
+    if (state.phase === 'live' && previous?.phase === 'countdown' && this.role !== 'spectator' && this.onlineLaunchTiming.begin()) this.triggerLaunchBoost()
     // The server owns the race clock; keep the local one in step after a reconnect or a stall.
     if (state.phase === 'live') {
       const local = this.raceStartedAt > 0 ? nowMs - this.raceStartedAt : 0
@@ -373,8 +376,8 @@ export class Game {
     this.rules = null
     this.timeAttackPaused = false
     this.timeAttackCountdownMs = 0
-    this.onlineLaunchWindowMs = 0
-    this.timeAttackLaunchArmed = false
+    this.onlineLaunchTiming.clear()
+    this.timeAttackLaunchTiming.clear()
     this.timeAttackFinished = false
     this.wrongWayDetector.reset()
     this.activeTimeAttackShortcut = null
@@ -387,6 +390,11 @@ export class Game {
 
   setInput(input: CarInput): void {
     this.input = input
+    if (this.mode === 'time-attack') {
+      this.timeAttackLaunchTiming.observe(input.throttle > 0, this.timeAttackCountdownMs)
+    } else if (this.mode === 'online' && this.role !== 'spectator' && this.state?.phase === 'countdown') {
+      this.onlineLaunchTiming.observe(input.throttle > 0, this.phaseEndsAt - performance.now())
+    }
   }
 
   /** Puts the own car back on the racing line when it is stuck against a wall. */
@@ -414,10 +422,7 @@ export class Game {
     for (const seat of SEATS) this.contactCooldown[seat] = Math.max(0, this.contactCooldown[seat] - seconds)
     const racing = this.ownsLiveCar()
     const coasting = this.state?.phase === 'live' && this.role !== 'spectator' && this.state.seats[this.role].finished
-    if (this.onlineLaunchWindowMs > 0) {
-      if (this.input.throttle > 0 && this.role !== 'spectator') this.triggerLaunchBoost()
-      this.onlineLaunchWindowMs = Math.max(0, this.onlineLaunchWindowMs - seconds * 1000)
-    }
+    if (this.role !== 'spectator' && this.onlineLaunchTiming.advance(this.input.throttle > 0, seconds * 1000)) this.triggerLaunchBoost()
     if (!racing && !coasting) {
       this.wrongWayDetector.reset()
       return
@@ -458,6 +463,7 @@ export class Game {
     if (this.mode === 'attract' || (!timeAttack && !state)) {
       // Orbit the grid rather than the gantry, so the title logo sits over the track, not a beam.
       this.cam.orbit(frameSeconds, this.track.pointAt(-40, 0))
+      this.world.updateOverpassOcclusion(this.cam.camera, null, false)
       for (const seat of SEATS) {
         const point = this.grid[seat]
         this.views[seat].setVisible(true)
@@ -491,6 +497,7 @@ export class Game {
       const focus = this.role === 'spectator' ? this.remote[focusSeat] : this.own
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
       this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: 'lateral' in focus ? focus.lateral : 0 }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
+      this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath)
       this.world.updateSun(this.own.x, this.own.z)
       this.audio.setEngine(this.speedRatio(), this.input.throttle)
       const speed = Math.abs(this.own.forward)
@@ -549,15 +556,16 @@ export class Game {
     if (this.timeAttackPaused) return
     this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
     if (this.timeAttackCountdownMs > 0) {
+      this.timeAttackLaunchTiming.observe(this.input.throttle > 0, this.timeAttackCountdownMs)
       this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
       if (this.timeAttackCountdownMs === 0) {
-        if (this.timeAttackLaunchArmed && this.input.throttle > 0) this.triggerLaunchBoost()
-        this.timeAttackLaunchArmed = false
+        if (this.timeAttackLaunchTiming.begin()) this.triggerLaunchBoost()
         this.audio.startEngine()
         this.hooks.timeAttackStart()
       }
       return
     }
+    if (this.timeAttackLaunchTiming.advance(this.input.throttle > 0, seconds * 1000)) this.triggerLaunchBoost()
     const wall = this.own.step(seconds, this.input, this.track, this.rules!.car, this.activeTimeAttackShortcut ?? this.track.id)
     this.updateWrongWay(seconds, this.activeTimeAttackShortcut ?? this.track.id)
     this.steerVisual += (this.input.steer - this.steerVisual) * Math.min(1, seconds * 12)
@@ -600,14 +608,9 @@ export class Game {
     if (next !== 0) return
     if (!this.timeAttackStartCrossed) {
       this.timeAttackStartCrossed = true
-      this.timeAttackLapStartedMs = this.timeAttackElapsedMs
       return
     }
-    const lapMs = this.timeAttackElapsedMs - this.timeAttackLapStartedMs
-    if (lapMs > 0) {
-      this.hooks.timeAttackLap(lapMs)
-      this.audio.play('lap')
-    }
+    this.audio.play('lap')
     this.progress.lap += 1
     if (this.progress.lap >= this.track.laps) {
       this.timeAttackFinished = true
@@ -617,14 +620,13 @@ export class Game {
       this.hooks.timeAttackFinish(this.finalTime)
       return
     }
-    this.timeAttackLapStartedMs = this.timeAttackElapsedMs
   }
 
   private triggerLaunchBoost(): void {
     this.own.activateLaunchBoost()
     this.hooks.launchBoost()
-    this.onlineLaunchWindowMs = 0
-    this.timeAttackLaunchArmed = false
+    this.onlineLaunchTiming.clear()
+    this.timeAttackLaunchTiming.clear()
   }
 
   private placeAll(): void {

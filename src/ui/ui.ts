@@ -5,6 +5,7 @@ import type { Quality, SaveData, SaveStore } from '../engine/save'
 import { SEAT_COLORS } from '../game/carView'
 import { MAX_BOOST_SLOTS } from '../game/localCar'
 import type { Track } from '../game/track'
+import { readBestTotal } from '../game/timeAttackRecord'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, writeVehiclePreference, type VehicleId } from '../game/vehicles'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
@@ -45,7 +46,7 @@ export type HudView = {
   laps: number
   place: number
   timeMs: number
-  bestLapMs: number
+  bestTotalMs: number
   driftCharge: number
   boostCharge: number
   boostSlots: number
@@ -182,14 +183,18 @@ export class Ui {
     this.copiedUntil = performance.now() + 1500
   }
 
-  showTimeAttackResults(trackId: string, totalMs: number, bestLapMs: number): void {
+  showTimeAttackResults(trackId: string, totalMs: number, bestTotalMs: number): void {
     const track = this.tracks.find(item => item.id === trackId) ?? this.tracks[0]
     this.selectedTrackId = track.id
     this.q('.result-track').textContent = track.name
     this.q('.result-stars').textContent = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
     this.set('result-total', formatTime(totalMs))
-    this.set('result-best', bestLapMs > 0 ? formatTime(bestLapMs) : this.i18n.t('hud.noBest'))
+    this.set('result-best', bestTotalMs > 0 ? formatTime(bestTotalMs) : this.i18n.t('hud.noBest'))
     this.show('results')
+  }
+
+  refreshTrackRecords(): void {
+    this.renderTrackOptions()
   }
 
   // ─── HUD ────────────────────────────────────────────────────────────────
@@ -295,7 +300,7 @@ export class Ui {
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
     this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
-    this.set('best', timeAttack ? t('hud.best', { time: view.bestLapMs > 0 ? formatTime(view.bestLapMs) : t('hud.noBest') }) : '')
+    this.set('best', timeAttack ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
     this.q<HTMLElement>('.hud-drift').dataset.state = driftState
     this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
@@ -584,7 +589,7 @@ export class Ui {
     for (const el of this.root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]')) el.placeholder = this.i18n.t(el.dataset.i18nPlaceholder!)
     this.renderPrompts()
     this.renderHint()
-    this.renderTrackMeta()
+    this.renderTrackOptions()
     this.renderVehicleOptions()
     this.hudCache.clear()
     document.title = this.i18n.t('game.title')
@@ -602,7 +607,11 @@ export class Ui {
     select.replaceChildren(...this.tracks.map(track => {
       const option = document.createElement('option')
       option.value = track.id
-      option.textContent = track.name
+      const bestTotalMs = readBestTotal(track.id)
+      const bestLabel = bestTotalMs > 0
+        ? this.i18n.t('menu.track.best', { time: formatTime(bestTotalMs) })
+        : this.i18n.t('menu.track.noBest')
+      option.textContent = `${track.name} · ${bestLabel}`
       return option
     }))
     select.value = this.selectedTrackId
@@ -633,6 +642,29 @@ export class Ui {
     this.q('.track-stars').textContent = stars
     this.q('.track-stars').setAttribute('aria-label', this.i18n.t('menu.track.stars', { difficulty: track.difficulty }))
     this.q('.track-difficulty').textContent = `${track.difficulty}/5`
+    const bestTotalMs = readBestTotal(track.id)
+    const bestLabel = bestTotalMs > 0
+      ? this.i18n.t('menu.track.best', { time: formatTime(bestTotalMs) })
+      : this.i18n.t('menu.track.noBest')
+    this.q('.track-best').textContent = bestLabel
+    this.renderTrackRecordBoard()
+  }
+
+  private renderTrackRecordBoard(): void {
+    for (const list of this.qa<HTMLUListElement>('.track-record-list')) {
+      list.replaceChildren(...this.tracks.map(track => {
+        const item = document.createElement('li')
+        item.dataset.trackId = track.id
+        item.classList.toggle('is-current', track.id === this.selectedTrackId)
+        const name = document.createElement('span')
+        name.textContent = track.name
+        const time = document.createElement('b')
+        const totalMs = readBestTotal(track.id)
+        time.textContent = totalMs > 0 ? formatTime(totalMs) : this.i18n.t('menu.track.noBest')
+        item.append(name, time)
+        return item
+      }))
+    }
   }
 
   /** Update a HUD text slot only when it changed. Values are plain text, never HTML. */
@@ -691,10 +723,14 @@ export class Ui {
     <div class="track-picker">
       <label for="track-select" data-i18n="menu.track"></label>
       <select data-nav class="track-select" id="track-select" aria-label="타임어택 코스"></select>
-      <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span></div>
+      <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span><span class="track-best"></span></div>
     </div>
     <p class="title-note" data-i18n="menu.note"></p>
   </div>
+  <section class="track-record-board title-record-board" aria-labelledby="title-track-records-heading">
+    <h2 id="title-track-records-heading" data-i18n="menu.track.records"></h2>
+    <ul class="track-record-list"></ul>
+  </section>
   <footer class="bottom-bar"><div class="prompts"></div><small data-i18n="credits.fonts"></small></footer>
 </section>
 
@@ -706,8 +742,12 @@ export class Ui {
     <p class="result-stars"></p>
     <div class="result-times">
       <div><span data-i18n="result.total"></span><b data-slot="result-total"></b></div>
-      <div><span data-i18n="result.bestLap"></span><b data-slot="result-best"></b></div>
+      <div><span data-i18n="result.bestTotal"></span><b data-slot="result-best"></b></div>
     </div>
+    <section class="track-record-board result-record-board" aria-labelledby="result-track-records-heading">
+      <h2 id="result-track-records-heading" data-i18n="menu.track.records"></h2>
+      <ul class="track-record-list result-record-list"></ul>
+    </section>
     <nav class="menu menu-row">
       <button data-nav class="btn btn-primary" data-action="retry"><span data-i18n="result.retry"></span></button>
       <button data-nav class="btn" data-action="leave"><span data-i18n="menu.back"></span></button>
