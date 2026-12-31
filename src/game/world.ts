@@ -1,11 +1,11 @@
 import * as THREE from 'three'
 import { GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
 import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
-import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js'
-import { assetUrl } from '../engine/assets'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { ColorGrade } from '../engine/renderer'
+import { Atmosphere, SUN_AZIMUTH, sunlightColor, type SkyLook } from './atmosphere'
 import { SEA_LEVEL, Terrain, fbm, type TerrainStyle } from './terrain'
-import { SurfaceLibrary, facadeMaterial, groundMaterial, roadMaterial, rockMaterial, type GroundLook } from './surfaces'
+import { SurfaceLibrary, facadeMaterial, groundMaterial, railMaterial as steelRail, roadMaterial, rockMaterial, tintTo, type GroundLook } from './surfaces'
 import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, palmGeometry, pineGeometry, placed, scatter, seededRandom, slopeAt, type Spot } from './scenery'
 
 type TrackPalette = {
@@ -14,7 +14,7 @@ type TrackPalette = {
 }
 
 const TRACK_PALETTES: Record<string, TrackPalette> = {
-  'sunset-coast': { skyTop: '#183b63', skyMid: '#f17b62', skyLow: '#ffd394', fog: '#db8b78', ground: '#c8a66e', speckle: '#ead29a', hemiSky: '#ffd6b4', hemiGround: '#72594b', sun: '#ffe0a2', sunIntensity: 2.3 },
+  'sunset-coast': { skyTop: '#183b63', skyMid: '#f17b62', skyLow: '#ffd394', fog: '#db8b78', ground: '#c8a66e', speckle: '#ead29a', hemiSky: '#c3c8ea', hemiGround: '#72594b', sun: '#ffe0a2', sunIntensity: 2.3 },
   'neon-jetty': { skyTop: '#050817', skyMid: '#142b59', skyLow: '#573a86', fog: '#18254a', ground: '#19283d', speckle: '#38506c', hemiSky: '#91a9ff', hemiGround: '#111a30', sun: '#9bb4ff', sunIntensity: 1.45 },
   'harbor-tech-loop': { skyTop: '#0c2132', skyMid: '#6f9bab', skyLow: '#ffd1a0', fog: '#a3afb1', ground: '#53645f', speckle: '#788681', hemiSky: '#d9efff', hemiGround: '#36423f', sun: '#ffe2b8', sunIntensity: 2.35 },
   'canyon-switchback': { skyTop: '#3c3441', skyMid: '#d88b58', skyLow: '#f3c17e', fog: '#bf7751', ground: '#9a603f', speckle: '#cf9160', hemiSky: '#ffd3a0', hemiGround: '#593c31', sun: '#ffe0a5', sunIntensity: 2.5 },
@@ -25,14 +25,13 @@ function paletteFor(trackId: string): TrackPalette {
   return TRACK_PALETTES[trackId] ?? TRACK_PALETTES['harbor-tech-loop']
 }
 
-/** 하늘 이미지는 모두 해가 이 방위에 오도록 돌려 두었다. 바다도 이쪽에 둬 물에 햇빛이 비친다. */
-const SUN_AZIMUTH = 0.5718
+/** 바다를 해 쪽에 둬 물에 햇빛이 비친다. */
 const SUN_SIDE = { x: Math.cos(SUN_AZIMUTH), z: Math.sin(SUN_AZIMUTH) }
 
 type TrackLook = {
-  /** 조명으로 쓰는 해의 높이(도). 낮을수록 그림자가 길다. */
-  sunElevation: number
-  skyTint: string; skyGain: number
+  sky: SkyLook
+  /** 그림자가 지나치게 길어지지 않도록 조명만 해보다 높게 둘 때 쓴다. */
+  sunElevation?: number
   fogDensity: number; environment: number; hemisphere: number
   road: string; wetness: number
   terrain: TerrainStyle
@@ -42,40 +41,40 @@ type TrackLook = {
 
 const TRACK_LOOKS: Record<string, TrackLook> = {
   'sunset-coast': {
-    sunElevation: 19, skyTint: '#ffd9c0', skyGain: 1.15, fogDensity: 0.0017, environment: 0.75, hemisphere: 0.35, road: '#4a4644', wetness: 0,
-    terrain: { hills: 13, mountains: 85, terrace: 0, sea: SUN_SIDE },
+    sunElevation: 11, sky: { elevation: 4.5, haze: 0.006, gain: 0.36, tint: '#ffe6ee', cover: 0.46, density: 5, cloudBase: 2.2, cloudDepth: 1.6 },
+    fogDensity: 0.0017, environment: 0.75, hemisphere: 1.1, road: '#4a4a4d', wetness: 0,
+    terrain: { hills: 13, mountains: 85, terrace: 0, erosion: 0.9, sea: SUN_SIDE },
     ground: { base: 'sand', baseColor: '#c2a274', baseScale: 5, second: 'drygrass', secondColor: '#867d4c', secondScale: 9, secondAmount: 0.5, rock: 'rock', rockColor: '#a07a5c', rockScale: 14, rockSlope: 0.2, strata: 0.3 },
-    grade: { shadows: [0.98, 0.98, 1.05], highlights: [1.06, 1.0, 0.92], saturation: 1.1, contrast: 1.06, vignette: 0.24 },
+    grade: { shadows: [0.98, 0.98, 1.05], highlights: [1.02, 1.0, 0.97], saturation: 0.98, contrast: 1.06, vignette: 0.24 },
   },
   'neon-jetty': {
-    sunElevation: 38, skyTint: '#34416e', skyGain: 0.5, fogDensity: 0.0021, environment: 0.3, hemisphere: 0.5, road: '#33363d', wetness: 0.85,
-    terrain: { hills: 1.5, mountains: 5, terrace: 0, sea: SUN_SIDE },
+    sky: { elevation: 32, haze: 0.006, gain: 0.06, tint: '#d9d4ff', cover: 0.42, density: 5, cloudBase: 2, cloudDepth: 1.4, night: true },
+    fogDensity: 0.0021, environment: 1.6, hemisphere: 0.9, road: '#33363d', wetness: 0.85,
+    terrain: { hills: 1.5, mountains: 5, terrace: 0, erosion: 0, sea: SUN_SIDE },
     ground: { base: 'concrete', baseColor: '#4d5056', baseScale: 7, second: 'asphalt', secondColor: '#33363c', secondScale: 6, secondAmount: 0.5, rock: 'concrete', rockColor: '#4a505c', rockScale: 9, rockSlope: 0.4, strata: 0 },
     grade: { shadows: [0.98, 1.0, 1.06], highlights: [1.03, 0.98, 1.05], saturation: 1.04, contrast: 1.08, vignette: 0.32 },
   },
   'harbor-tech-loop': {
-    sunElevation: 46, skyTint: '#ffffff', skyGain: 1.0, fogDensity: 0.0014, environment: 0.8, hemisphere: 0.35, road: '#45484c', wetness: 0.12,
-    terrain: { hills: 2.5, mountains: 26, terrace: 0, sea: SUN_SIDE },
+    sky: { elevation: 46, haze: 0.003, gain: 0.24, tint: '#ffffff', cover: 0.41, density: 7, cloudBase: 1.4, cloudDepth: 2 },
+    fogDensity: 0.0014, environment: 0.8, hemisphere: 0.35, road: '#45484c', wetness: 0.12,
+    terrain: { hills: 2.5, mountains: 26, terrace: 0, erosion: 0.5, sea: SUN_SIDE },
     ground: { base: 'concrete', baseColor: '#7f7f78', baseScale: 8, second: 'grass', secondColor: '#66703f', secondScale: 6, secondAmount: 0.6, rock: 'rock', rockColor: '#7d776c', rockScale: 12, rockSlope: 0.25, strata: 0 },
     grade: { shadows: [0.96, 1.0, 1.04], highlights: [1.03, 1.01, 0.96], saturation: 1.08, contrast: 1.06, vignette: 0.2 },
   },
   'canyon-switchback': {
-    sunElevation: 27, skyTint: '#ffd9b4', skyGain: 1.1, fogDensity: 0.0014, environment: 0.7, hemisphere: 0.35, road: '#4b4541', wetness: 0,
-    terrain: { hills: 26, mountains: 120, terrace: 0.85 },
+    sky: { elevation: 24, haze: 0.007, gain: 0.25, tint: '#fff3e4', cover: 0.36, density: 6, cloudBase: 2.2, cloudDepth: 1.8 },
+    fogDensity: 0.0014, environment: 0.7, hemisphere: 0.35, road: '#4b4541', wetness: 0,
+    terrain: { hills: 26, mountains: 120, terrace: 0.7, erosion: 1 },
     ground: { base: 'redground', baseColor: '#b0704a', baseScale: 6, second: 'drygrass', secondColor: '#b39064', secondScale: 7, secondAmount: 0.42, rock: 'cliff', rockColor: '#b06a42', rockScale: 22, rockSlope: 0.16, strata: 0.9 },
     grade: { shadows: [1.0, 0.98, 1.03], highlights: [1.05, 1.0, 0.93], saturation: 1.08, contrast: 1.08, vignette: 0.24 },
   },
   'glacier-crown': {
-    sunElevation: 25, skyTint: '#f2f8ff', skyGain: 1.05, fogDensity: 0.0016, environment: 0.7, hemisphere: 0.3, road: '#454a51', wetness: 0.1,
-    terrain: { hills: 20, mountains: 150, terrace: 0 },
+    sky: { elevation: 22, haze: 0.003, gain: 0.23, tint: '#f6faff', cover: 0.42, density: 6, cloudBase: 1.8, cloudDepth: 1.6 },
+    fogDensity: 0.0016, environment: 0.7, hemisphere: 0.3, road: '#454a51', wetness: 0.1,
+    terrain: { hills: 20, mountains: 150, terrace: 0, erosion: 1.1 },
     ground: { base: 'snow', baseColor: '#dfe7ee', baseScale: 7, second: 'snow', secondColor: '#cfdbe6', secondScale: 17, secondAmount: 0.5, rock: 'rock', rockColor: '#6d7378', rockScale: 18, rockSlope: 0.24, strata: 0.5 },
     grade: { shadows: [0.94, 0.99, 1.08], highlights: [1.03, 1.0, 0.97], saturation: 1.05, contrast: 1.07, vignette: 0.2 },
   },
-}
-
-/** 하늘 이미지에서 잰 지평선 색. 안개를 같은 색으로 맞춰 먼 산이 하늘에 자연스럽게 녹는다. */
-const SKY_HORIZONS: Record<string, string> = {
-  'sunset-coast': '#d9a183', 'neon-jetty': '#cdd7df', 'harbor-tech-loop': '#a5a9b4', 'canyon-switchback': '#c9b597', 'glacier-crown': '#c9d6de',
 }
 
 const PMREM_ENVIRONMENTS = new WeakMap<THREE.WebGLRenderer, Map<string, THREE.WebGLRenderTarget>>()
@@ -206,26 +205,6 @@ function reflectionEnvironment(trackId: string, palette: TrackPalette, renderer?
   } finally {
     source.dispose()
     generator?.dispose()
-  }
-}
-
-/** 실제 하늘 HDR을 받아 반사 환경맵을 바꾼다. 받기 전이나 실패하면 절차 생성 환경맵을 그대로 쓴다. */
-async function loadSkyEnvironment(trackId: string, renderer: THREE.WebGLRenderer): Promise<THREE.Texture | null> {
-  const key = `sky:${trackId}`
-  const cached = PMREM_ENVIRONMENTS.get(renderer)?.get(key)
-  if (cached) return cached.texture
-  try {
-    const source = await new HDRLoader().loadAsync(assetUrl(`textures/env-${trackId}.hdr`))
-    source.mapping = THREE.EquirectangularReflectionMapping
-    const generator = new THREE.PMREMGenerator(renderer)
-    const target = generator.fromEquirectangular(source)
-    source.dispose()
-    generator.dispose()
-    PMREM_ENVIRONMENTS.get(renderer)?.set(key, target)
-    return target.texture
-  } catch (error) {
-    console.warn(`[World] 하늘 환경맵을 불러오지 못했습니다: ${trackId}`, error)
-    return null
   }
 }
 
@@ -379,6 +358,24 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
   return geometry
 }
 
+/** 물결 단면 강판과 기둥으로 된 가드레일. 충돌선은 `offset` 그대로이고 강판만 도로 쪽으로 튀어나온다. */
+function guardRail(track: Track, offset: number, side: number, path: Pick<StripOptions, 'samples' | 'closed' | 'omitRanges'>, steel: THREE.Material, post: THREE.Material): THREE.Mesh[] {
+  const profile: [number, number][] = [[0.02, 0.36], [0.1, 0.43], [0.1, 0.52], [0.02, 0.62], [0.02, 0.68], [0.1, 0.78], [0.1, 0.87], [0.02, 0.94]]
+  const beam = mergeGeometries(profile.slice(1).map(([inset, height], index) => strip(track, {
+    ...path, from: offset - side * profile[index][0], to: offset - side * inset, yFrom: profile[index][1], yTo: height, uvLength: 6,
+  })))
+  const beamMesh = new THREE.Mesh(beam, steel)
+  beamMesh.castShadow = beamMesh.receiveShadow = true
+  const posts: THREE.Matrix4[] = []
+  const samples = path.samples ?? track.samples
+  for (let i = 0; i < samples.length; i += 4) {
+    const sample = samples[i]
+    if (path.omitRanges?.some(([start, end]) => sample.s >= start && sample.s <= end)) continue
+    posts.push(placed(sample.x + sample.rx * (offset + side * 0.08), sample.y + 0.2, sample.z + sample.rz * (offset + side * 0.08), Math.atan2(sample.tx, sample.tz), 0.12, 1.4, 0.16))
+  }
+  return [beamMesh, instances(new THREE.BoxGeometry(1, 1, 1), post, posts, true)]
+}
+
 /**
  * 급커브 안쪽에서는 도로 옆 띠가 같은 코스의 다른 구간 위로 접힌다. 그런 곳은 그 도로 안에 들어가므로
  * 빼야 벽이 길을 막지 않는다. 충돌 판정은 가장 가까운 중심선 기준이라 뺀 자리에는 원래 벽이 없다.
@@ -515,6 +512,7 @@ function pierOverlapsDriveableRoad(track: Track, x: number, z: number, height: n
 /** 그림자를 그리는 영역의 절반 폭(m). */
 const SHADOW_REACH = 78
 const anisotropyFor = (shadowMapSize: number) => (shadowMapSize >= 4096 ? 8 : 2)
+const skyDetailFor = (shadowMapSize: number) => (shadowMapSize >= 4096 ? 2 : shadowMapSize >= 2048 ? 1 : 0)
 
 /**
  * The whole visible circuit plus sky, ground, scenery and the sun. The track geometry is rebuilt
@@ -528,9 +526,9 @@ export class World {
   private readonly look: TrackLook
   private readonly library: SurfaceLibrary
   private readonly terrain: Terrain
+  private readonly atmosphere: Atmosphere
   private readonly waves: THREE.Texture[] = []
   private readonly sunOffset = new THREE.Vector3()
-  private disposed = false
   private readonly overpassDirection = new THREE.Vector3()
   private readonly overpassVisuals: { shortcut: TrackShortcut; materials: THREE.Material[] }[] = []
 
@@ -539,24 +537,26 @@ export class World {
     this.look = TRACK_LOOKS[track.id] ?? TRACK_LOOKS['harbor-tech-loop']
     this.library = new SurfaceLibrary(anisotropyFor(shadowMapSize))
     this.terrain = new Terrain(track, this.look.terrain)
-    const lookId = TRACK_LOOKS[track.id] ? track.id : 'harbor-tech-loop'
-    const skyColor = new THREE.Color(this.look.skyTint).multiplyScalar(this.look.skyGain)
-    const fog = new THREE.Color(SKY_HORIZONS[lookId]).multiply(skyColor)
+    const elevation = THREE.MathUtils.degToRad(this.look.sunElevation ?? this.look.sky.elevation)
+    this.sunOffset.set(SUN_SIDE.x * Math.cos(elevation), Math.sin(elevation), SUN_SIDE.z * Math.cos(elevation)).multiplyScalar(190)
+    const skyElevation = THREE.MathUtils.degToRad(this.look.sky.elevation)
+    const skySun = new THREE.Vector3(SUN_SIDE.x * Math.cos(skyElevation), Math.sin(skyElevation), SUN_SIDE.z * Math.cos(skyElevation))
+    this.atmosphere = new Atmosphere(this.look.sky, skySun, renderer, new THREE.Color(this.palette.ground).multiplyScalar(0.8))
+    this.atmosphere.setDetail(skyDetailFor(shadowMapSize))
+    const fog = this.atmosphere.horizon
     this.scene.background = fog.clone()
     this.scene.fog = new THREE.FogExp2(fog, this.look.fogDensity)
     this.scene.userData.grade = this.look.grade
     this.scene.environment = reflectionEnvironment(track.id, this.palette, renderer)
     this.scene.environmentIntensity = this.look.environment
-    if (renderer) {
-      void loadSkyEnvironment(lookId, renderer).then(environment => {
-        if (environment && !this.disposed) this.scene.environment = environment
-      })
+    this.atmosphere.onEnvironment = environment => {
+      this.scene.environment = environment
     }
     this.scene.add(new THREE.HemisphereLight(this.palette.hemiSky, this.palette.hemiGround, this.look.hemisphere))
-    const elevation = THREE.MathUtils.degToRad(this.look.sunElevation)
-    this.sunOffset.set(SUN_SIDE.x * Math.cos(elevation), Math.sin(elevation), SUN_SIDE.z * Math.cos(elevation)).multiplyScalar(190)
-
-    this.sun = new THREE.DirectionalLight(this.palette.sun, this.palette.sunIntensity * 1.35)
+    const sunColor = new THREE.Color(this.palette.sun)
+    // 낮은 해일수록 대기를 길게 지나 붉어진다.
+    if (!this.look.sky.night) sunColor.setRGB(...sunlightColor(this.look.sky.elevation, this.look.sky.haze), THREE.LinearSRGBColorSpace).lerp(new THREE.Color(this.palette.sun), 0.55)
+    this.sun = new THREE.DirectionalLight(sunColor, this.palette.sunIntensity * 1.5)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
     this.sun.shadow.radius = 2
@@ -569,7 +569,7 @@ export class World {
     this.sun.shadow.normalBias = 0.05
     this.scene.add(this.sun, this.sun.target)
 
-    this.scene.add(this.sky(lookId, skyColor))
+    this.scene.add(this.atmosphere.dome)
     if (this.look.terrain.sea) this.scene.add(this.water())
     this.scene.add(this.ground())
     this.scene.add(this.roadsideLights())
@@ -599,6 +599,9 @@ export class World {
     // Kerbs: alternating coral and off-white blocks, slightly raised.
     const red = new THREE.Color('#e8455f')
     const white = new THREE.Color('#eef1f6')
+    // 색은 정점에서, 콘크리트 결과 깨진 자국은 텍스처에서 온다.
+    const kerbMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.library.load('concrete-color#kerb', '#5a5a53', true), normalMap: this.library.load('concrete-normal#kerb', '#8080ff', false), roughness: 0.88, color: tintTo('#ffffff', 'concrete') })
+    for (const texture of [kerbMaterial.map!, kerbMaterial.normalMap!]) texture.repeat.set(0.4, 2.4)
     for (const side of [-1, 1]) {
       const runoffColor = track.id === 'glacier-crown' ? '#7fabbc'
         : track.id === 'canyon-switchback' ? '#bd8054'
@@ -619,20 +622,22 @@ export class World {
         color: (sample) => (Math.floor(sample.s / 4) % 2 ? white : red),
         omitRanges: [...joinGaps.mainDetails.get(side)!, ...foldedRanges(track, side * (track.halfWidth + 0.65))],
       })
-      const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 })
+      const material = kerbMaterial
       const mesh = new THREE.Mesh(geometry, material)
       mesh.receiveShadow = true
       this.scene.add(mesh)
     }
 
     // Guard rails with a glowing top edge.
-    const railMaterial = new THREE.MeshStandardMaterial({ color: '#1b2233', roughness: 0.55, metalness: 0.35, side: THREE.DoubleSide })
+    const railColor = track.id === 'neon-jetty' ? '#8d98ad' : '#b9bec4'
+    const railMaterial = steelRail(this.library, railColor)
+    const postMaterial = new THREE.MeshStandardMaterial({ color: '#6b7178', roughness: 0.6, metalness: 0.6 })
     const glowMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false, side: THREE.DoubleSide })
     for (const side of [-1, 1]) {
       const offset = side * (track.halfWidth + GUARDRAIL_OFFSET)
       const omitRanges = [...joinGaps.mainRails.get(side)!, ...foldedRanges(track, offset)]
-      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6, omitRanges }), railMaterial))
-      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6, omitRanges }), glowMaterial))
+      this.scene.add(...guardRail(track, offset, side, { omitRanges }, railMaterial, postMaterial))
+      this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.97, yTo: 1.03, uvLength: 6, omitRanges }), glowMaterial))
     }
 
     const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
@@ -673,9 +678,10 @@ export class World {
         }
       }
       const branchEdgeMaterial = raised ? shortcutEdge.clone() : shortcutEdge
-      const branchRailMaterial = raised ? railMaterial.clone() : railMaterial
+      const branchRailMaterial = raised ? steelRail(this.library, railColor) : railMaterial
+      const branchPostMaterial = raised ? postMaterial.clone() : postMaterial
       const branchGlowMaterial = raised ? glowMaterial.clone() : glowMaterial
-      if (raised) occlusionMaterials.push(branchEdgeMaterial, branchRailMaterial, branchGlowMaterial)
+      if (raised) occlusionMaterials.push(branchEdgeMaterial, branchRailMaterial, branchPostMaterial, branchGlowMaterial)
       for (const side of [-1, 1]) {
         this.scene.add(new THREE.Mesh(strip(track, {
           ...openPath,
@@ -685,11 +691,9 @@ export class World {
         }), branchEdgeMaterial))
         const railGaps = joinGaps.branchRails.get(shortcut.id)?.get(side)
         const offset = side * (branchHalfWidth + GUARDRAIL_OFFSET)
+        this.scene.add(...guardRail(track, offset, side, { ...openPath, omitRanges: railGaps }, branchRailMaterial, branchPostMaterial))
         this.scene.add(new THREE.Mesh(strip(track, {
-          ...openPath, from: offset, to: offset, yFrom: 0.12, yTo: 1.05, uvLength: 6, omitRanges: railGaps,
-        }), branchRailMaterial))
-        this.scene.add(new THREE.Mesh(strip(track, {
-          ...openPath, from: offset, to: offset, yFrom: 1.05, yTo: 1.13, uvLength: 6, omitRanges: railGaps,
+          ...openPath, from: offset, to: offset, yFrom: 0.97, yTo: 1.03, uvLength: 6, omitRanges: railGaps,
         }), branchGlowMaterial))
       }
       this.scene.add(this.guideArrows(shortcut.samples, shortcut.width, 24, '#39e6f2'))
@@ -740,7 +744,7 @@ export class World {
     for (const material of materials) material.dispose()
     for (const texture of textures) texture.dispose()
     this.library.dispose()
-    this.disposed = true
+    this.atmosphere.dispose()
     this.sun.dispose()
     this.scene.clear()
   }
@@ -750,6 +754,7 @@ export class World {
     shadow.map?.dispose()
     shadow.map = null
     shadow.mapSize.set(shadowMapSize, shadowMapSize)
+    this.atmosphere.setDetail(skyDetailFor(shadowMapSize))
     this.library.setAnisotropy(anisotropyFor(shadowMapSize))
     // Shadow support is compiled into shaders: recompile after toggling shadows at runtime.
     this.scene.traverse(object => {
@@ -819,6 +824,7 @@ export class World {
     this.sun.target.position.set(x, y, z)
     this.sun.position.copy(this.sun.target.position).add(this.sunOffset)
     this.sun.target.updateMatrixWorld()
+    this.atmosphere.update()
     const seconds = performance.now() / 1000
     this.waves.forEach((wave, index) => wave.offset.set(seconds * (0.006 + index * 0.003), seconds * 0.009))
   }
@@ -868,43 +874,6 @@ export class World {
     poles.receiveShadow = lamps.receiveShadow = false
     group.add(poles, lamps)
     return group
-  }
-
-  /** 실사 하늘 돔. 카메라를 따라다니며 깊이는 항상 가장 멀다. */
-  private sky(lookId: string, tint: THREE.Color): THREE.Mesh {
-    const map = this.library.load(`sky-${lookId}`, SKY_HORIZONS[lookId], true)
-    map.wrapT = THREE.ClampToEdgeWrapping
-    const material = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: { uMap: { value: map }, uTint: { value: tint } },
-      vertexShader: /* glsl */`
-        varying vec3 vDirection;
-        void main() {
-          vDirection = position;
-          vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
-          gl_Position = clip.xyww;
-        }`,
-      fragmentShader: /* glsl */`
-        uniform sampler2D uMap; uniform vec3 uTint; varying vec3 vDirection;
-        void main() {
-          vec3 d = normalize(vDirection);
-          float u = atan(d.z, d.x) / 6.2831853 + 0.5;
-          // 이미지는 천정부터 지평선 아래 8도까지만 담고 있다.
-          float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265 * 180.0 / 98.0;
-          // u가 한 바퀴 도는 경계에서 밉맵이 튀지 않도록 가장 선명한 단계를 직접 읽는다.
-          vec3 color = textureLod(uMap, vec2(u, 1.0 - min(v, 0.999)), 0.0).rgb;
-          gl_FragColor = vec4(color * uTint * (1.0 + smoothstep(0.86, 1.0, max(color.r, max(color.g, color.b))) * 0.45), 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    })
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), material)
-    mesh.frustumCulled = false
-    // 불투명 물체 뒤에 그려 가려진 하늘 픽셀을 계산하지 않는다.
-    mesh.renderOrder = 3
-    return mesh
   }
 
   /** 도로 높이를 따라 이어지는 지형 메시. */

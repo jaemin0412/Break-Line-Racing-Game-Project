@@ -128,13 +128,15 @@ function leafCanvas(width: number, height: number, draw: (g: CanvasRenderingCont
   return texture
 }
 
-function cardMaterial(map: THREE.Texture, color = '#ffffff'): THREE.MeshStandardMaterial {
+function cardMaterial(map: THREE.Texture, color = '#ffffff', upright = false): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({ map, color, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.9 })
   // 투명한 부분의 검은색이 가장자리로 번지지 않도록 미리 곱한 알파를 나눠 되돌린다.
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb /= pow(max(diffuseColor.a, 0.1), 2.2);')
+    // 양면 재질은 뒷면 법선을 뒤집어 풀의 절반이 검게 보인다. 풀은 어느 쪽에서 봐도 위를 향한 법선을 쓴다.
+    if (upright) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', 'normal = normalize(vNormal);')
   }
-  material.customProgramCacheKey = () => 'leaf-card'
+  material.customProgramCacheKey = () => (upright ? 'leaf-card-up' : 'leaf-card')
   return material
 }
 
@@ -157,7 +159,7 @@ export function grassTuft(tones: readonly string[], random: () => number): { geo
   const geometry = mergeGeometries(cards)
   const normal = geometry.getAttribute('normal')
   for (let i = 0; i < normal.count; i += 1) normal.setXYZ(i, 0, 1, 0)
-  return { geometry, material: cardMaterial(map, '#a8a8a0') }
+  return { geometry, material: cardMaterial(map, '#b4b4aa', true) }
 }
 
 /** 처진 잎이 달린 야자수. 줄기와 잎을 따로 돌려준다. 높이는 1m 줄기 기준이 아니라 실제 7m다. */

@@ -3,7 +3,7 @@ import { DEFAULT_TRACK, Track } from '../src/game/track'
 import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 import { SEA_LEVEL, Terrain, type TerrainStyle } from '../src/game/terrain'
 
-const STYLE: TerrainStyle = { hills: 26, mountains: 120, terrace: 0.85, sea: { x: 0.841, z: 0.541 } }
+const STYLE: TerrainStyle = { hills: 26, mountains: 120, terrace: 0.85, erosion: 1, sea: { x: 0.841, z: 0.541 } }
 
 describe('terrain', () => {
   for (const data of [DEFAULT_TRACK, ...TIME_ATTACK_TRACKS]) {

@@ -592,6 +592,7 @@ export class Game {
       this.audio.setBoost(this.role !== 'spectator' && this.own.boostRemaining > 0)
       if (state) this.countdownBeep(state)
     }
+    this.world.scene.userData.motion = { enabled: !this.reducedMotion && this.mode !== 'attract', movers: SEATS.map(seat => this.views[seat].root) }
     this.renderer.render(this.world.scene, this.cam.camera)
   }
 
