@@ -1,7 +1,7 @@
 export type RecordStorage = Pick<Storage, 'getItem' | 'setItem'>
 
 /** Per-course full three-lap run record; 랩 수가 달랐던 예전 기록과 섞이지 않게 키에 랩 수를 넣는다. */
-export const bestTotalStorageKey = (trackId: string): string => `brakeline.timeAttack.${trackId}.3lap.bestTotalMs`
+export const bestTotalStorageKey = (trackId: string): string => `brakeline.timeAttack.${trackId}.3lap.v2.bestTotalMs`
 
 export function parseBestTotal(raw: string | null): number {
   if (raw === null) return 0
@@ -25,7 +25,7 @@ export function readBestTotal(trackId: string, storage: RecordStorage | undefine
   }
 }
 
-export const bestSplitsStorageKey = (trackId: string): string => `brakeline.timeAttack.${trackId}.3lap.bestSplits`
+export const bestSplitsStorageKey = (trackId: string): string => `brakeline.timeAttack.${trackId}.3lap.v2.bestSplits`
 
 /** 최고 기록 때 체크포인트마다 지난 시간(ms). 저장된 최고 기록과 맞지 않으면 비교하지 않도록 빈 배열을 준다. */
 export function readBestSplits(trackId: string, storage: RecordStorage | undefined = availableStorage()): number[] {

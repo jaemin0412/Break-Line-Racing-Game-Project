@@ -67,6 +67,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | `server/accounts.mjs`, `db.mjs`, `mail.mjs` | 회원 API, MySQL 연결과 마이그레이션, 메일 발송 |
 | `server/track.mjs` | 클라이언트와 같은 Catmull-Rom 샘플링 (심판용) |
 | `shared/track.json` | 트랙 제어점·폭·랩·체크포인트 수 (클라이언트 번들 + 서버 읽기) |
+| `scripts/build-tracks.mjs` | 코스 설계(코너 위치와 반지름, 높이, 지름길). 고친 뒤 `node scripts/build-tracks.mjs`를 실행하면 위 트랙 JSON과 `shared/bonus-tracks.json`이 다시 만들어진다 |
 | `shared/rules.json` | 차량·충돌 수치·카운트다운·경주 제한 시간 |
 | `src/net/protocol.ts` | `brakeline-v2` 메시지 타입과 엄격한 디코더 |
 | `src/net/connection.ts` | bootstrap 조회, 소켓 수명, 재시도 |
