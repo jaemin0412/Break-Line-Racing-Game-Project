@@ -540,7 +540,7 @@ function originAllowed(request) {
   return allowedOrigins.has(origin);
 }
 const database = new Database(databaseConfig());
-const accounts = new Accounts(database, { mailer: createMailer(), operator: { name: process.env.OPERATOR_NAME, contact: process.env.OPERATOR_CONTACT }, starters: [...VEHICLE_IDS], allowOrigin: originAllowed, trustProxy: process.env.TRUST_PROXY === '1', secureCookie: process.env.COOKIE_SECURE === '1' });
+const accounts = new Accounts(database, { mailer: createMailer(), operator: { name: process.env.OPERATOR_NAME, contact: process.env.OPERATOR_CONTACT }, allowOrigin: originAllowed, trustProxy: process.env.TRUST_PROXY === '1', secureCookie: process.env.COOKIE_SECURE === '1' });
 
 // 바탕화면 아이콘(scripts/desktop/launch.mjs)으로 켰을 때만 쓴다. 게임 창이 모두 닫히면 서버도 끈다.
 const LOCAL_SESSION = process.env.LOCAL_SESSION === '1';

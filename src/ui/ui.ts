@@ -13,6 +13,7 @@ import type { AiLevel } from '../game/aiLevels'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, type VehicleId } from '../game/vehicles'
 import type { DriverId } from '../game/drivers'
+import type { Wallet } from '../game/shop'
 import type { VehiclePaints } from '../game/paint'
 import { NO_SERVICE, type AccountState, type Leaderboard, type ServiceInfo } from '../net/account'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
@@ -51,6 +52,8 @@ export type UiActions = AccountActions & MemberActions & {
   replayControl(patch: ReplayPatch): void
   leaderboard(trackId: string): Promise<Leaderboard | null>
   vehicle(id: VehicleId): void
+  /** 코인으로 차를 산다. */
+  buy(id: VehicleId): Promise<void>
   /** 차체 색 변경. null이면 기본색. */
   paint(id: VehicleId, color: string | null): void
   driver(id: DriverId): void
@@ -212,6 +215,7 @@ export class Ui {
     initialVehicleId: VehicleId,
     initialPaints: VehiclePaints,
     initialDriver: DriverId,
+    initialWallet: Wallet,
   ) {
     this.root = document.getElementById('ui')!
     this.selectedVehicleId = initialVehicleId
@@ -219,7 +223,7 @@ export class Ui {
     try { savedTrack = localStorage.getItem('brakeline.timeAttackTrack') } catch {}
     this.selectedTrackId = tracks.some(track => track.id === savedTrack) ? savedTrack! : tracks[0].id
     this.root.innerHTML = this.template()
-    this.garage = new GaragePanel(this.root, i18n, initialVehicleId, initialPaints, initialDriver)
+    this.garage = new GaragePanel(this.root, i18n, initialVehicleId, initialPaints, initialDriver, initialWallet)
     this.account = new AccountPanel(this.root, i18n, actions, () => {
       this.back()
       if (this.emailPending) this.openMember()
@@ -231,6 +235,7 @@ export class Ui {
     this.touch = new TouchControls(this.root, input)
     this.renderTrackRecordBoard()
     this.renderVehicle()
+    this.renderCoins(initialWallet)
     this.q<HTMLSelectElement>('.course-select').replaceChildren(...courses.map(course => new Option(course.name, course.id)))
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
@@ -311,13 +316,28 @@ export class Ui {
 
   setAccount(state: AccountState): void {
     this.nickname = state.user?.nickname ?? null
-    this.garage.setOwner(this.nickname, state.user?.vehicles)
+    this.garage.setOwner(this.nickname)
     this.service = state.service
     this.emailPending = state.service.mail && Boolean(state.user?.pendingEmail)
     this.account.setState(state)
     this.member.setState(state)
     renderPrivacy(this.root, this.i18n, state.service)
     this.renderAccountBar()
+  }
+
+  setWallet(wallet: Wallet): void {
+    this.garage.setWallet(wallet)
+    this.renderCoins(wallet)
+  }
+
+  private renderCoins({ coins }: Wallet): void {
+    this.q('.title-coins b').textContent = coins.toLocaleString('ko-KR')
+  }
+
+  /** 결과 화면에 이번 경주로 얻은 코인을 보여 준다. */
+  setRunCoins(earned: number, balance: number): void {
+    const text = this.i18n.t('result.coins', { earned: earned.toLocaleString('ko-KR'), balance: balance.toLocaleString('ko-KR') })
+    for (const line of this.qa('.run-coins span')) line.textContent = text
   }
 
   /** 화면 위쪽에 잠깐 뜨는 안내. */
@@ -937,6 +957,11 @@ export class Ui {
         this.push('garage')
         break
       case 'garage-select':
+        if (this.garage.canBuy) {
+          this.garage.setBusy(true)
+          void this.actions.buy(this.garage.preview).finally(() => this.garage.setBusy(false))
+          break
+        }
         if (!this.garage.canSelect) break
         this.actions.vehicle(this.garage.preview)
         this.back()
@@ -1327,6 +1352,7 @@ export class Ui {
   </div>
   <div class="vehicle-card">
     <div class="vehicle-card-text"><span data-i18n="menu.vehicle"></span><b class="vehicle-name"></b></div>
+    <p class="title-coins"><i class="coin" aria-hidden="true"></i><span class="audio-sr-only" data-i18n="menu.coins"></span><b></b></p>
     <button data-nav class="btn" data-action="garage"><span data-i18n="garage.open"></span></button>
   </div>
   <div class="account-bar"></div>
@@ -1353,6 +1379,7 @@ ${REPLAY_TEMPLATE}
       <div><span data-i18n="result.bestTotal"></span><b data-slot="result-best"></b></div>
     </div>
     <ol class="result-laps"></ol>
+    <p class="run-coins"><i class="coin" aria-hidden="true"></i><span></span></p>
     <p class="result-server" role="status"></p>
     <table class="race-table result-standings">
       <thead><tr><th data-i18n="race.place"></th><th data-i18n="race.driver"></th><th data-i18n="race.vehicle"></th><th data-i18n="race.time"></th><th data-i18n="race.gap"></th><th data-i18n="race.bestLap"></th></tr></thead>
@@ -1412,6 +1439,7 @@ ${REPLAY_TEMPLATE}
       <thead><tr><th data-i18n="race.place"></th><th data-i18n="race.driver"></th><th data-i18n="race.vehicle"></th><th data-i18n="race.time"></th><th data-i18n="race.gap"></th><th data-i18n="race.bestLap"></th></tr></thead>
       <tbody></tbody>
     </table>
+    <p class="run-coins"><i class="coin" aria-hidden="true"></i><span></span></p>
   </section>
   <div class="hud-debug" aria-live="polite"></div>
   <div class="hud-intro"><small data-i18n="course.intro"></small><b data-slot="intro-name"></b><span><em data-slot="intro-stars"></em><i data-slot="intro-facts"></i></span><p data-slot="intro-skip"></p></div>

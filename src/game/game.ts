@@ -273,6 +273,11 @@ export class Game {
     return Math.hypot(this.own.vx, this.own.vz) * 3.6
   }
 
+  /** 출발한 뒤 내 차로 달리는 중인지. 멈춤, 완주, 관전 중에는 false. */
+  get racing(): boolean {
+    return this.ownsLiveCar()
+  }
+
   /** 끝낸 랩의 기록(ms). 재접속처럼 시작 시점을 모르는 랩은 0. */
   get lapTimesMs(): number[] {
     return Array.from(this.lapEnds, (end, i) => {

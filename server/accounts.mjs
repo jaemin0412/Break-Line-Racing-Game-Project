@@ -5,6 +5,10 @@ import { RECORD_COURSES, RECORD_VERSION, verifyRun } from './verifyRun.mjs';
 
 const LIMITS = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8'));
 export const DRIVER_IDS = JSON.parse(readFileSync(new URL('../shared/drivers.json', import.meta.url), 'utf8'));
+const SHOP = JSON.parse(readFileSync(new URL('../shared/shop.json', import.meta.url), 'utf8'));
+/** 모든 차량. 기본 차량 다음에 구입 순서로 놓는다. */
+const SHOP_ORDER = [SHOP.starter, ...SHOP.vehicles.map(vehicle => vehicle.id)];
+const SHOP_TOTAL = SHOP.vehicles.reduce((total, vehicle) => total + vehicle.price, 0);
 const NAME_TICKET_MS = 30_000;
 const COOKIE = 'brakeline_session';
 const SESSION_DAYS = 30;
@@ -88,6 +92,18 @@ export function readSignup(body) {
   return { username, nickname, password, email };
 }
 
+/**
+ * 비회원으로 모은 코인과 차량을 가입할 때 한 번 옮겨 온다. 브라우저가 보낸 값이라 진짜인지는 알 수 없고,
+ * 구입 순서를 건너뛴 차량과 전체 가격을 넘는 코인만 걸러 낸다.
+ */
+export function readGuestWallet(body) {
+  const claimed = Array.isArray(body.vehicles) ? body.vehicles : [];
+  const missing = SHOP.vehicles.findIndex(vehicle => !claimed.includes(vehicle.id));
+  const vehicles = SHOP_ORDER.slice(0, missing < 0 ? undefined : missing + 1);
+  const coins = Number.isSafeInteger(body.coins) && body.coins > 0 ? Math.min(body.coins, SHOP_TOTAL) : 0;
+  return { coins, vehicles };
+}
+
 /** 고정 시간 창 안의 시도 횟수를 센다. 동시에 들어온 요청도 세도록 검사와 동시에 차감한다. */
 class AttemptLimiter {
   constructor() { this.windows = new Map(); }
@@ -130,9 +146,9 @@ function sessionToken(request) {
  * DB가 꺼져 있어도 경주에는 영향을 주지 않는다.
  */
 export class Accounts {
-  /** `starters`는 가입하면 바로 받는 차량, `mailer`는 없으면 이메일 기능이 꺼진다. */
-  constructor(database, { starters, mailer = null, operator = {}, allowOrigin, trustProxy = false, secureCookie = false, now = Date.now }) {
-    Object.assign(this, { database, starters, mailer, allowOrigin, trustProxy, secureCookie, now });
+  /** `mailer`는 없으면 이메일 기능이 꺼진다. */
+  constructor(database, { mailer = null, operator = {}, allowOrigin, trustProxy = false, secureCookie = false, now = Date.now }) {
+    Object.assign(this, { database, mailer, allowOrigin, trustProxy, secureCookie, now });
     // 개인정보 안내에 보여 줄 운영자와 메일 위탁 업체.
     this.service = { mail: Boolean(mailer), mailProvider: mailer?.provider ?? '', operator: operator.name ?? '', contact: operator.contact ?? '' };
     this.limiter = new AttemptLimiter();
@@ -154,6 +170,8 @@ export class Accounts {
       'GET /api/records/ghost': this.recordGhost,
       'POST /api/records/start': this.startRun,
       'POST /api/records': this.submitRun,
+      'POST /api/play': this.addPlay,
+      'POST /api/garage/buy': this.buyVehicle,
       'PUT /api/garage/vehicle': this.selectVehicle,
       'PUT /api/garage/paint': this.paintVehicle,
       'PUT /api/garage/driver': this.selectDriver,
@@ -207,19 +225,22 @@ export class Accounts {
   async signup({ pool, request, body }) {
     const { username, nickname, password, email } = readSignup(body);
     this.limiter.take(`signup:${this.address(request)}`, MAX_SIGNUPS_PER_ADDRESS);
-    const vehicle = this.starters.includes(body.vehicle) ? body.vehicle : this.starters[0];
+    const wallet = readGuestWallet(body);
+    const vehicle = wallet.vehicles.includes(body.vehicle) ? body.vehicle : SHOP.starter;
     const driver = DRIVER_IDS.includes(body.driver) ? body.driver : DRIVER_IDS[0];
-    const paints = Object.fromEntries(this.starters.filter(id => isPaint(body.paints?.[id])).map(id => [id, body.paints[id]]));
+    const paints = Object.fromEntries(SHOP_ORDER.filter(id => isPaint(body.paints?.[id])).map(id => [id, body.paints[id]]));
     const hash = await hashPassword(password);
     const token = randomBytes(32).toString('base64url');
     let userId;
     try {
       await this.transaction(pool, async connection => {
         const [{ insertId }] = await connection.execute(
-          'INSERT INTO users (username, nickname, password_hash, selected_vehicle, selected_driver, privacy_version, privacy_confirmed_at, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())',
-          [username, nickname, hash, vehicle, driver, LIMITS.privacyVersion]);
+          'INSERT INTO users (username, nickname, password_hash, selected_vehicle, selected_driver, coins, privacy_version, privacy_confirmed_at, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())',
+          [username, nickname, hash, vehicle, driver, wallet.coins, LIMITS.privacyVersion]);
         userId = insertId;
-        await this.grant(connection, userId, this.starters, paints);
+        for (const id of SHOP_ORDER.filter(value => wallet.vehicles.includes(value) || paints[value])) {
+          await connection.execute('INSERT INTO user_vehicles (user_id, vehicle_id, owned, acquired_at, paint_color) VALUES (?, ?, ?, UTC_TIMESTAMP(), ?)', [userId, id, wallet.vehicles.includes(id), paints[id] ?? null]);
+        }
         await this.openSession(connection, userId, token);
       });
     } catch (error) {
@@ -269,6 +290,41 @@ export class Accounts {
     if (typeof body.vehicle !== 'string' || !user.vehicles.includes(body.vehicle)) throw new ApiError(403, 'vehicle_not_owned');
     await pool.execute('UPDATE users SET selected_vehicle = ? WHERE username = ?', [body.vehicle, user.username]);
     return { user: { ...user, selectedVehicle: body.vehicle } };
+  }
+
+  /**
+   * 달린 시간(초)을 코인으로 바꾼다. 실제로 달렸는지는 알 수 없지만, 마지막으로 바꾼 뒤 흐른 시간까지만
+   * 인정하므로 여러 창에서 동시에 달리거나 값을 꾸며도 시간보다 많이 받을 수 없다.
+   */
+  async addPlay({ pool, request, body }) {
+    const member = await this.member(pool, request);
+    if (!Number.isSafeInteger(body.seconds) || body.seconds < 1) throw new ApiError(400, 'invalid_request');
+    let coins = 0;
+    await this.transaction(pool, async connection => {
+      const [[row]] = await connection.execute('SELECT coins, play_clock_ms FROM users WHERE id = ? FOR UPDATE', [member.id]);
+      const now = this.now();
+      const from = Math.max(row.play_clock_ms, now - SHOP.maxReportSeconds * 1000);
+      const seconds = Math.max(0, Math.min(body.seconds, Math.floor((now - from) / 1000)));
+      coins = row.coins + seconds * SHOP.coinsPerSecond;
+      await connection.execute('UPDATE users SET coins = ?, play_clock_ms = ? WHERE id = ?', [coins, from + seconds * 1000, member.id]);
+    });
+    return { user: await this.currentUser(pool, request), data: { coins } };
+  }
+
+  /** 정해진 순서의 다음 차량만 살 수 있다. */
+  async buyVehicle({ pool, request, body }) {
+    const member = await this.member(pool, request);
+    await this.transaction(pool, async connection => {
+      // 회원 행을 잠가, 동시에 두 번 눌러도 한 번만 산다.
+      const [[{ coins }]] = await connection.execute('SELECT coins FROM users WHERE id = ? FOR UPDATE', [member.id]);
+      const [rows] = await connection.execute('SELECT vehicle_id FROM user_vehicles WHERE user_id = ? AND owned = 1', [member.id]);
+      const next = SHOP.vehicles.find(vehicle => !rows.some(row => row.vehicle_id === vehicle.id));
+      if (!next || next.id !== body.vehicle) throw new ApiError(409, 'not_next_vehicle');
+      if (coins < next.price) throw new ApiError(409, 'not_enough_coins');
+      await connection.execute('UPDATE users SET coins = coins - ? WHERE id = ?', [next.price, member.id]);
+      await connection.execute('INSERT INTO user_vehicles (user_id, vehicle_id, owned, acquired_at) VALUES (?, ?, 1, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE owned = 1, acquired_at = VALUES(acquired_at)', [member.id, next.id]);
+    });
+    return { user: await this.currentUser(pool, request) };
   }
 
   /** 드라이버는 모두에게 열려 있어 보유 목록 없이 고른 것만 저장한다. */
@@ -364,7 +420,8 @@ export class Accounts {
     this.runs.delete(body.ticket);
     const { totalMs, vehicle, path, splits } = body;
     const { course } = run;
-    const reason = this.now() - run.startedAt < totalMs * 0.99 ? 'clock' : verifyRun(course, vehicle, totalMs, path);
+    const { vehicles } = await this.currentUser(pool, request) ?? { vehicles: [] };
+    const reason = this.now() - run.startedAt < totalMs * 0.99 ? 'clock' : verifyRun(course, vehicle, totalMs, path) ?? (vehicles.includes(vehicle) ? null : 'vehicle-not-owned');
     if (reason) {
       console.warn(JSON.stringify({ status: 'record-rejected', course: course.id, reason }));
       throw new ApiError(422, 'record_rejected');
@@ -556,20 +613,15 @@ export class Accounts {
 
   async userByToken(pool, token) {
     const [[row]] = await pool.execute(
-      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, u.selected_driver, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
+      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, u.selected_driver, u.coins, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
       [sha256(token)]);
     if (!row) return null;
-    const [owned] = await pool.execute('SELECT vehicle_id, paint_color FROM user_vehicles WHERE user_id = ?', [row.id]);
-    const vehicles = owned.map(item => item.vehicle_id);
-    const paints = Object.fromEntries(owned.filter(item => item.paint_color).map(item => [item.vehicle_id, item.paint_color]));
-    // 가입한 뒤에 기본 차량이 늘어나면 기존 회원에게도 준다.
-    const missing = this.starters.filter(id => !vehicles.includes(id));
-    if (missing.length) await this.grant(pool, row.id, missing);
-    return { username: row.username, nickname: row.nickname, email: row.email, pendingEmail: row.pending_email, selectedVehicle: row.selected_vehicle, selectedDriver: row.selected_driver, vehicles: [...vehicles, ...missing], paints };
-  }
-
-  async grant(connection, userId, vehicles, paints = {}) {
-    for (const vehicle of vehicles) await connection.execute('INSERT IGNORE INTO user_vehicles (user_id, vehicle_id, acquired_at, paint_color) VALUES (?, ?, UTC_TIMESTAMP(), ?)', [userId, vehicle, paints[vehicle] ?? null]);
+    const [rows] = await pool.execute('SELECT vehicle_id, owned, paint_color FROM user_vehicles WHERE user_id = ?', [row.id]);
+    const vehicles = SHOP_ORDER.filter(id => id === SHOP.starter || rows.some(item => item.vehicle_id === id && item.owned));
+    const paints = Object.fromEntries(rows.filter(item => item.paint_color).map(item => [item.vehicle_id, item.paint_color]));
+    // 모든 차가 기본 지급이던 때 고른 차를 아직 사지 않았으면 기본 차량을 탄다.
+    const selectedVehicle = vehicles.includes(row.selected_vehicle) ? row.selected_vehicle : SHOP.starter;
+    return { username: row.username, nickname: row.nickname, email: row.email, pendingEmail: row.pending_email, selectedVehicle, selectedDriver: row.selected_driver, coins: row.coins, vehicles, paints };
   }
 
   async openSession(connection, userId, token) {

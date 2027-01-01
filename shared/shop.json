@@ -1,0 +1,14 @@
+{
+  "starter": "kart",
+  "coinsPerSecond": 1,
+  "reportSeconds": 30,
+  "maxReportSeconds": 120,
+  "vehicles": [
+    { "id": "formula", "price": 300 },
+    { "id": "aero", "price": 600 },
+    { "id": "turbo", "price": 1000 },
+    { "id": "bike", "price": 1500 },
+    { "id": "atv", "price": 2100 },
+    { "id": "car", "price": 3000 }
+  ]
+}

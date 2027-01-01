@@ -231,6 +231,7 @@ kbd.x { background: #3f8cff; }
 .result-panel { width: min(560px, calc(100vw - 32px)); gap: 14px; text-align: center; }
 .result-eyebrow { margin: 0; color: var(--cyan); font: 800 12px var(--display); letter-spacing: .28em; text-transform: uppercase; }
 .result-track { margin: 0; font-size: 18px; font-weight: 800; }
+@media (max-height: 800px) { .result-panel { gap: 8px; } }
 .result-stars { margin: -8px 0 2px; font-size: 20px; }
 .result-times { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; width: 100%; }
 .result-times > div { display: grid; gap: 5px; padding: 13px 10px; border-radius: 10px; background: rgba(19,17,42,.62); border: 2px solid rgba(255,247,232,.12); }
@@ -666,8 +667,11 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .garage-dock { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: stretch; justify-content: center; gap: 18px; padding: 20px calc(24px + var(--safe-r)) calc(24px + var(--safe-b)) calc(24px + var(--safe-l)); background: linear-gradient(0deg, rgba(4,9,14,.88), transparent); }
 .garage-cards { display: grid; grid-template-columns: repeat(var(--count, 4), minmax(0, 148px)); gap: 10px; }
 .garage-card { display: grid; align-content: center; gap: 5px; min-height: 72px; padding: 10px 14px; border: 1px solid rgba(226,239,248,.16); border-radius: 12px; background: rgba(14,24,34,.84); color: #edf4f9; text-align: left; cursor: pointer; outline: none; transition: border-color .15s, background .15s; }
-.garage-card b { font: 700 16px/1.2 var(--body); }
+.garage-card b { font: 700 16px/1.2 var(--body); word-break: keep-all; }
 .garage-card small { color: rgba(225,236,244,.6); font: 500 12px/1.2 var(--body); }
+.garage-card.is-locked:not([aria-pressed='true']) { background: rgba(10,16,23,.84); }
+.garage-card.is-locked b { color: rgba(237,244,249,.62); }
+.garage-card.is-locked small { color: #ffcf5a; }
 .garage-card.is-selected small { color: var(--cyan); font-weight: 700; }
 .garage-card:hover, .garage-card:focus-visible { border-color: rgba(217,255,99,.6); }
 .garage-card[aria-pressed='true'] { border-color: var(--gold); background: rgba(48,62,26,.86); box-shadow: inset 0 0 0 1px var(--gold); }
@@ -725,6 +729,15 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .driver-card:is(:hover, :focus-visible) { border-color: rgba(217,255,99,.6); }
 .driver-card[aria-pressed='true'] { border-color: var(--gold); background: rgba(48,62,26,.86); box-shadow: inset 0 0 0 1px var(--gold); }
 .driver-note { margin: 8px 0 0; color: rgba(225,236,244,.62); font: 500 12px/1.45 var(--body); }
+.coin { display: inline-block; flex: none; width: 1em; height: 1em; border-radius: 50%; background: radial-gradient(circle at 36% 32%, #fff1b8, #ffc93c 46%, #d98a10); box-shadow: inset 0 0 0 .1em rgba(122,70,0,.4); }
+.garage-head .garage-coins { display: flex; align-items: center; gap: 8px; color: #ffe08a; font: 800 20px/1.2 var(--display); }
+.garage-price { margin-top: 20px; }
+.garage-price h4 { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; color: #ffe08a; font: 800 20px/1.2 var(--display); }
+.garage-price p { margin: 10px 0 0; color: rgba(225,236,244,.78); font: 500 13px/1.5 var(--body); word-break: keep-all; }
+.garage-progress { height: 8px; overflow: hidden; border-radius: 4px; background: rgba(226,239,248,.16); }
+.garage-progress u { display: block; height: 100%; background: #ffc93c; transform-origin: left; }
+.run-coins { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0; color: #ffe08a; font: 700 15px/1.3 var(--body); }
+.race-result .run-coins { margin-top: 10px; }
 .garage-paint { margin-top: 20px; }
 .garage-paint h4 { margin: 0 0 10px; font: 700 13px/1.2 var(--body); color: rgba(234,243,250,.8); }
 .paint-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; }
@@ -746,6 +759,14 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .paint-note { display: none; }
 }
 @media (max-height: 520px) { .garage-info { top: calc(64px + var(--safe-t)); } .garage-info .vehicle-stats, .garage-head p { display: none; } }
+@media (max-height: 520px) {
+  .garage-head { display: flex; align-items: center; gap: 16px; }
+  .garage-head .garage-coins { font-size: 17px; }
+  .garage-price { margin-top: 12px; }
+  .garage-price h4 { margin-bottom: 7px; font-size: 16px; }
+  .garage-price p { margin-top: 7px; font-size: 12px; }
+  .driver-note { display: none; }
+}
 /* 세로 화면에서는 차를 가리지 않게 차량 정보를 아래로 내린다. */
 @media (max-width: 600px) and (min-height: 521px) {
   .garage-info { top: auto; bottom: calc(146px + var(--safe-b)); right: calc(18px + var(--safe-r)); width: auto; }
@@ -1088,10 +1109,12 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .screen-title .btn-primary { border-color: transparent; background: var(--gold); color: #10180a; }
 .screen-title .btn-primary:is(:hover, :focus-visible, :focus) { background: #ecffb0; color: #10180a; box-shadow: 0 0 0 3px rgba(217,255,99,.35); }
 
-.vehicle-card { position: absolute; right: calc(clamp(20px, 5vw, 84px) + var(--safe-r)); bottom: calc(76px + var(--safe-b)); display: flex; align-items: center; gap: 20px; }
+.vehicle-card { position: absolute; right: calc(clamp(20px, 5vw, 84px) + var(--safe-r)); bottom: calc(76px + var(--safe-b)); display: flex; align-items: center; gap: 20px; white-space: nowrap; }
 .vehicle-card-text { display: grid; gap: 2px; text-align: right; text-shadow: 0 1px 8px rgba(0,0,0,.7); }
 .vehicle-card-text span { color: rgba(243,247,251,.85); font: 600 13px/1.3 var(--body); }
 .vehicle-name { font: 800 22px/1.2 var(--body); }
+
+.title-coins { order: -1; display: flex; align-items: center; gap: 7px; margin: 0; color: #ffe08a; font: 800 20px/1.2 var(--display); text-shadow: 0 1px 8px rgba(0,0,0,.7); }
 
 .boot-logo svg { display: block; width: min(560px, 84vw); height: auto; }
 
@@ -1130,5 +1153,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .tagline { margin-bottom: 14px; }
   .vehicle-card { left: var(--title-x); right: var(--title-x); bottom: calc(22px + var(--safe-b)); justify-content: space-between; }
   .vehicle-card-text { text-align: left; }
+  .title-coins { order: 0; margin-left: auto; font-size: 17px; }
+  .vehicle-name { font-size: 19px; }
   .screen-title { overflow: hidden; }
 }
