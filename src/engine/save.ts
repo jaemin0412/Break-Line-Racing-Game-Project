@@ -1,4 +1,5 @@
 import { isAiLevel, type AiLevel } from '../game/aiLevels'
+import { isCameraView, type CameraViewId } from '../game/cameraViews'
 
 /**
  * Versioned local save. Everything the player keeps between sessions lives in one JSON record so
@@ -19,6 +20,8 @@ export type SaveData = {
   aiLevel: AiLevel
   /** 터치로 달릴 때 저절로 가속할지. */
   autoThrottle: boolean
+  /** 달릴 때의 시점. */
+  cameraView: CameraViewId
 }
 
 export const SAVE_KEY = 'brakeline.save'
@@ -34,6 +37,7 @@ export function defaultSave(): SaveData {
     ghost: true,
     aiLevel: 'normal',
     autoThrottle: true,
+    cameraView: 'chase',
   }
 }
 
@@ -62,6 +66,7 @@ export function parseSave(raw: string | null): SaveData {
     ghost: data.ghost !== false,
     aiLevel: isAiLevel(data.aiLevel) ? data.aiLevel : base.aiLevel,
     autoThrottle: data.autoThrottle !== false,
+    cameraView: isCameraView(data.cameraView) ? data.cameraView : base.cameraView,
   }
 }
 

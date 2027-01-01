@@ -21,6 +21,7 @@ import { ACCOUNT_TEMPLATE, AccountPanel, type AccountActions } from './accountPa
 import { MEMBER_TEMPLATE, MemberPanel, type MemberActions } from './memberPanel'
 import { COURSE_TEMPLATE, CoursePanel, stars, type SoloMode } from './coursePanel'
 import { ordinal } from '../game/standings'
+import { CAMERA_VIEWS, type CameraViewId } from '../game/cameraViews'
 import { RANKING_TEMPLATE, RankingPanel } from './rankingPanel'
 import { REPLAY_TEMPLATE, ReplayPanel, type ReplayPatch, type ReplayView } from './replayPanel'
 import { TOUCH_TEMPLATE, TouchControls } from './touchControls'
@@ -95,7 +96,17 @@ export type HudView = {
   boostSlots: number
   drifting: boolean
   boosting: boolean
+  /** 드리프트를 놓고 나서 미니 터보로 밀리는 중. */
+  turbo: boolean
+  /** 앞차의 바람길을 타는 정도(0~1). */
+  draft: number
   wrongWay: boolean
+  /** 가속해도 나아가지 못하는 중. */
+  stuck: boolean
+  /** 멈췄다가 다시 달리기 전의 3, 2, 1. 세는 중이 아니면 0. */
+  resumeCount: number
+  /** 다른 차와의 시간 차(초). 앞이면 양수, 뒤면 음수, 모르면 null. */
+  gapTo(seat: Seat): number | null
   /** 코스 소개나 결승 장면이 나오는 중이면 그 이름. 그동안 계기판을 숨긴다. */
   cinematic: 'intro' | 'finish' | null
   net: { rttMs: number; packetGapMs: number; packets: number }
@@ -115,6 +126,11 @@ const driftStage = (strength: number): 1 | 2 | 3 => strength < DRIFT_STAGES[0] ?
 const PLACE_POP_MS = 1400
 /** 출발 직후 자리다툼은 크게 알리지 않는다. */
 const PLACE_POP_AFTER_MS = 2500
+
+/** 숫자가 깜빡이지 않도록 앞뒤 차와의 시간 차를 바꾸는 간격. */
+const GAP_UPDATE_MS = 250
+/** 이만큼 바람길에 들어와야 슬립스트림이라고 알려 준다. */
+const DRAFT_SHOWN = 0.45
 
 /** 안내 한 줄을 보여 주는 시간. */
 const TOAST_MS = 3200
@@ -137,6 +153,8 @@ const GUIDE_ROWS: [string[], string[], string][] = [
   [['Shift'], ['A', 'LB'], 'guide.drift'],
   [['Ctrl'], ['RB'], 'guide.boost'],
   [['R'], ['Y'], 'guide.reset'],
+  [['V'], ['↑'], 'guide.camera'],
+  [['C'], ['R3'], 'guide.lookBack'],
   [['F'], [], 'guide.fullscreen'],
   [['Esc'], ['Start'], 'guide.menu'],
   [['H'], ['Back'], 'guide.toggle'],
@@ -169,6 +187,7 @@ export class Ui {
   private launchBoostUntil = 0
   private splitUntil = 0
   private standingOrder = ''
+  private gapShownAt = 0
   private shownPlace = 0
   private placePop = { text: '', until: 0 }
   private splitDelta = 0
@@ -281,7 +300,9 @@ export class Ui {
     if (screen === 'menu') {
       // 서버 없이 달리는 경주는 메뉴를 여는 동안 멈춘다.
       const note = this.q('.screen-menu .modal-note')
-      note.dataset.i18n = this.q('.screen-hud').dataset.mode === 'online' ? 'menu.live' : 'menu.paused'
+      const online = this.q('.screen-hud').dataset.mode === 'online'
+      this.q('.menu-restart').classList.toggle('is-hidden', online)
+      note.dataset.i18n = online ? 'menu.live' : 'menu.paused'
       note.textContent = this.i18n.t(note.dataset.i18n)
     }
     // Focus the first control so keyboard and gamepad players can act immediately.
@@ -583,6 +604,8 @@ export class Ui {
     hud.dataset.phase = timeAttack ? 'live' : state?.phase ?? 'waiting'
     hud.dataset.drifting = String(view.drifting)
     hud.dataset.boosting = String(view.boosting)
+    hud.dataset.turbo = String(view.turbo)
+    hud.dataset.draft = String(view.draft > DRAFT_SHOWN)
     hud.dataset.cinematic = view.cinematic ?? ''
     if (view.cinematic === 'intro') {
       const track = this.tracks.find(item => item.id === view.map.track.id)
@@ -592,8 +615,13 @@ export class Ui {
       this.set('intro-skip', t(this.input.method === 'touch' ? 'course.skip.touch' : 'course.skip'))
     }
     const wrongWayAlert = this.q<HTMLElement>('.hud-wrong-way')
-    wrongWayAlert.classList.toggle('is-active', view.wrongWay)
-    wrongWayAlert.setAttribute('aria-hidden', String(!view.wrongWay))
+    const alert = view.wrongWay || view.stuck
+    wrongWayAlert.classList.toggle('is-active', alert)
+    wrongWayAlert.setAttribute('aria-hidden', String(!alert))
+    if (alert) {
+      this.set('alert', t(view.wrongWay ? 'status.wrongWay' : 'status.stuck'))
+      this.set('alert-sub', this.input.method === 'touch' ? t('status.reset.touch') : t('status.reset', { key: this.input.method === 'gamepad' ? 'Y' : 'R' }))
+    }
     this.set('room', timeAttack ? t(view.mode === 'ai' ? 'hud.aiRace' : 'hud.timeAttack') : t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
     this.set('lap', t('hud.lap', { lap: view.lap, laps: view.laps }))
@@ -614,7 +642,7 @@ export class Ui {
     boostPanel.dataset.state = packReady ? 'full' : driftState
     boostPanel.dataset.depth = view.drifting ? String(stage) : ''
     const boostKey = this.input.method === 'gamepad' ? 'RB' : 'Ctrl'
-    this.set('drift-label', view.boosting ? t('hud.boost') : packReady ? t('hud.boost.release') : view.drifting ? t(`hud.drifting.${stage}`)
+    this.set('drift-label', view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : packReady ? t('hud.boost.release') : view.drifting ? t(`hud.drifting.${stage}`)
       : view.boostSlots > 0 ? this.input.method === 'touch' ? t('hud.boost.ready.touch') : t('hud.boost.ready', { key: boostKey }) : t(view.boostCharge > 0 ? 'hud.boost.charging' : 'hud.drift'))
     this.q<HTMLElement>('.boost-pending').style.transform = `scaleX(${pending})`
     this.q<HTMLElement>('.boost-stored').style.transform = `scaleX(${packsFull ? 1 : view.boostCharge})`
@@ -668,6 +696,7 @@ export class Ui {
     } else if (view.cinematic === 'intro') banner = ''
     else if (performance.now() < this.launchBoostUntil) banner = t('status.launchBoost')
     else if (timeAttack && view.phaseSeconds > 0) banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
+    else if (view.resumeCount > 0) banner = String(view.resumeCount)
     else if (timeAttack && performance.now() < this.goUntil) banner = t('status.go')
     else if (timeAttack) banner = ''
     else if (view.status !== 'online') banner = t(`status.${view.status}`)
@@ -688,10 +717,10 @@ export class Ui {
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
-    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : ''
+    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.drifting && !view.boosting ? `drift-${stage}` : ''
+    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
     const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
@@ -705,8 +734,14 @@ export class Ui {
     const board = this.q<HTMLElement>('.hud-standings')
     board.dataset.ranked = String(ranked)
     const order = ranked ? SEATS.filter(seat => state.seats[seat].playing).sort((a, b) => state.seats[a].place - state.seats[b].place) : [...SEATS]
+    const showGaps = performance.now() - this.gapShownAt >= GAP_UPDATE_MS
+    if (showGaps) this.gapShownAt = performance.now()
     for (const seat of SEATS) {
       const value = state?.seats[seat]
+      if (showGaps) {
+        const gap = ranked ? view.gapTo(seat) : null
+        this.set(`gap-${seat}`, gap === null ? '' : `${gap > 0 ? '−' : '+'}${Math.min(99.9, Math.abs(gap)).toFixed(1)}`)
+      }
       const row = this.q<HTMLElement>(`.hud-driver-${seat}`)
       this.set(`name-${seat}`, name(seat))
       this.set(`lap-${seat}`, value?.finished ? (value.time_ms > 0 ? formatTime(value.time_ms) : this.i18n.t('race.dnf')) : value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
@@ -857,7 +892,7 @@ export class Ui {
       t.querySelector('span')!.setAttribute('data-i18n', on ? 'settings.on' : 'settings.off')
     }
     for (const b of this.qa<HTMLButtonElement>('.seg button')) {
-      const key = b.parentElement!.dataset.setting as 'quality' | 'aiLevel'
+      const key = b.parentElement!.dataset.setting as 'quality' | 'aiLevel' | 'cameraView'
       b.setAttribute('aria-pressed', String(b.dataset.value === d[key]))
     }
     for (const r of this.qa<HTMLInputElement>('input[type="range"]')) r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
@@ -887,6 +922,7 @@ export class Ui {
     if (target.matches('.seg button')) {
       const key = target.parentElement!.dataset.setting
       if (key === 'quality') this.actions.settings({ quality: target.dataset.value as Quality })
+      if (key === 'cameraView') this.actions.settings({ cameraView: target.dataset.value as CameraViewId })
       if (key === 'aiLevel') this.actions.settings({ aiLevel: target.dataset.value as AiLevel })
       this.refreshSettings()
       this.audio.play('ui')
@@ -931,6 +967,7 @@ export class Ui {
       case 'ai-race': this.openCourse('ai'); break
       case 'course-start': this.startCourse(this.course.mode, true); break
       case 'retry': this.startCourse(this.aiResult ? 'ai' : 'time-attack', false); break
+      case 'restart': this.startCourse(this.q('.screen-hud').dataset.mode === 'ai' ? 'ai' : 'time-attack', false); break
       case 'replay': this.actions.replay(true); break
       case 'replay-close': this.actions.replay(false); break
       case 'replay-play': this.replay.toggle(); break
@@ -1315,7 +1352,7 @@ export class Ui {
     const mode = (action: string, label: string) =>
       `<button data-nav class="title-mode" data-action="${action}"><b data-i18n="${label}"></b><small data-i18n="${label}.note"></small></button>`
     const driver = (seat: Seat) =>
-      `<div class="hud-driver hud-driver-${seat}" style="--seat:${SEAT_COLORS[seat]}"><em data-slot="rank-${seat}"></em><i></i><span data-slot="name-${seat}"></span><b data-slot="lap-${seat}"></b></div>`
+      `<div class="hud-driver hud-driver-${seat}" style="--seat:${SEAT_COLORS[seat]}"><em data-slot="rank-${seat}"></em><i></i><span data-slot="name-${seat}"></span><small data-slot="gap-${seat}"></small><b data-slot="lap-${seat}"></b></div>`
     return /* html */ `
 <section class="screen screen-boot is-active" data-screen="boot">
   <div class="boot-logo">${LOGO}</div>
@@ -1461,7 +1498,7 @@ ${REPLAY_TEMPLATE}
   </div>
   </div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
-  <div class="hud-wrong-way" role="status" aria-live="assertive" aria-hidden="true"><b data-i18n="status.wrongWay"></b></div>
+  <div class="hud-wrong-way" role="status" aria-live="assertive" aria-hidden="true"><b data-slot="alert"></b><small data-slot="alert-sub"></small></div>
   <div class="hud-arcade-pop"><span data-slot="arcade-pop"></span></div>
   <aside class="key-guide" aria-labelledby="key-guide-title">
     <header><b id="key-guide-title" data-i18n="guide.title"></b><button type="button" data-action="guide-close" data-i18n-label="guide.close">×</button></header>
@@ -1477,6 +1514,7 @@ ${REPLAY_TEMPLATE}
     <p class="modal-note" data-i18n="menu.live"></p>
     <nav class="menu">
       <button data-nav class="btn btn-primary" data-action="close-menu"><span data-i18n="menu.continue"></span></button>
+      <button data-nav class="btn menu-restart" data-action="restart"><span data-i18n="menu.restart"></span></button>
       <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
       <button data-nav class="btn" data-action="leave"><span data-i18n="menu.leave"></span></button>
     </nav>
@@ -1496,6 +1534,9 @@ ${REPLAY_TEMPLATE}
       <fieldset><legend data-i18n="settings.display"></legend>
         <div class="row"><span data-i18n="settings.quality"></span><div class="seg" data-setting="quality">
           <button data-nav data-value="low" data-i18n="settings.quality.low"></button><button data-nav data-value="medium" data-i18n="settings.quality.medium"></button><button data-nav data-value="high" data-i18n="settings.quality.high"></button>
+        </div></div>
+        <div class="row"><span data-i18n="settings.camera"></span><div class="seg" data-setting="cameraView">
+          ${CAMERA_VIEWS.map(view => `<button data-nav data-value="${view}" data-i18n="camera.${view}"></button>`).join('')}
         </div></div>
         ${toggle('reducedMotion', 'settings.reducedMotion')}
         ${toggle('ghost', 'settings.ghost')}

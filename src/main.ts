@@ -1,6 +1,7 @@
 import './styles/main.css'
 import { Audio } from './engine/audio'
 import { I18n } from './engine/i18n'
+import { CAMERA_VIEWS } from './game/cameraViews'
 import { Input } from './engine/input'
 import { GameLoop } from './engine/loop'
 import { SAVE_KEY, SaveStore, type SaveData } from './engine/save'
@@ -526,6 +527,7 @@ async function boot(): Promise<void> {
       const qualityChanged = patch.quality !== undefined && patch.quality !== save.data.quality
       save.update(patch)
       applySettings(save.data)
+      if (patch.cameraView) game?.setCameraView(patch.cameraView)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
   }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints, selectedDriver, wallet())
@@ -584,6 +586,7 @@ async function boot(): Promise<void> {
   }, selectedVehicle)
   game.setPaints(paints)
   game.reducedMotion = save.data.reducedMotion
+  game.setCameraView(save.data.cameraView)
   if (import.meta.env.DEV) {
     const [{ registerGameTuning }, { tuning }] = await Promise.all([
       import('../scripts/manus-tuning/adapter.js'), import('./game/tuning'),
@@ -637,6 +640,14 @@ async function boot(): Promise<void> {
       }
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('fullscreen') && active && ui.screen === 'hud') void toggleFullscreen()
+      if (input.consume('camera') && active && ui.screen === 'hud') {
+        const view = CAMERA_VIEWS[(CAMERA_VIEWS.indexOf(save.data.cameraView) + 1) % CAMERA_VIEWS.length]
+        save.update({ cameraView: view })
+        g.setCameraView(view)
+        ui.refreshSettings()
+        ui.toast(`camera.changed.${view}`)
+      }
+      g.setLookBack(active && ui.screen === 'hud' && input.held('lookBack'))
       if (input.consume('guide') && active && ui.screen === 'hud') ui.toggleGuide()
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
@@ -677,7 +688,12 @@ async function boot(): Promise<void> {
           boostSlots: g.boostSlots,
           drifting: g.drifting,
           boosting: g.boosting,
+          turbo: g.turbo,
+          draft: g.draft,
           wrongWay: g.wrongWay,
+          stuck: g.stuck,
+          resumeCount: g.resumeCount,
+          gapTo: seat => g.gapTo(seat),
           cinematic: g.cinematic,
           net: { rttMs: latency < 0 ? -1 : latency * 2000, packetGapMs, packets: packetsReceived },
           map: g.hudMapData,

@@ -4,7 +4,7 @@
  *
  * Call `endFrame()` once per rendered frame after gameplay consumed edge-triggered presses.
  */
-export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'guide' | 'fullscreen' | 'confirm' | 'back'
+export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'camera' | 'lookBack' | 'guide' | 'fullscreen' | 'confirm' | 'back'
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 /** 화면 버튼의 상태. `steer`는 오른쪽이 +1이다. */
 export type TouchState = { steer: number; throttle: boolean; brake: boolean; drift: boolean; boost: boolean }
@@ -15,6 +15,8 @@ const KEY_BINDINGS: Record<Action, string[]> = {
   boost: ['ControlLeft', 'ControlRight'],
   reset: ['KeyR'],
   pause: ['Escape', 'KeyP'],
+  camera: ['KeyV'],
+  lookBack: ['KeyC'],
   guide: ['KeyH'],
   fullscreen: ['KeyF'],
   confirm: ['Enter', 'NumpadEnter'],
@@ -22,11 +24,11 @@ const KEY_BINDINGS: Record<Action, string[]> = {
   back: [],
 }
 const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] }
-// Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, LT=6, RT=7, Back=8, Start=9, L3=10.
+// Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, LT=6, RT=7, Back=8, Start=9, L3=10, R3=11, 십자 위=12.
 const PAD_BRAKE = 6
 const PAD_THROTTLE = 7
 const TRIGGER_DEAD_ZONE = 0.04
-const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 4], boost: [5], reset: [3], pause: [9], guide: [8], fullscreen: [], confirm: [0], back: [1] }
+const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 4], boost: [5], reset: [3], pause: [9], camera: [12], lookBack: [11], guide: [8], fullscreen: [], confirm: [0], back: [1] }
 /** 누르자마자 걸리는 드리프트 세기와, 가장 세질 때까지 눌러야 하는 시간. */
 const DRIFT_TAP_STRENGTH = 0.25
 const DRIFT_RAMP_MS = 950

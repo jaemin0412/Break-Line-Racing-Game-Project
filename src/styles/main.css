@@ -597,7 +597,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .key-guide p + p { margin-top: 3px; padding-top: 0; border-top: 0; }
 .key-guide p { margin: 9px 0 0; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.14); color: var(--gold); font: 600 12px/1.4 var(--body); word-break: keep-all; }
 @media (max-height: 640px) { .key-guide { left: calc(240px + var(--safe-l)); } }
-@media (max-height: 800px) { .screen-hud:is([data-mode='online'], [data-mode='ai']) .key-guide { left: calc(240px + var(--safe-l)); } }
+@media (max-height: 800px) { .screen-hud:is([data-mode='online'], [data-mode='ai']) .key-guide { left: calc(272px + var(--safe-l)); } }
 .hud-guide[aria-pressed='true'] { border-color: var(--cyan); color: var(--cyan); }
 
 @media (max-width: 720px), (max-height: 520px) {
@@ -1156,4 +1156,19 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .title-coins { order: 0; margin-left: auto; font-size: 17px; }
   .vehicle-name { font-size: 19px; }
   .screen-title { overflow: hidden; }
+}
+
+/* ─── 슬립스트림, 미니 터보, 앞뒤 차와의 시간 차 ───────────────────────── */
+.hud-driver small { display: none; }
+.hud-standings[data-ranked='true'] .hud-driver small { display: block; min-width: 38px; margin-left: auto; color: var(--hud-muted); font: 700 12px/1 var(--display); font-variant-numeric: tabular-nums; text-align: right; }
+.hud-standings[data-ranked='true'] .hud-driver { min-width: 226px; }
+.hud-standings[data-ranked='true'] .hud-driver small + b { margin-left: 0; }
+.hud-arcade-pop[data-tone='draft'] { color: #a9f3ff; font-size: clamp(14px, 2.2vw, 22px); text-shadow: 0 2px 4px #000; }
+.screen-hud[data-draft='true'] .hud-dash { border-color: rgba(127,233,255,.75); box-shadow: 0 0 18px rgba(0,240,255,.3); }
+.screen-hud[data-turbo='true'] .hud-dash { border-color: #ffd84a; box-shadow: 0 0 20px rgba(255,216,74,.42); }
+.screen-hud[data-boosting='true'] .hud-dash { border-color: #ff6b16; box-shadow: 0 0 22px rgba(255,107,22,.5); }
+.hud-wrong-way small { display: block; margin-top: 6px; font: 700 14px/1.2 var(--display); letter-spacing: 0; text-shadow: none; }
+@media (max-width: 720px), (max-height: 520px) {
+  .hud-standings[data-ranked='true'] .hud-driver { min-width: 158px; }
+  .hud-standings[data-ranked='true'] .hud-driver small { min-width: 30px; font-size: 10px; }
 }

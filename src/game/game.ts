@@ -5,6 +5,7 @@ import type { Quality } from '../engine/save'
 import { SEATS, type CourseUpdate, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type SeatState, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
 import type { RemoteEngineState } from '../engine/audio'
 import { ChaseCamera } from './camera'
+import type { CameraViewId } from './cameraViews'
 import { CoverDrive } from './cover'
 import { CourseIntro, cruise, FINISH_SCENE_SECONDS, finishShot, INTRO_MS, replayShot, type ReplayCamera, type Shot } from './cinematics'
 import { Confetti } from './confetti'
@@ -16,7 +17,8 @@ import { IDLE_INPUT, OwnCar, type CarInput } from './localCar'
 import { LaunchBoostTiming } from './launchBoostTiming'
 import { angleDelta, RemoteCar } from './remoteCar'
 import { SteeringRamp } from './steering'
-import { WrongWayDetector } from './wrongWay'
+import { easeDraft, slipstream, type DraftCar } from './slipstream'
+import { StuckDetector, WrongWayDetector } from './wrongWay'
 import { updateOrder } from './standings'
 import { DEFAULT_TRACK, Track, type TrackData, type TrackShortcut } from './track'
 import { checkpointsForShortcut, ProgressReconciler } from './progression'
@@ -83,6 +85,12 @@ const FINISH_SLOW_RATE = 0.35
 const FINISH_STILL_SECONDS = 1.4
 /** 결승 장면은 이 시간(초)이 지나야 건너뛸 수 있다. 달리던 손이 눌러서 넘어가는 일을 막는다. */
 const FINISH_SKIP_AFTER = 1
+/** 멈췄다가 다시 달리기 전에 3, 2, 1을 세는 시간(ms). */
+const RESUME_MS = 2400
+/** 트랙으로 복귀한 차가 굴러가며 다시 시작하는 속도(m/s). server/verifyRun.mjs의 RESET_SPEED와 같은 값. */
+const RESET_SPEED = 8
+/** 출발 직후에는 복귀해도 속도를 주지 않는다. 복귀 키로 먼저 튀어 나가는 일을 막는다. */
+const RESET_ROLL_AFTER_MS = 3000
 function timeAttackRules(data: TimeAttackTrack): Rules {
   return {
     ...(rulesJson as Omit<Rules, 'track'>),
@@ -130,6 +138,7 @@ export class Game {
   private readonly cam = new ChaseCamera()
   private readonly own = new OwnCar()
   private readonly wrongWayDetector = new WrongWayDetector()
+  private readonly stuckDetector = new StuckDetector()
   private readonly remote = {} as Record<Seat, RemoteCar>
   private readonly views = {} as Record<Seat, CarView>
   private readonly hudMapCache: { track: Track; localSeat: Seat | null; players: Record<Seat, { x: number; z: number; yaw: number } | null> } = {
@@ -170,6 +179,8 @@ export class Game {
   private readonly collisionIds = new Set<string>()
   private hitStopSeconds = 0
   private boostView = 0
+  private cameraView: CameraViewId = 'chase'
+  private lookBack = false
   private lastSnapshotFrame = -1
   private time = 0
   private timeAttackCountdownMs = 0
@@ -184,6 +195,9 @@ export class Game {
   private timeAttackBestSplits: readonly number[] = []
   private timeAttackSplits: number[] = []
   private timeAttackPaused = false
+  /** 다시 달리기까지 남은 시간(ms). 메뉴를 연 동안에는 줄지 않는다. */
+  private resumeMs = 0
+  private menuPaused = false
   private timeAttackFinished = false
   /** AI 레이스의 상대. 비어 있으면 타임어택이다. */
   private rivals: Rival[] = []
@@ -375,6 +389,46 @@ export class Game {
   get driftStrength(): number { return this.own.driftStrength }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
   get wrongWay(): boolean { return this.wrongWayDetector.active }
+  /** 가속해도 나아가지 못하고 있다. 복귀 키를 알려 줄 때다. */
+  get stuck(): boolean { return this.ownsLiveCar() && this.stuckDetector.active }
+  get turbo(): boolean { return this.own.turboRemaining > 0 }
+  /** 앞차의 바람길을 타는 정도(0~1). */
+  get draft(): number { return this.ownsLiveCar() ? this.own.draft : 0 }
+  /** 멈췄다가 다시 달리기 전의 3, 2, 1. 세는 중이 아니면 0. */
+  get resumeCount(): number { return this.menuPaused ? 0 : Math.ceil(this.resumeMs / (RESUME_MS / 3)) }
+
+  /** 다른 차와의 시간 차(초). 앞에 있으면 양수, 뒤에 있으면 음수, 모르면 null. */
+  gapTo(seat: Seat): number | null {
+    const own = this.ownSeat
+    const state = this.raceState
+    if (!own || !state || seat === own || state.phase !== 'live' || !state.seats[seat].playing || state.seats[seat].finished || state.seats[own].finished) return null
+    const rival = this.rivals.find(item => item.seat === seat)?.driver
+    const other = rival?.car ?? this.remote[seat]
+    if (!rival && !this.remote[seat].hasPose) return null
+    const meters = rival ? rival.distance.total - this.ownDistance.total : this.onlineDistance(seat, other) - this.onlineDistance(own, this.own)
+    // 뒤에 있는 차가 지금 속도로 그 거리를 좁히는 데 걸리는 시간이다.
+    const chaser = meters > 0 ? this.own : other
+    return meters / Math.max(10, Math.hypot(chaser.vx, chaser.vz))
+  }
+
+  /** 온라인에서 달린 거리. 출발선 14m 앞에서 랩이 먼저 오르므로 그만큼 바로잡는다. */
+  private onlineDistance(seat: Seat, car: { x: number; z: number }): number {
+    const { lap, cp } = seat === this.role ? this.progress : this.state!.seats[seat]
+    const s = this.track.nearest(car.x, car.z, this.track.id).pathS
+    const length = this.track.length
+    const wrap = cp === 0 && s > length / 2 ? -length : cp === this.track.checkpoints - 1 && s < length / 2 ? length : 0
+    return lap * length + s + wrap
+  }
+
+  setCameraView(view: CameraViewId): void {
+    this.cameraView = view
+  }
+
+  /** 누르고 있는 동안만 뒤를 본다. */
+  setLookBack(active: boolean): void {
+    this.lookBack = active
+  }
+
   get gear(): number { return this.gearbox.gear }
   /** 0~1. 계기판의 회전수 표시용. */
   get rpm(): number { return this.gearbox.rpm }
@@ -487,6 +541,7 @@ export class Game {
     this.timeAttackBestSplits = bestSplits
     this.timeAttackSplits = []
     this.timeAttackPaused = false
+    this.resumeMs = 0
     this.timeAttackFinished = false
     this.finalTime = 0
     this.lapEnds = []
@@ -569,6 +624,8 @@ export class Game {
     const traffic = this.rivals.map(({ driver }) => ({ total: driver.distance.total, lateral: driver.lateral, speed: driver.car.forward }))
     this.rivals.forEach((rival, i) => {
       const lead = this.timeAttackFinished ? 0 : own.total - rival.driver.distance.total
+      const { car } = rival.driver
+      car.draft = easeDraft(car.draft, slipstream(car, [this.own, ...this.rivals.filter(other => other !== rival).map(other => other.driver.car)]), seconds)
       rival.driver.step(seconds, this.timeAttackElapsedMs, [own, ...traffic.filter((_, j) => j !== i)], lead)
       rival.steerVisual += (rival.driver.input.steer - rival.steerVisual) * Math.min(1, seconds * 12)
     })
@@ -603,7 +660,12 @@ export class Game {
 
   setTimeAttackBestTotal(bestTotalMs: number): void { this.timeAttackBestTotal = bestTotalMs }
 
-  setTimeAttackPaused(paused: boolean): void { this.timeAttackPaused = paused }
+  /** 달리던 중에 멈췄으면 풀린 뒤 3, 2, 1을 세고 나서 다시 달린다. */
+  setTimeAttackPaused(paused: boolean): void {
+    this.menuPaused = paused
+    if (paused && this.mode === 'time-attack' && this.timeAttackElapsedMs > 0 && !this.timeAttackFinished) this.resumeMs = RESUME_MS
+    this.timeAttackPaused = paused || this.resumeMs > 0
+  }
 
   welcome(message: Welcome): void {
     this.clearSolo()
@@ -807,7 +869,7 @@ export class Game {
     const { x, z, vx, vz } = this.own
     // 차체 yaw는 회전할수록 누적되고 서버는 |yaw| > 20을 거절하므로 한 바퀴 범위로 보낸다.
     const yaw = angleDelta(0, this.own.yaw)
-    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, steer: this.input.steer, throttle: this.input.throttle, brake: this.input.brake, drifting: this.own.drifting, boosting: this.own.boostRemaining > 0, vehicle: this.localVehicle, urgent: this.urgent }
+    return { round: this.state!.round, x, z, vx, vz, yaw, lap: this.progress.lap, cp: this.progress.cp, steer: this.input.steer, throttle: this.input.throttle, brake: this.input.brake, drifting: this.own.drifting, boosting: this.surging, vehicle: this.localVehicle, urgent: this.urgent }
   }
 
   posted(): void {
@@ -837,6 +899,7 @@ export class Game {
     this.rules = null
     this.refreshCarRules()
     this.timeAttackPaused = false
+    this.resumeMs = 0
     this.timeAttackCountdownMs = 0
     this.onlineLaunchTiming.clear()
     this.timeAttackLaunchTiming.clear()
@@ -865,8 +928,9 @@ export class Game {
   resetCar(): void {
     if (!this.ownsLiveCar()) return
     const preferredPathId = this.mode === 'time-attack' ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
-    this.own.reset(this.track, preferredPathId)
+    this.own.reset(this.track, preferredPathId, this.raceTimeMs > RESET_ROLL_AFTER_MS ? RESET_SPEED : 0)
     this.wrongWayDetector.reset()
+    this.stuckDetector.reset()
     this.urgent = true
     this.cam.snapTo({ ...this.own, y: this.track.nearest(this.own.x, this.own.z, preferredPathId).y })
   }
@@ -898,6 +962,7 @@ export class Game {
     }
     const input = racing ? this.driveInput(seconds) : this.cruiseInput()
     const stepDt = this.hitStopSeconds > 0 ? 0 : seconds
+    this.own.draft = racing ? easeDraft(this.own.draft, slipstream(this.own, this.onlineRivals()), stepDt) : 0
     this.hitStopSeconds = Math.max(0, this.hitStopSeconds - seconds)
     const wall = stepDt > 0 ? this.own.step(stepDt, input, this.track, this.carRules!, this.track.id) : 0
     if (racing) this.updateWrongWay(stepDt, this.track.id)
@@ -929,6 +994,9 @@ export class Game {
     this.time += frameSeconds
     for (const view of Object.values(this.views)) view.advanceEffects(frameSeconds)
     this.effectCars.length = 0
+    // 관전과 리플레이는 늘 기본 시점이다.
+    this.cam.view = this.replay || this.role === 'spectator' ? 'chase' : this.cameraView
+    if (this.replay) this.cam.lookBack = false
     let boostView = 0
     const state = this.state
     const timeAttack = this.mode === 'time-attack'
@@ -956,7 +1024,7 @@ export class Game {
         if (!shown) continue
         if (seat === this.role) {
           const surface = this.track.nearest(ownPose.x, ownPose.z, preferredOwnPath)
-          this.views[seat].update(ownPose.x, ownPose.z, ownPose.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, surface.y, surface.grade, this.own.boostRemaining > 0, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
+          this.views[seat].update(ownPose.x, ownPose.z, ownPose.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, surface.y, surface.grade, this.surging, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
           const live = this.ownsLiveCar()
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: ownPose.x, y: surface.y, z: ownPose.z, yaw: ownPose.yaw, vx: this.own.vx, vz: this.own.vz, drift: this.own.driftStrength, brake: live ? this.input.brake : 0, throttle: live ? this.input.throttle : 0, surface })
         } else if (rival) {
@@ -976,11 +1044,18 @@ export class Game {
       if (this.ghost) this.ghost.update(this.timeAttackCountdownMs > 0 ? 0 : this.timeAttackElapsedMs, ownPose, frameSeconds)
       const focusSeat = SEATS.find(seat => state?.seats[seat].connected && state.seats[seat].playing) ?? 'p1'
       const focus = this.role === 'spectator' ? this.remote[focusSeat] : ownPose
-      const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
+      const focusSurface = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath)
+      const focusY = focusSurface.y
+      const live = this.ownsLiveCar()
+      this.cam.lookBack = this.lookBack && live
+      const kerb = live ? Math.min(1, Math.max(0, (Math.abs(focusSurface.lateral) - focusSurface.halfWidth + 0.7) / 0.7)) * this.speedRatio() : 0
+      this.cam.rumble = Math.max(kerb * 0.34, live && this.own.boostRemaining > 0 ? 0.2 : 0)
       const shot = this.cinematicShot({ x: focus.x, y: focusY, z: focus.z, yaw: focus.yaw }, frameSeconds)
+      // 보닛 시점에서는 내 차가 카메라를 가린다.
+      if (!shot && this.cameraView === 'hood' && !this.cam.lookBack && this.role !== 'spectator') this.views[this.role].setVisible(false)
       if (shot) this.cam.place(shot)
-      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftStrength, this.role !== 'spectator' && this.own.boostRemaining > 0)
-      if (this.role !== 'spectator' && !this.reducedMotion) boostView = this.own.boostRemaining > 0 ? 1 : Math.max(0, (this.speedRatio() - 0.8) / 0.2) * 0.3
+      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftStrength, this.role !== 'spectator' && this.surging)
+      if (this.role !== 'spectator' && !this.reducedMotion) boostView = this.own.boostRemaining > 0 ? 1 : Math.max(this.own.turboRemaining > 0 ? 0.75 : 0, this.draft * 0.6, Math.max(0, (this.speedRatio() - 0.7) / 0.3) * 0.35)
       this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath, shot === null)
       if (this.intro) this.world.updateSun(this.cam.camera.position.x, this.cam.camera.position.z)
       else this.world.updateSun(focus.x, focus.z, shot ? undefined : focus.yaw)
@@ -995,7 +1070,7 @@ export class Game {
       const brakeIntensity = this.input.brake * Math.min(1, speed / 18) * 0.55
       const skidIntensity = this.role === 'spectator' ? 0 : Math.max(this.own.driftStrength, slipIntensity, brakeIntensity)
       this.audio.setDrift(skidIntensity)
-      this.audio.setBoost(this.role !== 'spectator' && this.own.boostRemaining > 0)
+      this.audio.setBoost(this.role !== 'spectator' && this.surging, this.own.boostRemaining > 0 ? 1 : 0.35)
       if (state) this.countdownBeep(state)
     }
     this.confetti.update(frameSeconds)
@@ -1057,7 +1132,7 @@ export class Game {
   private replayFrames(): { seat: Seat; vehicle: VehicleId; frame: ReplayFrame }[] {
     const frame = (car: OwnCar, steer: number, input: CarInput): ReplayFrame => ({
       x: car.x, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, steer, drift: car.driftStrength, throttle: input.throttle,
-      brake: input.handbrake ? Math.max(0.3, input.brake) : input.brake, boosting: car.boostRemaining > 0,
+      brake: input.handbrake ? Math.max(0.3, input.brake) : input.brake, boosting: car.boostRemaining > 0 || car.turboRemaining > 0,
     })
     return [
       { seat: 'p1', vehicle: this.localVehicle, frame: frame(this.own, this.steerVisual, this.timeAttackFinished ? this.cruiseInput() : this.input) },
@@ -1103,6 +1178,11 @@ export class Game {
     this.audio.setBoost(own.boosting)
     this.audio.setMusicDrive(replay.playing)
     return !shot && own.boosting && !this.reducedMotion ? 1 : 0
+  }
+
+  /** 부스터나 미니 터보로 불꽃을 뿜는 중인지. */
+  private get surging(): boolean {
+    return this.own.boostRemaining > 0 || this.own.turboRemaining > 0
   }
 
   private refreshCarRules(): void {
@@ -1180,6 +1260,13 @@ export class Game {
     const surface = this.track.nearest(this.own.x, this.own.z, preferredPathId)
     const alongTrackSpeed = this.own.vx * surface.tx + this.own.vz * surface.tz
     this.wrongWayDetector.update(alongTrackSpeed, seconds)
+    this.stuckDetector.update(Math.hypot(this.own.vx, this.own.vz), this.input.throttle, seconds)
+  }
+
+  /** 지금 자세를 아는 온라인 상대. */
+  private onlineRivals(): DraftCar[] {
+    const now = Date.now()
+    return SEATS.filter(seat => seat !== this.role && this.state!.seats[seat].playing && this.remote[seat].hasPose && !this.remote[seat].isStale(now)).map(seat => this.remote[seat])
   }
 
   private stepTimeAttack(seconds: number): void {
@@ -1190,7 +1277,13 @@ export class Game {
       this.stepAfterFinish(slow ? seconds * FINISH_SLOW_RATE : seconds)
       return
     }
-    if (this.timeAttackPaused) return
+    if (this.timeAttackPaused) {
+      if (this.menuPaused) return
+      const before = this.resumeCount
+      this.resumeMs = Math.max(0, this.resumeMs - seconds * 1000)
+      if (this.resumeCount > 0 && (this.resumeCount !== before || this.resumeMs + seconds * 1000 >= RESUME_MS)) this.audio.play('count')
+      return
+    }
     if (this.intro) {
       this.introMs += seconds * 1000
       if (this.introMs >= INTRO_MS) this.skipCinematic()
@@ -1216,6 +1309,7 @@ export class Game {
     }
     if (this.timeAttackLaunchTiming.advance(this.input.throttle > 0, seconds * 1000)) this.triggerLaunchBoost()
     const input = this.driveInput(seconds)
+    this.own.draft = easeDraft(this.own.draft, slipstream(this.own, this.rivals.map(({ driver }) => driver.car)), seconds)
     const wall = this.own.step(seconds, input, this.track, this.carRules!, this.activeTimeAttackShortcut ?? this.track.id)
     this.updateWrongWay(seconds, this.activeTimeAttackShortcut ?? this.track.id)
     this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
