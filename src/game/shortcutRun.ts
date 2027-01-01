@@ -14,6 +14,8 @@ export class ShortcutRun {
   /** 달리고 있는 지름길. 본선이면 null. */
   active: string | null = null
   private s = 0
+  /** 점프 지름길의 틈을 건너야 지나온 것으로 본다. */
+  private readonly reached = (route: TrackShortcut) => this.s > Math.max(route.length * 0.6, route.jump?.landS ?? 0)
 
   reset(): void {
     this.active = null
@@ -33,8 +35,29 @@ export class ShortcutRun {
       return route.fromCheckpoint === cp && this.s >= route.length - EXIT_REACH ? route : null
     }
     // 합류 구간에서 끝까지 가지 않고 본선으로 넘어와도 지름길을 지나온 것으로 본다.
-    const left = track.shortcuts.find(shortcut => shortcut.id === previous && shortcut.fromCheckpoint === cp && this.s > shortcut.length * 0.6) ?? null
+    const left = track.shortcuts.find(shortcut => shortcut.id === previous && shortcut.fromCheckpoint === cp && this.reached(shortcut)) ?? null
     this.s = 0
     return left
+  }
+}
+
+/** 자세만 아는 차(온라인 상대, 리플레이)가 점프 지름길의 틈에서 떨어진 깊이. 부스터 없이 틈에 들어서면 떨어진다. */
+export class GapFall {
+  drop = 0
+  private speed = 0
+  private falling: boolean | null = null
+
+  update(track: Track, near: TrackNearest, boosting: boolean, seconds: number): number {
+    const route = track.gapAt(near)
+    if (!route) {
+      this.drop = this.speed = 0
+      this.falling = null
+      return 0
+    }
+    this.falling ??= !boosting
+    if (!this.falling) return 0
+    this.speed += 26 * seconds
+    this.drop = Math.min(route.samples[near.index].lift ?? 0, this.drop + this.speed * seconds)
+    return this.drop
   }
 }

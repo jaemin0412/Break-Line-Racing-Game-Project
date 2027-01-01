@@ -4,6 +4,7 @@ import { CornerMap } from './cornerPreview'
 import { GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
 import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import text from '../i18n/ko.json'
 import type { ColorGrade } from '../engine/renderer'
 import { Atmosphere, SUN_AZIMUTH, sunlightColor, type SkyLook } from './atmosphere'
 import { SEA_LEVEL, Terrain, fbm, type TerrainStyle } from './terrain'
@@ -294,7 +295,7 @@ function bannerTexture(): THREE.CanvasTexture {
   return texture
 }
 
-function shortcutTexture(name: string): THREE.CanvasTexture {
+function shortcutTexture(name: string, jump: boolean): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = 768
   canvas.height = 160
@@ -308,7 +309,12 @@ function shortcutTexture(name: string): THREE.CanvasTexture {
   g.textAlign = 'center'
   g.textBaseline = 'middle'
   g.font = 'bold 76px system-ui, sans-serif'
-  g.fillText(name, canvas.width / 2, canvas.height / 2)
+  g.fillText(name, canvas.width / 2, canvas.height / 2 - (jump ? 26 : 0))
+  if (jump) {
+    g.fillStyle = '#ff8a3c'
+    g.font = 'bold 42px system-ui, sans-serif'
+    g.fillText(text['sign.jump'], canvas.width / 2, canvas.height / 2 + 42)
+  }
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.anisotropy = 4
@@ -479,7 +485,7 @@ function trimmed(samples: readonly TrackSample[], from: Lateral, to: Lateral, ma
 }
 
 /** 지름길 포장. 본선과 겹치는 부분은 잘라 내고, 맞닿는 가장자리의 높이는 본선 노면에 맞춘다. */
-function branchRoad(track: Track, samples: readonly TrackSample[], from: readonly number[], to: readonly number[], width: number, y: number): THREE.BufferGeometry {
+function branchRoad(track: Track, samples: readonly TrackSample[], from: readonly number[], to: readonly number[], width: number, y: number, omitRanges: readonly [number, number][] = []): THREE.BufferGeometry {
   const columns = 8
   const positions: number[] = []
   const uvs: number[] = []
@@ -491,7 +497,7 @@ function branchRoad(track: Track, samples: readonly TrackSample[], from: readonl
       const z = sample.z + sample.rz * lateral
       positions.push(x, track.shortcutSurface(x, z, sample.y) + y, z)
       uvs.push(lateral / width + 0.5, sample.s / 24)
-      if (i === samples.length - 1 || c === columns || Math.abs(to[i] - from[i]) + Math.abs(to[i + 1] - from[i + 1]) < 0.04) continue
+      if (i === samples.length - 1 || c === columns || omitRanges.some(([start, end]) => sample.s >= start && sample.s <= end) || Math.abs(to[i] - from[i]) + Math.abs(to[i + 1] - from[i + 1]) < 0.04) continue
       const a = i * (columns + 1) + c
       const b = a + columns + 1
       indices.push(a, b, a + 1, a + 1, b, b + 1)
@@ -503,6 +509,68 @@ function branchRoad(track: Track, samples: readonly TrackSample[], from: readonl
   geometry.setIndex(indices)
   geometry.computeVertexNormals()
   return geometry
+}
+
+/** 점프대와 착지대의 옆면, 그리고 틈을 마주 보는 경고 무늬의 앞면. */
+function jumpRamps(library: SurfaceLibrary, { samples, jump }: TrackShortcut, reach: number): THREE.Mesh[] {
+  const positions: number[] = []
+  const uvs: number[] = []
+  const indices: number[] = []
+  const foot = (sample: TrackSample) => sample.y - (sample.lift ?? 0) - 1.2
+  const { takeoffS, landS } = jump!
+  const solid = (sample: TrackSample) => (sample.lift ?? 0) > 0 && (sample.s <= takeoffS || sample.s >= landS)
+  for (const side of [-1, 1]) for (let i = 0; i < samples.length - 1; i += 1) {
+    const pair = [samples[i], samples[i + 1]]
+    if (!pair.every(solid) || (pair[0].s <= takeoffS && pair[1].s >= landS)) continue
+    const start = positions.length / 3
+    for (const sample of pair) for (const y of [sample.y + 0.02, foot(sample)]) {
+      positions.push(sample.x + sample.rx * side * reach, y, sample.z + sample.rz * side * reach)
+      uvs.push(sample.s / 6, y / 6)
+    }
+    indices.push(start, start + 2, start + 1, start + 1, start + 2, start + 3)
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+  const concrete = new THREE.MeshStandardMaterial({ map: library.load('concrete-color#kerb', '#5a5a53', true), color: '#8d949b', roughness: 0.9, side: THREE.DoubleSide })
+  const sides = new THREE.Mesh(geometry, concrete)
+  sides.castShadow = sides.receiveShadow = true
+  const stripes = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.7, side: THREE.DoubleSide })
+  const lip = samples.filter(sample => sample.s <= takeoffS).at(-1)!
+  const edge = samples.find(sample => sample.s >= landS)!
+  return [sides, ...[lip, edge].map(sample => {
+    const height = sample.y - foot(sample)
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(reach * 2, height), stripes)
+    face.position.set(sample.x, sample.y + 0.02 - height / 2, sample.z)
+    face.rotation.y = Math.atan2(sample.tx, sample.tz)
+    face.receiveShadow = true
+    return face
+  })]
+}
+
+/** 노랑과 검정 빗금. */
+function hazardTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 128
+  const g = canvas.getContext('2d')!
+  g.fillStyle = '#f2b51d'
+  g.fillRect(0, 0, 128, 128)
+  g.fillStyle = '#17191c'
+  for (const x of [-128, 0, 128]) {
+    g.beginPath()
+    g.moveTo(x, 128)
+    g.lineTo(x + 64, 128)
+    g.lineTo(x + 192, 0)
+    g.lineTo(x + 128, 0)
+    g.fill()
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.repeat.set(8, 3)
+  return texture
 }
 
 function pierOverlapsDriveableRoad(track: Track, x: number, z: number, height: number): boolean {
@@ -664,6 +732,9 @@ export class World {
       const occlusionMaterials: THREE.Material[] = []
       const { samples } = shortcut
       const openPath = { samples, closed: false }
+      // 점프 지름길은 점프대 끝과 착지대 사이에 길이 없다.
+      const { jump } = shortcut
+      const broken: [number, number][] = jump ? [[jump.takeoffS, jump.landS - (samples[1].s - samples[0].s)]] : []
       const branchHalfWidth = shortcut.width / 2
       const halves = samples.map(sample => sample.half ?? branchHalfWidth)
       const edgeAt = (side: number, offset: number) => halves.map(half => side * (half + offset))
@@ -676,7 +747,7 @@ export class World {
       // 본선에서 먼 쪽 가장자리에서 시작해 본선 가장자리를 만날 때까지만 깐다. 0.3m는 틈이 보이지 않게 겹친다.
       const far = edgeAt(-outer, 0)
       const near = trimmed(samples, far, edgeAt(outer, 0), -0.3, offMain)
-      const pavement = new THREE.Mesh(branchRoad(track, samples, outer > 0 ? far : near, outer > 0 ? near : far, shortcut.width, 0.03), branchMaterial)
+      const pavement = new THREE.Mesh(branchRoad(track, samples, outer > 0 ? far : near, outer > 0 ? near : far, shortcut.width, 0.03, broken), branchMaterial)
       pavement.renderOrder = 1
       pavement.receiveShadow = true
       this.scene.add(pavement)
@@ -686,7 +757,7 @@ export class World {
       for (const side of [-1, 1]) {
         const inner = edgeAt(side, 0)
         const shoulder = new THREE.Mesh(strip(track, {
-          ...openPath, from: inner, to: trimmed(samples, inner, edgeAt(side, GUARDRAIL_OFFSET + 0.25), 1.3, offMain), yFrom: 0.024, yTo: 0.024, uvLength: 14,
+          ...openPath, from: inner, to: trimmed(samples, inner, edgeAt(side, GUARDRAIL_OFFSET + 0.25), 1.3, offMain), yFrom: 0.024, yTo: 0.024, uvLength: 14, omitRanges: broken,
         }), shoulderMaterial)
         shoulder.receiveShadow = true
         this.scene.add(shoulder)
@@ -720,16 +791,20 @@ export class World {
           ...openPath,
           from: edgeAt(side, -0.65), to: edgeAt(side, -0.35),
           yFrom: 0.06, yTo: 0.06,
-          omitRanges: coveredRanges(samples, edgeAt(side, -0.65), 0.1, offMain),
+          omitRanges: [...broken, ...coveredRanges(samples, edgeAt(side, -0.65), 0.1, offMain)],
         }), branchEdgeMaterial))
         const offset = edgeAt(side, GUARDRAIL_OFFSET)
-        const railGaps = coveredRanges(samples, offset, GUARDRAIL_OFFSET - 0.02, offMain)
+        const railGaps = [...broken, ...coveredRanges(samples, offset, GUARDRAIL_OFFSET - 0.02, offMain)]
         this.scene.add(...guardRail(track, offset, side, { ...openPath, omitRanges: railGaps }, branchRailMaterial, branchPostMaterial))
         this.scene.add(new THREE.Mesh(strip(track, {
           ...openPath, from: offset, to: offset, yFrom: 0.97, yTo: 1.03, uvLength: 6, omitRanges: railGaps,
         }), branchGlowMaterial))
       }
-      this.scene.add(this.guideArrows(samples.filter(sample => sample.s > shortcut.clearFrom && sample.s < shortcut.clearTo), shortcut.width, 24, '#39e6f2'))
+      if (jump) {
+        this.scene.add(...jumpRamps(this.library, shortcut, branchHalfWidth + GUARDRAIL_OFFSET + 0.25))
+        this.scene.add(this.guideArrows(samples.filter(sample => sample.s > shortcut.clearFrom && sample.s < jump.takeoffS), shortcut.width, 9, '#ff7a2f'))
+        this.scene.add(this.guideArrows(samples.filter(sample => sample.s > jump.landS + 4 && sample.s < shortcut.clearTo), shortcut.width, 24, '#39e6f2'))
+      } else this.scene.add(this.guideArrows(samples.filter(sample => sample.s > shortcut.clearFrom && sample.s < shortcut.clearTo), shortcut.width, 24, '#39e6f2'))
       if (raised) this.overpassVisuals.push({ shortcut, materials: occlusionMaterials })
       this.scene.add(this.shortcutSign(shortcut))
     }
@@ -1161,7 +1236,7 @@ export class World {
     group.add(beam)
     const board = new THREE.Mesh(
       new THREE.PlaneGeometry(Math.min(16, span * 2), 1.45),
-      new THREE.MeshBasicMaterial({ map: shortcutTexture(shortcut.name), side: THREE.DoubleSide, toneMapped: false }),
+      new THREE.MeshBasicMaterial({ map: shortcutTexture(shortcut.name, shortcut.jump !== null), side: THREE.DoubleSide, toneMapped: false }),
     )
     board.position.set(0, 2.55, 0.28)
     group.add(board)

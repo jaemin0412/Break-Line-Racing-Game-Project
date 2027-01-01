@@ -24,6 +24,9 @@ const STUCK_SECONDS = 1.6
 const BRANCH_LEAD = 90
 const BRANCH_TAIL = 60
 
+/** AI가 점프대 끝에서 이만큼 앞(m)부터 부스터를 켠다. */
+const JUMP_BOOST_LEAD = 75
+
 type LinePoint = { x: number; z: number; tx: number; tz: number; rx: number; rz: number }
 /** AI가 따라가는 길. 본선은 닫혀 있고, 지름길은 들어가기 전부터 합류한 뒤까지를 이은 열린 길이다. */
 type Line = { points: readonly LinePoint[]; limits: Float64Array; closed: boolean }
@@ -238,7 +241,20 @@ export class AiDriver {
       car.boostSlots = Math.max(1, car.boostSlots)
     }
     const over = car.forward - allowed
+    // 점프 지름길은 점프대에 오르기 전에 부스터를 켜야 건널 수 있다.
+    if (this.beforeJump() && car.boostRemaining <= 0) {
+      car.boostSlots = Math.max(1, car.boostSlots)
+      return { ...IDLE_INPUT, steer: this.steerTo(near, this.lane), throttle: 1, boost: true }
+    }
     return { ...IDLE_INPUT, steer: this.steerTo(near, this.lane), throttle: over < 0 ? 1 : 0, brake: car.forward - corner > 1 ? Math.min(1, (car.forward - corner) / 5) : 0, boost }
+  }
+
+  /** 부스터를 켤 만큼 점프대에 가까이 왔는지. */
+  private beforeJump(): boolean {
+    if (!this.branch) return false
+    const { jump } = this.track.shortcuts[this.branches.indexOf(this.branch.line)]
+    const left = jump ? jump.takeoffS - (this.branch.index - BRANCH_LEAD) : -1
+    return left > 0 && left < JUMP_BOOST_LEAD
   }
 
   private steerTo(near: TrackNearest, lane: number): number {
@@ -272,6 +288,12 @@ export class AiDriver {
   }
 
   private recover(seconds: number): void {
+    if (this.car.fallen) {
+      this.path = this.car.reset(this.track, this.path, 8)
+      this.branch = null
+      this.lastS = this.track.nearest(this.car.x, this.car.z, this.path).pathS
+      return
+    }
     this.stuck = this.finishMs === 0 && Math.abs(this.car.forward) < 2 ? this.stuck + seconds : 0
     if (this.stuck < STUCK_SECONDS) return
     this.stuck = 0

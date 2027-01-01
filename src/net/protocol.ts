@@ -234,7 +234,7 @@ function validShortcut(raw: unknown, checkpoints: number, width: number): raw is
   return typeof id === 'string' && id.length > 0 && id.length <= 32 && typeof name === 'string' && name.length > 0 && name.length <= 48
     && isUint(fromCheckpoint) && isUint(toCheckpoint) && fromCheckpoint < toCheckpoint && toCheckpoint < checkpoints
     && optional('handle', 0, 110) && optional('exitHandle', 0, 110) && optional('fromOffset', 0, 500) && optional('toOffset', 0, 500)
-    && optional('width', 6, width) && optional('bridgeLift', 0, 18) && (raw.joinSide === undefined || raw.joinSide === 1 || raw.joinSide === -1)
+    && optional('width', 6, width) && optional('bridgeLift', 0, 18) && optional('jumpRise', 0, 10) && optional('jumpGap', 0, 60) && (raw.joinSide === undefined || raw.joinSide === 1 || raw.joinSide === -1)
     && Array.isArray(points) && points.length <= 4 && points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
 }
 

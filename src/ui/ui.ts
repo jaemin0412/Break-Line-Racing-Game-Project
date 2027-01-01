@@ -100,6 +100,10 @@ export type HudView = {
   boosting: boolean
   /** 드리프트가 풀린 직후 반대로 꺾어 빨리 빠져나왔다(커팅). */
   cut: boolean
+  /** 방금 쓴 톡톡이나 숏드리프트. */
+  technique: 'tap' | 'short' | null
+  /** 점프 지름길을 건너려면 부스터를 켜야 한다. 부스터가 없으면 `empty`. */
+  jumpCall: 'boost' | 'empty' | null
   /** 지금 가속 키를 다시 누르면 순간 부스터가 나간다. */
   instantReady: boolean
   /** 순간 부스터로 밀리는 중. */
@@ -724,10 +728,11 @@ export class Ui {
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
-    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.instantReady ? instantText : view.cut ? t('hud.cut') : view.turbo ? t('hud.turbo') : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
+    const jumpText = view.jumpCall === 'empty' ? t('hud.jump.empty') : view.jumpCall ? this.input.method === 'touch' ? t('hud.jump.boost.touch') : t('hud.jump.boost', { key: boostKey }) : ''
+    const arcadeText = banner !== '' ? '' : jumpText !== '' ? jumpText : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.technique === 'tap' ? t('hud.tap') : view.instantReady ? instantText : view.cut ? t('hud.cut') : view.technique === 'short' ? t('hud.shortDrift') : view.turbo ? t('hud.turbo') : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.instantReady ? 'instant' : view.cut ? 'cut' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
+    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = jumpText !== '' ? 'jump' : this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.technique === 'tap' ? 'redrift' : view.instantReady ? 'instant' : view.cut || view.technique === 'short' ? 'cut' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
     const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
@@ -1512,6 +1517,9 @@ ${REPLAY_TEMPLATE}
     <ul></ul>
     <p data-i18n="guide.tip"></p>
     <p data-i18n="guide.tip.instant"></p>
+    <p data-i18n="guide.tip.short"></p>
+    <p data-i18n="guide.tip.tap"></p>
+    <p data-i18n="guide.tip.jump"></p>
     ${canLockKeys() ? '<p data-i18n="guide.fullscreenTip"></p>' : ''}
   </aside>
 </section>

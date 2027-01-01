@@ -88,7 +88,7 @@ describe('track sampling', () => {
     }
   })
 
-  it('gives each time-attack course a narrowed shortcut saving at least 20% over 2–4 checkpoints', () => {
+  it('gives each time-attack course a narrowed shortcut saving at least 20% over 2–5 checkpoints', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       expect(course.shortcuts.length, data.id).toBeGreaterThan(0)
@@ -96,7 +96,7 @@ describe('track sampling', () => {
         const checkpointSpan = (shortcut.toCheckpoint - shortcut.fromCheckpoint + course.checkpoints) % course.checkpoints
         const replacedMainLength = (shortcut.toS - shortcut.fromS + course.length) % course.length
         expect(checkpointSpan, data.id).toBeGreaterThanOrEqual(2)
-        expect(checkpointSpan, data.id).toBeLessThanOrEqual(4)
+        expect(checkpointSpan, data.id).toBeLessThanOrEqual(5)
         expect(shortcut.length, `${data.id}/${shortcut.id} should save at least 20%`).toBeLessThan(replacedMainLength * 0.8)
         expect(shortcut.width, data.id).toBeLessThan(course.width)
         expect(shortcut.width, data.id).toBeGreaterThan(course.width * 0.65)
@@ -133,25 +133,24 @@ describe('track sampling', () => {
     }
   })
 
-  it('raises shortcut crossings into a bridge and returns smoothly to both road joins', () => {
-    let raisedRoutes = 0
-    for (const data of TIME_ATTACK_TRACKS) {
+  it('climbs a ramp, breaks the road at the lip and lands level with both road joins', () => {
+    for (const data of [DEFAULT_TRACK, ...TIME_ATTACK_TRACKS]) {
       const course = new Track(data)
       for (const shortcut of course.shortcuts) {
-        if (!(shortcut.bridgeLift && shortcut.bridgeLift > 0)) continue
-        raisedRoutes += 1
-        const first = shortcut.samples[0]
-        const middle = shortcut.samples[Math.floor(shortcut.samples.length / 2)]
-        const last = shortcut.samples[shortcut.samples.length - 1]
-        const entryY = course.pointAt(shortcut.fromS, 0).y
-        const exitY = course.pointAt(shortcut.toS, 0).y
-        expect(first.y, `${data.id}/${shortcut.id} entry`).toBeCloseTo(entryY, 1)
-        expect(last.y, `${data.id}/${shortcut.id} exit`).toBeCloseTo(exitY, 1)
-        expect(middle.lift, `${data.id}/${shortcut.id} lift`).toBeGreaterThan(shortcut.bridgeLift * 0.9)
-        expect(course.nearest(middle.x, middle.z, shortcut.id).pathId, data.id).toBe(shortcut.id)
+        const where = `${data.id}/${shortcut.id}`
+        const { takeoffS, landS } = shortcut.jump!
+        const lift = (s: number) => shortcut.samples.find(sample => sample.s >= s)!.lift!
+        expect(shortcut.samples[0].y, `${where} entry`).toBeCloseTo(course.pointAt(shortcut.fromS, 0).y, 1)
+        expect(shortcut.samples.at(-1)!.y, `${where} exit`).toBeCloseTo(course.pointAt(shortcut.toS, 0).y, 1)
+        expect([lift(shortcut.clearFrom), lift(shortcut.clearTo)], where).toEqual([0, 0])
+        expect(lift(takeoffS), `${where} lip`).toBeCloseTo(5, 0)
+        expect(lift(landS), `${where} landing`).toBeGreaterThan(3)
+        expect(landS - takeoffS, `${where} gap`).toBe(32)
+        // 날아가는 동안 똑바로 가도 벽에 닿지 않게 틈 앞뒤는 곧다.
+        const across = shortcut.samples.filter(sample => sample.s > takeoffS - 20 && sample.s < landS + 10)
+        for (const sample of across) expect(sample.tx * across[0].tx + sample.tz * across[0].tz, `${where} straight`).toBeGreaterThan(0.999)
       }
     }
-    expect(raisedRoutes).toBe(4)
   })
 
   it('keeps the preferred shortcut at its offset fork and merge coordinates', () => {
@@ -184,7 +183,7 @@ describe('track sampling', () => {
             previousY = near.y
           }
         }
-        for (const sample of route.samples) expect(Math.abs(sample.grade), data.id).toBeLessThan(0.4)
+        for (const sample of route.samples) expect(Math.abs(sample.grade), data.id).toBeLessThan(0.45)
       }
     }
   })

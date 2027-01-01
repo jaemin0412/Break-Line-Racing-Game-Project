@@ -1,11 +1,14 @@
 import type { CarRules } from '../net/protocol'
-import { GUARDRAIL_OFFSET, type Track } from './track'
+import { GUARDRAIL_OFFSET, type Track, type TrackNearest, type TrackShortcut } from './track'
 
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
 export type Motion = { x: number; z: number; yaw: number; vx: number; vz: number }
 
-export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean; brakeLightOverride?: boolean; /** 키보드처럼 0과 1만 있는 조향. 램프로 부드럽게 만든다. */ digitalSteer?: boolean; /** 가속이 자동이라 다시 누를 수 없을 때. 순간 부스터가 저절로 나간다. */ autoInstant?: boolean }
+export type CarInput = { throttle: number; brake: number; steer: number; handbrake: boolean; handbrakeStrength: number; boost: boolean; brakeLightOverride?: boolean; /** 키보드처럼 0과 1만 있는 조향. 램프로 부드럽게 만든다. */ digitalSteer?: boolean; /** 램프를 거치기 전의 조향. 방향키를 톡톡 치는 것을 읽는다. 없으면 `steer`를 쓴다. */ steerIntent?: number; /** 가속이 자동이라 다시 누를 수 없을 때. 순간 부스터가 저절로 나간다. */ autoInstant?: boolean }
 export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, handbrakeStrength: 0, boost: false }
+
+/** 누르고 있는 방향. 왼쪽 -1, 오른쪽 1, 안 누르면 0. */
+const intentOf = ({ steer, steerIntent = steer }: CarInput): number => (Math.abs(steerIntent) > 0.45 ? Math.sign(steerIntent) : 0)
 
 /** Longest step the own car takes at once, so a resumed tab does not jump. */
 const MAX_STEP = 0.05
@@ -25,7 +28,9 @@ const REDRIFT_WINDOW = 0.5
 const REDRIFT_SHOWN = 0.9
 const MIN_DRIFT_RELEASE_CHARGE = 0.08
 export const MAX_BOOST_SLOTS = 2
-export const BOOST_DURATION = 2.5
+export const BOOST_DURATION = 3.5
+/** 드리프트를 하지 않아도 달리는 동안 1초에 차는 게이지. 약 25초에 부스터 하나다. */
+const PASSIVE_CHARGE_RATE = 0.04
 const BOOST_ACCEL = 22
 /** 부스터를 쓰는 동안의 최고 속도 배율. 어떤 힘을 받아도 이 속도를 넘지 못한다(server/verifyRun.mjs의 BOOST_SPEED와 같은 값). */
 const BOOST_CAP = 1.24
@@ -37,7 +42,7 @@ const INSTANT_EARLY = 0.15
 const INSTANT_ACCEL = 18
 const INSTANT_CAP = 1.12
 /** 드리프트 키를 누르는 순간 차 머리가 안쪽으로 툭 꺾이는 회전 속도(rad/s). 빠르게 사라진다. */
-const DRIFT_KICK = 1.4
+const DRIFT_KICK = 1.8
 /** 미끄러지며 잃는 속도 중 되살리는 비율. 커팅을 하면 거의 잃지 않는다. */
 const DRIFT_KEEP = 0.5
 const CUT_KEEP = 0.95
@@ -46,6 +51,27 @@ const CUT_GRIP = 10
 /** 이보다 얕은 드리프트는 커팅했다고 알리지 않는다. */
 const CUT_STRENGTH = 0.45
 const CUT_SHOWN = 0.7
+/** 톡톡이: 깊은 드리프트를 놓은 뒤 코너 쪽 방향키를 톡톡 치면, 칠 때마다 이 시간(초)만큼 더 끌린다. 치지 않으면 저절로 풀린다. */
+const TAP_SECONDS = 0.34
+/** 칠 때마다 남는 깊이의 비율. 이보다 얕아지면 더 끌리지 않는다. */
+const TAP_KEEP = 0.85
+const TAP_MIN_STRENGTH = 0.25
+/** 끌리는 동안 차는 게이지(드리프트에 대한 비율)와 지키는 속도. */
+const TAP_CHARGE = 0.5
+const TAP_SPEED_KEEP = 0.9
+/** 숏드리프트: 드리프트 키를 이 시간(초) 안에 놓으면 차가 머리를 돌린 쪽으로 바로 자리를 옮긴다. 게이지도 조금 찬다. */
+const SHORT_DRIFT_SECONDS = 0.24
+const SHORT_SETTLE_SECONDS = 0.3
+const SHORT_GRIP = 9
+const SHORT_CHARGE = 0.05
+/** 톡톡이와 숏드리프트를 화면에 알려 주는 시간(초). */
+const TECHNIQUE_SHOWN = 0.7
+/** 점프대를 떠나는 순간 부스터가 켜져 있고(막 끝난 것도 조금 봐준다) 이 속도(m/s)를 넘어야 틈을 건넌다. */
+const JUMP_BOOST_GRACE = 0.25
+const JUMP_MIN_SPEED = 28
+const FALL_GRAVITY = 26
+/** 틈의 바닥에 떨어지고 나서 복귀할 때까지의 시간(초). */
+const FALL_REST = 0.4
 /** 앞차 뒤에 바짝 붙었을 때 더해지는 가속(m/s²)과 최고 속도 배율. */
 const DRAFT_ACCEL = 6
 const DRAFT_CAP = 0.06
@@ -104,6 +130,24 @@ export class OwnCar implements Motion {
   /** 앞차의 바람길을 타는 정도(0~1). 다른 차를 아는 쪽(game.ts)이 스텝마다 정해 준다. */
   draft = 0
   private boostWasHeld = false
+  /** 톡톡이로 끌리는 남은 시간(초)과 깊이. */
+  private tap = { left: 0, strength: 0 }
+  private steerHeld = 0
+  private driftSeconds = 0
+  private settleSeconds = 0
+  /** 방금 쓴 기술과 화면에 알려 줄 남은 시간(초). */
+  technique: { id: 'tap' | 'short'; left: number } = { id: 'tap', left: 0 }
+  /** 점프 지름길의 틈 위에 떠 있는 동안, 건너는 중인지 떨어지는 중인지. */
+  flight: 'clear' | 'fall' | null = null
+  /** 틈으로 떨어진 깊이(m). 그릴 때 길 높이에서 뺀다. */
+  drop = 0
+  private dropSpeed = 0
+  private grounded = 0
+  /** 틈에 떨어져 복귀를 기다린다. 게임이 R 키와 같은 복귀를 부른다. */
+  fallen = false
+  /** 틈을 건너 방금 내려앉았다. 게임이 읽고 지운다. */
+  landed = false
+  private sinceBoost = Infinity
   /** 직전 고정 스텝의 자세. 60Hz보다 빠른 화면에서 두 스텝 사이를 보간할 때 쓴다. */
   private previous = { x: 0, z: 0, yaw: 0 }
 
@@ -121,7 +165,8 @@ export class OwnCar implements Motion {
   }
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, redriftSeconds: 0, lastDrift: { side: 0, strength: 0, left: 0 }, carriedStrength: 0, handbrakeWasHeld: false, cutSeconds: 0, instant: { seconds: 0, left: 0 }, throttleHeld: true, sinceThrottlePress: Infinity, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, redriftSeconds: 0, lastDrift: { side: 0, strength: 0, left: 0 }, carriedStrength: 0, handbrakeWasHeld: false, cutSeconds: 0, instant: { seconds: 0, left: 0 }, throttleHeld: true, sinceThrottlePress: Infinity, boostWasHeld: false,
+      tap: { left: 0, strength: 0 }, steerHeld: 0, driftSeconds: 0, settleSeconds: 0, technique: { id: 'tap', left: 0 }, flight: null, drop: 0, dropSpeed: 0, grounded: 0, fallen: false, landed: false, sinceBoost: Infinity })
     this.capture()
   }
 
@@ -133,13 +178,14 @@ export class OwnCar implements Motion {
     this.lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw);
   }
 
-  /** Puts the car back on the centreline at the nearest point, facing along the track. */
-  reset(track: Track, preferredPathId = track.id, speed = 0): void {
-    const near = track.nearest(this.x, this.z, preferredPathId)
+  /** Puts the car back on the centreline at the nearest point, facing along the track. 돌아온 길의 id를 준다. */
+  reset(track: Track, preferredPathId = track.id, speed = 0): string {
+    const near = track.respawnAt(track.nearest(this.x, this.z, preferredPathId))
     // 모아 둔 부스터는 복귀해도 잃지 않는다. 쓰던 부스터와 순간 부스터만 끝난다.
     const { boostSlots, boostCharge } = this
-    this.place(near.cx, near.cz, Math.atan2(near.tx, near.tz))
+    this.place(near.x, near.z, Math.atan2(near.tx, near.tz))
     Object.assign(this, { boostSlots, boostCharge, vx: near.tx * speed, vz: near.tz * speed, forward: speed })
+    return near.pathId
   }
 
   /** A clean start boost: it uses the existing effect without spending a drift-earned slot. */
@@ -162,6 +208,11 @@ export class OwnCar implements Motion {
   }
 
   private stepSubstep(dt: number, input: CarInput, track: Track, rules: CarRules & { driftCharge?: number }, preferredPathId?: string): number {
+    const here = track.nearest(this.x, this.z, preferredPathId)
+    this.sinceBoost = this.boostRemaining > 0 ? 0 : this.sinceBoost + dt
+    const gap = track.gapAt(here)
+    if (gap) return this.fly(dt, input, track, rules, here, gap, preferredPathId)
+    if (this.flight) Object.assign(this, { landed: this.flight === 'clear', flight: null, drop: 0, dropSpeed: 0, grounded: 0 })
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
     let vf = this.vx * sin + this.vz * cos
@@ -182,7 +233,7 @@ export class OwnCar implements Motion {
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
     // Gravity opposes climbs and assists descents; online/default tracks remain flat.
-    vf -= track.nearest(this.x, this.z, preferredPathId).grade * 9.81 * dt
+    vf -= here.grade * 9.81 * dt
     // Drift turn, grip loss and charge all scale continuously with how firmly the brake is held.
     const wasDrifting = this.drifting
     const handbrakeStrength = input.handbrake ? Math.max(0, Math.min(1, input.handbrakeStrength)) : 0
@@ -190,8 +241,12 @@ export class OwnCar implements Motion {
     const pressed = handbrakeStrength > 0.04 && !this.handbrakeWasHeld
     this.handbrakeWasHeld = handbrakeStrength > 0.04
     this.redriftSeconds = Math.max(0, this.redriftSeconds - dt)
+    this.technique.left = Math.max(0, this.technique.left - dt)
+    this.settleSeconds = Math.max(0, this.settleSeconds - dt)
     const last = this.lastDrift
     if (this.drifting) {
+      this.driftSeconds = wasDrifting ? this.driftSeconds + dt : dt
+      this.tap.left = 0
       const side = Math.sign(input.steer)
       if (!wasDrifting) {
         if (pressed) this.yawVelocity -= side * DRIFT_KICK
@@ -203,23 +258,25 @@ export class OwnCar implements Motion {
       this.driftStrength = Math.max(handbrakeStrength, this.carriedStrength)
       Object.assign(last, { side, strength: this.driftStrength, left: REDRIFT_WINDOW })
     } else {
-      this.driftStrength = 0
       last.left = Math.max(0, last.left - dt)
+      if (wasDrifting && vf > 7 && this.driftSeconds <= SHORT_DRIFT_SECONDS) {
+        this.settleSeconds = SHORT_SETTLE_SECONDS
+        this.addCharge(SHORT_CHARGE)
+        this.technique = { id: 'short', left: TECHNIQUE_SHOWN }
+      }
+      this.driftStrength = this.stepTap(dt, input, vf)
+      if (this.driftStrength > 0) this.addCharge(dt * DRIFT_CHARGE_RATE * TAP_CHARGE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
+      else if (Math.abs(vf) > 7) this.addCharge(dt * PASSIVE_CHARGE_RATE)
     }
+    this.steerHeld = intentOf(input)
+    const sliding = this.driftStrength > 0
     if (this.drifting) {
       this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
     } else {
       const reward = wasDrifting && vf > 7 ? INSTANT_BOOST.find(level => this.driftCharge >= level.charge) : undefined
       if (reward) Object.assign(this.instant, { seconds: reward.seconds, left: INSTANT_WINDOW })
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
-        if (this.boostSlots < MAX_BOOST_SLOTS) {
-          this.boostCharge += this.driftCharge
-          while (this.boostCharge >= 1 && this.boostSlots < MAX_BOOST_SLOTS) {
-            this.boostCharge -= 1
-            this.boostSlots += 1
-          }
-          if (this.boostSlots >= MAX_BOOST_SLOTS) this.boostCharge = 0
-        }
+        this.addCharge(this.driftCharge)
         this.driftCharge = 0
       } else {
         this.driftCharge = Math.max(0, this.driftCharge - dt * 2.5)
@@ -253,11 +310,11 @@ export class OwnCar implements Motion {
     const speed = Math.abs(vf)
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
-    let turn = rules.turnRate * (this.drifting ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
+    let turn = rules.turnRate * (sliding ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
     // 부스터가 막 끝나 아직 최고 속도보다 빠를 때도 넘친 만큼 도와준다.
     const boostDrift = this.driftStrength * (boostActive ? 1 : Math.max(0, Math.min(1, (vf / rules.maxSpeed - 1) / (BOOST_CAP - 1))))
     turn *= 1 + BOOST_DRIFT_TURN * boostDrift
-    if (this.drifting && vf > 0) {
+    if (sliding && vf > 0) {
       const angle = Math.atan2(vr, vf) * Math.sign(input.steer)
       const limit = DRIFT_ANGLE[0] + (DRIFT_ANGLE[1] - DRIFT_ANGLE[0]) * this.driftStrength
       turn *= Math.max(0, Math.min(1, 1 - (angle - limit) / DRIFT_ANGLE_FADE))
@@ -279,11 +336,11 @@ export class OwnCar implements Motion {
     if (cutting > 0.5 && last.strength >= CUT_STRENGTH && this.cutSeconds <= 0 && Math.abs(vr) > 2) this.cutSeconds = CUT_SHOWN
     else this.cutSeconds = Math.max(0, this.cutSeconds - dt)
     const before = Math.hypot(vf, vr)
-    vr *= Math.exp(-(grip + CUT_GRIP * cutting) * dt)
+    vr *= Math.exp(-(grip + CUT_GRIP * cutting + (this.settleSeconds > 0 ? SHORT_GRIP : 0)) * dt)
     if (vf > 7 && (this.drifting || last.left > 0)) {
       // 미끄러짐이 잡히며 사라지는 속도의 일부를 차가 보는 쪽으로 되살린다. 원래보다 빨라지지는 않는다.
       const after = Math.hypot(vf, vr)
-      const speed = after + (before - after) * (DRIFT_KEEP + (CUT_KEEP - DRIFT_KEEP) * cutting)
+      const speed = after + (before - after) * (this.settleSeconds > 0 ? CUT_KEEP : !this.drifting && sliding ? TAP_SPEED_KEEP : DRIFT_KEEP + (CUT_KEEP - DRIFT_KEEP) * cutting)
       vf = Math.sqrt(Math.max(0, speed * speed - vr * vr))
     }
     this.vx = nsin * vf + ncos * vr
@@ -295,6 +352,71 @@ export class OwnCar implements Motion {
     this.z += this.vz * dt
     this.distance += Math.hypot(this.vx, this.vz) * dt
 
+    return this.collide(track, rules, preferredPathId)
+  }
+
+  /** 게이지를 채운다. 가득 차면 부스터 팩이 되고, 팩이 두 개면 더 모이지 않는다. */
+  private addCharge(amount: number): void {
+    if (this.boostSlots >= MAX_BOOST_SLOTS) return
+    this.boostCharge += amount
+    while (this.boostCharge >= 1 && this.boostSlots < MAX_BOOST_SLOTS) {
+      this.boostCharge -= 1
+      this.boostSlots += 1
+    }
+    if (this.boostSlots >= MAX_BOOST_SLOTS) this.boostCharge = 0
+  }
+
+  /** 톡톡이. 드리프트가 풀린 직후 같은 쪽 방향키를 새로 칠 때마다 조금 더 끌린다. 끌리는 깊이를 돌려준다. */
+  private stepTap(dt: number, input: CarInput, vf: number): number {
+    const { tap, lastDrift: last } = this
+    const side = intentOf(input)
+    const pressed = side !== 0 && side !== this.steerHeld
+    // 반대로 꺾으면 커팅이므로 바로 멎는다.
+    if (vf <= 7 || (side !== 0 && side !== last.side)) tap.left = 0
+    else if (pressed && last.left > 0 && last.strength >= CUT_STRENGTH) {
+      tap.strength = (tap.left > 0 || tap.strength > 0 ? tap.strength : last.strength) * TAP_KEEP
+      if (tap.strength >= TAP_MIN_STRENGTH) {
+        tap.left = TAP_SECONDS
+        last.left = REDRIFT_WINDOW
+        this.technique = { id: 'tap', left: TECHNIQUE_SHOWN }
+      }
+    }
+    if (last.left <= 0) tap.strength = 0
+    if (tap.left <= 0) return 0
+    tap.left = Math.max(0, tap.left - dt)
+    return tap.strength
+  }
+
+  /** 점프 지름길의 틈 위. 부스터를 켠 차는 그대로 날아가고, 아니면 바닥으로 떨어져 복귀를 기다린다. */
+  private fly(dt: number, input: CarInput, track: Track, rules: CarRules, here: TrackNearest, route: TrackShortcut, preferredPathId?: string): number {
+    const along = this.vx * here.tx + this.vz * here.tz
+    this.flight ??= this.sinceBoost <= JUMP_BOOST_GRACE && along >= JUMP_MIN_SPEED ? 'clear' : 'fall'
+    if (this.drifting) this.addCharge(this.driftCharge)
+    Object.assign(this, { drifting: false, driftStrength: 0, driftCharge: 0, handbrakeWasHeld: input.handbrake, boostWasHeld: input.boost, steerHeld: intentOf(input) })
+    this.boostRemaining = Math.max(0, this.boostRemaining - dt)
+    this.turboRemaining = Math.max(0, this.turboRemaining - dt)
+    this.yaw += this.yawVelocity * dt
+    this.yawVelocity *= Math.exp(-dt * 8)
+    if (this.flight === 'fall') {
+      const floor = route.samples[here.index].lift ?? 0
+      this.dropSpeed += FALL_GRAVITY * dt
+      this.drop += this.dropSpeed * dt
+      if (this.drop >= floor) {
+        this.drop = floor
+        this.grounded += dt
+        this.vx *= Math.exp(-dt * 4)
+        this.vz *= Math.exp(-dt * 4)
+        if (this.grounded >= FALL_REST) this.fallen = true
+      }
+      // 점프대와 착지대의 벽에 막혀 틈을 벗어나지 못한다.
+      const { takeoffS, landS } = route.jump!
+      if ((along > 0 && here.pathS > landS - 1.8) || (along < 0 && here.pathS < takeoffS + 1.8)) this.vx = this.vz = 0
+    }
+    this.forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw)
+    this.lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw)
+    this.x += this.vx * dt
+    this.z += this.vz * dt
+    this.distance += Math.hypot(this.vx, this.vz) * dt
     return this.collide(track, rules, preferredPathId)
   }
 

@@ -691,6 +691,8 @@ async function boot(): Promise<void> {
           redrift: g.redrift,
           boosting: g.boosting,
           cut: g.cut,
+          technique: g.technique,
+          jumpCall: g.jumpCall,
           instantReady: g.instantReady,
           turbo: g.turbo,
           draft: g.draft,
