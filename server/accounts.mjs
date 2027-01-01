@@ -445,7 +445,8 @@ export class Accounts {
     if (!user) throw new ApiError(401, 'login_required');
     if (typeof body.vehicle !== 'string' || !user.vehicles.includes(body.vehicle)) throw new ApiError(403, 'vehicle_not_owned');
     if (body.paint !== null && !isPaint(body.paint)) throw new ApiError(400, 'invalid_request');
-    await pool.execute('UPDATE user_vehicles v JOIN users u ON u.id = v.user_id SET v.paint_color = ? WHERE u.username = ? AND v.vehicle_id = ?', [body.paint, user.username, body.vehicle]);
+    // 관리자는 구입한 적 없는 차도 칠할 수 있어 행이 없을 수 있다.
+    await pool.execute('INSERT INTO user_vehicles (user_id, vehicle_id, acquired_at, paint_color) SELECT id, ?, UTC_TIMESTAMP(), ? FROM users WHERE username = ? ON DUPLICATE KEY UPDATE paint_color = VALUES(paint_color)', [body.vehicle, body.paint, user.username]);
     const { [body.vehicle]: _, ...paints } = user.paints;
     return { user: { ...user, paints: body.paint ? { ...paints, [body.vehicle]: body.paint } : paints } };
   }
@@ -613,11 +614,11 @@ export class Accounts {
 
   async userByToken(pool, token) {
     const [[row]] = await pool.execute(
-      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, u.selected_driver, u.coins, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
+      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, u.selected_driver, u.coins, u.is_admin, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
       [sha256(token)]);
     if (!row) return null;
     const [rows] = await pool.execute('SELECT vehicle_id, owned, paint_color FROM user_vehicles WHERE user_id = ?', [row.id]);
-    const vehicles = SHOP_ORDER.filter(id => id === SHOP.starter || rows.some(item => item.vehicle_id === id && item.owned));
+    const vehicles = SHOP_ORDER.filter(id => row.is_admin || id === SHOP.starter || rows.some(item => item.vehicle_id === id && item.owned));
     const paints = Object.fromEntries(rows.filter(item => item.paint_color).map(item => [item.vehicle_id, item.paint_color]));
     // 모든 차가 기본 지급이던 때 고른 차를 아직 사지 않았으면 기본 차량을 탄다.
     const selectedVehicle = vehicles.includes(row.selected_vehicle) ? row.selected_vehicle : SHOP.starter;
