@@ -35,7 +35,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 
 ## 회원과 차고
 
-회원가입을 하면 차고에서 고른 차가 MySQL에 저장되어 다른 PC에서도 이어집니다. DB가 없으면 회원 기능만
+회원가입을 하면 차고에서 고른 차와 차량별 색이 MySQL에 저장되어 다른 PC에서도 이어집니다. DB가 없으면 회원 기능만
 꺼지고 비회원으로 그대로 플레이할 수 있습니다.
 
 1. MySQL 8을 켜고 `server/.env.example`을 `server/.env`로 복사해 `DB_USER`, `DB_PASSWORD`를 채웁니다.

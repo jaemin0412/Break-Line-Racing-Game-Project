@@ -3,6 +3,8 @@
  * Clients simulate their own cars immediately. The server owns rooms, readiness, race phases,
  * checkpoint/lap progress and ranks, and emits fixed-rate timestamped vehicle snapshots.
  */
+import { isPaint } from '../game/paint'
+
 export const BUILD = 'brakeline-v3'
 export const MAX_MESSAGE_BYTES = 4096
 export const MAX_PLAYERS = 4
@@ -53,6 +55,8 @@ export type SeatState = {
   time_ms: number
   /** 준비할 때 고른 차종. 대기실에서 상대 차를 그리는 데 쓴다. */
   vehicle?: VehicleId
+  /** 준비할 때 고른 차체 색(#rrggbb). 고르지 않았으면 null이고 좌석 색으로 그린다. */
+  paint?: string | null
 }
 
 export type ResumePose = {
@@ -267,6 +271,7 @@ function validSeat(raw: unknown, checkpoints: number): raw is SeatState {
     && isUint(raw.place) && raw.place <= MAX_PLAYERS
     && isUint(raw.time_ms) && raw.time_ms <= 86_400_000
     && (raw.vehicle === undefined || isVehicle(raw.vehicle))
+    && (raw.paint === undefined || raw.paint === null || isPaint(raw.paint))
 }
 
 function validSnapshotCar(raw: unknown): raw is SnapshotCar {

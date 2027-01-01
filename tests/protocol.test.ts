@@ -63,6 +63,10 @@ describe('v3 room lifecycle', () => {
     expect(decode(room(), ROOM, 4)).toBeNull()
     expect(decode(room({ phase: 'racing' }), ROOM, 0)).toBeNull()
     expect(decode(room({ seats: { ...seats(), p4: { connected: false } } }), ROOM, 0)).toBeNull()
+    const painted = (paint: unknown) => decode(room({ seats: { ...seats(), p1: { ...seats().p1, paint } } }), ROOM, 0)
+    expect((painted('#2376ff') as RoomState).seats.p1.paint).toBe('#2376ff')
+    expect(painted(null)).not.toBeNull()
+    expect(painted('red')).toBeNull()
   })
   it('rejects invalid finish events and ranks', () => {
     expect(decode(room({ winner: 'p5' }), ROOM, 0)).toBeNull()

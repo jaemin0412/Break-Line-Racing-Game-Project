@@ -38,6 +38,8 @@ export async function verifyPassword(password, stored) {
   return timingSafeEqual(key, expected);
 }
 
+/** 차체 색은 소문자 #rrggbb만 받는다. */
+export const isPaint = value => typeof value === 'string' && /^#[0-9a-f]{6}$/.test(value);
 const within = (text, { min, max }) => { const length = [...text].length; return length >= min && length <= max; };
 
 function readCredentials(body) {
@@ -53,6 +55,7 @@ export function readSignup(body) {
   if (!within(username, LIMITS.username) || !/^[a-z0-9_]+$/.test(username)) throw new ApiError(400, 'invalid_username', 'username');
   if (!within(nickname, LIMITS.nickname) || !/^[\p{L}\p{N}_]+$/u.test(nickname)) throw new ApiError(400, 'invalid_nickname', 'nickname');
   if (!within(password, LIMITS.password)) throw new ApiError(400, 'invalid_password', 'password');
+  if (password.toLowerCase() === username || LIMITS.commonPasswords.includes(password.toLowerCase()) || /^(.)\1+$/u.test(password)) throw new ApiError(400, 'weak_password', 'password');
   return { username, nickname, password };
 }
 
@@ -109,6 +112,7 @@ export class Accounts {
       'POST /api/login': this.login,
       'POST /api/logout': this.logout,
       'PUT /api/garage/vehicle': this.selectVehicle,
+      'PUT /api/garage/paint': this.paintVehicle,
     };
     setInterval(() => { this.limiter.sweep(); void this.deleteExpired(); }, 60 * 60_000).unref();
   }
@@ -160,6 +164,7 @@ export class Accounts {
     const { username, nickname, password } = readSignup(body);
     this.limiter.take(`signup:${this.address(request)}`, MAX_SIGNUPS_PER_ADDRESS);
     const vehicle = this.starters.includes(body.vehicle) ? body.vehicle : this.starters[0];
+    const paints = Object.fromEntries(this.starters.filter(id => isPaint(body.paints?.[id])).map(id => [id, body.paints[id]]));
     const hash = await hashPassword(password);
     const token = randomBytes(32).toString('base64url');
     const connection = await pool.getConnection();
@@ -168,7 +173,7 @@ export class Accounts {
       const [{ insertId }] = await connection.execute(
         'INSERT INTO users (username, nickname, password_hash, selected_vehicle, created_at, last_login_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())',
         [username, nickname, hash, vehicle]);
-      await this.grant(connection, insertId, this.starters);
+      await this.grant(connection, insertId, this.starters, paints);
       await this.openSession(connection, insertId, token);
       await connection.commit();
     } catch (error) {
@@ -179,7 +184,7 @@ export class Accounts {
     } finally {
       connection.release();
     }
-    return { status: 201, cookie: token, user: { username, nickname, selectedVehicle: vehicle, vehicles: [...this.starters] } };
+    return { status: 201, cookie: token, user: { username, nickname, selectedVehicle: vehicle, vehicles: [...this.starters], paints } };
   }
 
   async login({ pool, request, body }) {
@@ -215,6 +220,17 @@ export class Accounts {
     return { user: { ...user, selectedVehicle: body.vehicle } };
   }
 
+  /** `paint`가 null이면 기본색으로 되돌린다. */
+  async paintVehicle({ pool, request, body }) {
+    const user = await this.currentUser(pool, request);
+    if (!user) throw new ApiError(401, 'login_required');
+    if (typeof body.vehicle !== 'string' || !user.vehicles.includes(body.vehicle)) throw new ApiError(403, 'vehicle_not_owned');
+    if (body.paint !== null && !isPaint(body.paint)) throw new ApiError(400, 'invalid_request');
+    await pool.execute('UPDATE user_vehicles v JOIN users u ON u.id = v.user_id SET v.paint_color = ? WHERE u.username = ? AND v.vehicle_id = ?', [body.paint, user.username, body.vehicle]);
+    const { [body.vehicle]: _, ...paints } = user.paints;
+    return { user: { ...user, paints: body.paint ? { ...paints, [body.vehicle]: body.paint } : paints } };
+  }
+
   async currentUser(pool, request) {
     const token = sessionToken(request);
     return token ? this.userByToken(pool, token) : null;
@@ -225,16 +241,17 @@ export class Accounts {
       'SELECT u.id, u.username, u.nickname, u.selected_vehicle FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()',
       [sha256(token)]);
     if (!row) return null;
-    const [owned] = await pool.execute('SELECT vehicle_id FROM user_vehicles WHERE user_id = ?', [row.id]);
+    const [owned] = await pool.execute('SELECT vehicle_id, paint_color FROM user_vehicles WHERE user_id = ?', [row.id]);
     const vehicles = owned.map(item => item.vehicle_id);
+    const paints = Object.fromEntries(owned.filter(item => item.paint_color).map(item => [item.vehicle_id, item.paint_color]));
     // 가입한 뒤에 기본 차량이 늘어나면 기존 회원에게도 준다.
     const missing = this.starters.filter(id => !vehicles.includes(id));
     if (missing.length) await this.grant(pool, row.id, missing);
-    return { username: row.username, nickname: row.nickname, selectedVehicle: row.selected_vehicle, vehicles: [...vehicles, ...missing] };
+    return { username: row.username, nickname: row.nickname, selectedVehicle: row.selected_vehicle, vehicles: [...vehicles, ...missing], paints };
   }
 
-  async grant(connection, userId, vehicles) {
-    for (const vehicle of vehicles) await connection.execute('INSERT IGNORE INTO user_vehicles (user_id, vehicle_id, acquired_at) VALUES (?, ?, UTC_TIMESTAMP())', [userId, vehicle]);
+  async grant(connection, userId, vehicles, paints = {}) {
+    for (const vehicle of vehicles) await connection.execute('INSERT IGNORE INTO user_vehicles (user_id, vehicle_id, acquired_at, paint_color) VALUES (?, ?, UTC_TIMESTAMP(), ?)', [userId, vehicle, paints[vehicle] ?? null]);
   }
 
   async openSession(connection, userId, token) {

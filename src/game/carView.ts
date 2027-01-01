@@ -9,8 +9,6 @@ import type { VehicleId } from './vehicles'
 
 export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff', p3: '#ffd84a', p4: '#b68cff' } as const
 
-const PAINT: Record<string, THREE.MeshPhysicalMaterial> = {}
-
 /** 가장자리로 갈수록 옅어지는 차체 아래 그림자. 단색 판이면 사각형이 그대로 보인다. */
 function contactShadowTexture(): THREE.DataTexture {
   const size = 32
@@ -29,10 +27,7 @@ function contactShadowTexture(): THREE.DataTexture {
 }
 
 function paint(color: string): THREE.MeshPhysicalMaterial {
-  if (!PAINT[color]) PAINT[color] = new THREE.MeshPhysicalMaterial({
-    color, metalness: 0.85, roughness: 0.15, clearcoat: 0.92, clearcoatRoughness: 0.12,
-  })
-  return PAINT[color]
+  return new THREE.MeshPhysicalMaterial({ color, metalness: 0.85, roughness: 0.15, clearcoat: 0.92, clearcoatRoughness: 0.12 })
 }
 
 const DARK = new THREE.MeshStandardMaterial({ color: '#171a24', metalness: 0.3, roughness: 0.72 })
@@ -112,7 +107,6 @@ const modelLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
 let manifestPromise: Promise<unknown> | null = null
 let driverPromise: Promise<THREE.Group | null> | null = null
 const DRIVER_PAINT: PaintKey = { from: 0.3, to: 0.55, keepWhite: 1 }
-const driverMaterials = new Map<string, THREE.Material>()
 const externalModels = new Map<VehicleId, Promise<ExternalModelAsset | null>>()
 const pendingExternalModelConsumers = new Map<VehicleId, number>()
 const loggedWheelLists = new Set<string>()
@@ -132,18 +126,19 @@ function vehicleLightRole(meshName: string, materialName: string): VehicleLightR
   return null
 }
 
-/** 원본 텍스처의 붉은 도장만 좌석 색으로 바꾸고 클리어코트를 입힌다. 고무, 엔진, 유리는 그대로 둔다. */
-function liveryMaterial(source: THREE.MeshStandardMaterial, color: string, key: PaintKey, gloss = true): THREE.MeshPhysicalMaterial {
+/** 원본 텍스처의 붉은 도장만 차체 색으로 바꾸고 클리어코트를 입힌다. 고무, 엔진, 유리는 그대로 둔다. `color`를 나중에 바꾸면 화면도 바뀐다. */
+function liveryMaterial(source: THREE.MeshStandardMaterial, color: THREE.Color, key: PaintKey, gloss = true, coat = { value: 0 }): THREE.MeshPhysicalMaterial {
   const material = new THREE.MeshPhysicalMaterial({
     name: source.name, color: source.color, map: source.map, normalMap: source.normalMap, normalScale: source.normalScale,
     roughness: source.roughness, roughnessMap: source.roughnessMap, metalness: source.metalness, metalnessMap: source.metalnessMap,
     side: source.side, clearcoat: gloss ? 1 : 0, clearcoatRoughness: 0.07,
   })
   material.onBeforeCompile = shader => {
-    shader.uniforms.uPaint = { value: new THREE.Color(color) }
+    shader.uniforms.uPaint = { value: color }
+    shader.uniforms.uCoat = coat
     shader.uniforms.uPaintKey = { value: new THREE.Vector3(key.from, key.to, key.keepWhite) }
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint; uniform vec3 uPaintKey;\nfloat paintMask;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint; uniform vec3 uPaintKey; uniform float uCoat;\nfloat paintMask;')
       .replace('#include <map_fragment>', /* glsl */`#include <map_fragment>
         {
           vec3 base = diffuseColor.rgb;
@@ -152,14 +147,21 @@ function liveryMaterial(source: THREE.MeshStandardMaterial, color: string, key: 
           float faded = min(base.g, base.b) / strength * uPaintKey.z;
           // 흰 도장이 햇빛에 하얗게 날아가지 않게 밝기의 상한을 둔다.
           base *= min(1.0, 0.62 / max(base.r, max(base.g, base.b)));
-          diffuseColor.rgb = mix(base, uPaint * strength * (1.0 - faded) + vec3(strength) * faded, paintMask);
+          // 전체 도색: 흰 차체가 고른 색이 되고, 원래 색이 있던 포인트는 흰색이 된다.
+          float high = max(base.r, max(base.g, base.b));
+          float low = min(base.r, min(base.g, base.b));
+          float shell = uCoat * (1.0 - paintMask) * smoothstep(0.1, 0.24, high) * smoothstep(0.55, 0.75, low / max(high, 1e-3));
+          vec3 point = mix(uPaint, vec3(0.75), uCoat);
+          diffuseColor.rgb = mix(base, point * strength * (1.0 - faded) + vec3(strength) * faded, paintMask);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uPaint * min(1.0, high * 1.6), shell);
+          paintMask = max(paintMask, shell);
         }`)
     // 천으로 된 옷은 도장처럼 반짝이면 안 된다.
     if (gloss) shader.fragmentShader = shader.fragmentShader
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.4), paintMask);')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 0.12 + 0.88 * paintMask;')
   }
-  material.customProgramCacheKey = () => (gloss ? 'livery-v1' : 'livery-cloth-v1')
+  material.customProgramCacheKey = () => (gloss ? 'livery-v2' : 'livery-cloth-v2')
   return material
 }
 
@@ -185,14 +187,11 @@ function loadDriver(): Promise<THREE.Group | null> {
   return driverPromise
 }
 
-function driverMaterial(scene: THREE.Group, color: string): THREE.Material | null {
-  const cached = driverMaterials.get(color)
-  if (cached) return cached
+function driverMaterial(scene: THREE.Group, color: THREE.Color): THREE.Material | null {
   let material: THREE.Material | null = null
   scene.traverse(object => {
     if (object instanceof THREE.Mesh && object.material instanceof THREE.MeshStandardMaterial) material = liveryMaterial(object.material, color, DRIVER_PAINT, false)
   })
-  if (material) driverMaterials.set(color, material)
   return material
 }
 
@@ -312,7 +311,14 @@ export class CarView {
   private previousBodyYaw = 0
   private hasPreviousBodyYaw = false
   private suspensionTime = 0
-  private seatColor = '#ffffff'
+  private paintHex: string
+  /** 도장 셰이더들이 함께 참조하는 색. */
+  private readonly paintColor: THREE.Color
+  /** 1이면 흰 차체까지 칠한다. 기본색일 때는 0이라 포인트만 좌석 색이다. */
+  private readonly coat = { value: 0 }
+  private readonly tinted = new Set<THREE.MeshStandardMaterial>()
+  private readonly accent: THREE.MeshStandardMaterial
+  private readonly marker: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
   private previousForwardSpeed = 0
   private brakeEmissiveIntensity = 0.5
   private hasModelBrakeLights = false
@@ -325,8 +331,10 @@ export class CarView {
   constructor(color: string, vehicleId: VehicleId = 'kart', number = 1) {
     this.vehicleId = vehicleId
     this.spec = VEHICLE_MODELS[vehicleId]
-    this.seatColor = color
+    this.paintHex = color
+    this.paintColor = new THREE.Color(color)
     const body = paint(color)
+    this.tinted.add(body)
     this.fallbackHeadlightMaterial = HEAD.clone()
     this.fallbackHeadlightMaterial.color.set('#eef6ff')
     this.fallbackHeadlightMaterial.emissive.set('#eef6ff')
@@ -383,7 +391,8 @@ export class CarView {
     this.shell.add(box(0.5, 0.1, 0.06, -0.55, 0.7, -2.09, this.fallbackBrakeMaterial))
 
     // Side accent in the seat colour, so the two cars read apart at a distance.
-    const accent = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, toneMapped: false })
+    const accent = this.accent = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, toneMapped: false })
+    this.tinted.add(accent)
     this.shell.add(box(0.03, 0.05, 2.3, 0.945, 0.58, 0, accent))
     this.shell.add(box(0.03, 0.05, 2.3, -0.945, 0.58, 0, accent))
 
@@ -415,6 +424,14 @@ export class CarView {
     this.root.add(shadow)
     this.groundShadow = shadow
 
+    // 차체 색을 마음대로 고를 수 있어, 상대가 누구인지는 머리 위 표식의 좌석 색으로 구분한다.
+    const marker = new THREE.ConeGeometry(0.2, 0.34, 4)
+    marker.rotateX(Math.PI)
+    this.marker = new THREE.Mesh(marker, new THREE.MeshBasicMaterial({ toneMapped: false, fog: false }))
+    this.marker.position.y = (this.spec.rider ? this.spec.rider.hip[1] + 1.4 : 1.3) + 0.55
+    this.marker.visible = false
+    this.root.add(this.marker)
+
     if (vehicleId === 'bike') {
       this.buildBike(body)
     }
@@ -435,7 +452,7 @@ export class CarView {
 
   private async attachDriver(rider: Rider): Promise<void> {
     const scene = await loadDriver()
-    const material = scene && driverMaterial(scene, this.seatColor)
+    const material = scene && driverMaterial(scene, this.paintColor)
     if (!scene || !material || this.disposed) return
     if (!rider.useModel(cloneSkinned(scene), material)) console.warn('[CarModel] driver GLB has no usable skeleton; keeping the built-in driver.')
   }
@@ -583,7 +600,7 @@ export class CarView {
 
         let material: THREE.Material
         if (this.spec.paint && role !== 'brake' && role !== 'head' && role !== 'glass' && !isWheelName(mesh.name) && source instanceof THREE.MeshStandardMaterial) {
-          material = liveryMaterial(source, this.seatColor, this.spec.paint)
+          material = liveryMaterial(source, this.paintColor, this.spec.paint, true, this.coat)
         } else if (role === 'brake' || role === 'head') {
           const cloned = source.clone()
           if (cloned instanceof THREE.MeshStandardMaterial) {
@@ -668,7 +685,8 @@ export class CarView {
             physical.clearcoatRoughness = 0.08
             physical.transmission = 0.08
           } else {
-            physical.color.set(this.seatColor)
+            physical.color.copy(this.paintColor)
+            this.tinted.add(physical)
             physical.metalness = 0.84
             physical.roughness = 0.16
             physical.clearcoat = 1
@@ -815,7 +833,7 @@ export class CarView {
   private disposeFallbackGroup(group: THREE.Group): void {
     const sharedGeometries = new Set<THREE.BufferGeometry>([FLAME_GEOMETRY])
     const sharedMaterials = new Set<THREE.Material>([
-      ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HEAD, TAIL, SHADOW, FLAME_MATERIAL,
+      DARK, TYRE, RIM, SEAT, HEAD, TAIL, SHADOW, FLAME_MATERIAL,
     ])
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
@@ -918,6 +936,22 @@ export class CarView {
     rearLight.castShadow = false
     this.alternate.add(frontLight, rearLight)
     for (const x of [-0.36, 0.36]) this.addExhaust(this.alternate, x, 0.44, -0.89)
+  }
+
+  /** 모델을 다시 만들지 않고 차체와 드라이버 옷의 색을 바꾼다. `custom`은 플레이어가 고른 색인지. */
+  setColor(color: string, custom: boolean): void {
+    this.coat.value = custom && this.spec.paintShell ? 1 : 0
+    if (color === this.paintHex) return
+    this.paintHex = color
+    this.paintColor.set(color)
+    for (const material of this.tinted) material.color.set(color)
+    this.accent.emissive.set(color)
+  }
+
+  /** 머리 위 좌석 표식. null이면 숨긴다. */
+  setMarker(color: string | null): void {
+    this.marker.visible = color !== null
+    if (color !== null) this.marker.material.color.set(color)
   }
 
   get isDisposed(): boolean {
@@ -1163,7 +1197,7 @@ export class CarView {
     this.disposed = true
     const sharedGeometries = new Set<THREE.BufferGeometry>([FLAME_GEOMETRY, SPARK_GEOMETRY])
     const sharedMaterials = new Set<THREE.Material>([
-      ...Object.values(PAINT), DARK, TYRE, RIM, SEAT, HEAD, TAIL, SHADOW, FLAME_MATERIAL, SPARK_MATERIAL,
+      DARK, TYRE, RIM, SEAT, HEAD, TAIL, SHADOW, FLAME_MATERIAL, SPARK_MATERIAL,
     ])
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()

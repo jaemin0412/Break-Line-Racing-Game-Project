@@ -872,3 +872,35 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   #ui[data-active-screen='title'] .audio-toggle { top: calc(10px + var(--safe-t)); }
   .title-block { top: calc(58px + var(--safe-t)); max-height: calc(100dvh - 68px - var(--safe-t) - var(--safe-b)); }
 }
+
+/* ─── 가입 입력 안내, 차체 색 ──────────────────────────────────────────── */
+.account-field { position: relative; }
+.account-field.is-invalid small { color: #ff8a9c; font-weight: 700; }
+.account-field[data-field='password'] input { padding-right: 76px; }
+.account-reveal { position: absolute; top: 21px; right: 1px; height: 44px; padding: 0 14px; border: 0; border-radius: 9px; background: none; color: rgba(234,243,250,.72); font: 700 12px/1 var(--body); cursor: pointer; }
+.account-reveal:is(:hover, :focus-visible) { color: var(--gold); outline: none; }
+.garage-paint { margin-top: 20px; }
+.garage-paint h4 { margin: 0 0 10px; font: 700 13px/1.2 var(--body); color: rgba(234,243,250,.8); }
+.paint-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; }
+.paint-swatch, .paint-custom { position: relative; display: block; aspect-ratio: 1; padding: 0; border: 2px solid rgba(255,255,255,.22); border-radius: 50%; background: var(--paint); cursor: pointer; outline: none; }
+.paint-default::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(135deg, transparent 46%, #fff 46% 54%, transparent 54%); }
+.paint-swatch:is(:hover, :focus-visible), .paint-custom:is(:hover, :focus-within) { border-color: #fff; }
+.paint-swatch[aria-pressed='true'], .paint-custom.is-active { border-color: #0b1219; box-shadow: 0 0 0 2px var(--gold); }
+.paint-swatch:focus-visible { box-shadow: 0 0 0 2px #fff; }
+.paint-custom { background: conic-gradient(#ff4a4a, #ffd23c, #3fd66a, #35c9ff, #7a5cff, #ff4fb0, #ff4a4a); overflow: hidden; }
+.paint-custom input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.paint-note { margin: 10px 0 0; color: rgba(225,236,244,.62); font: 500 12px/1.45 var(--body); word-break: keep-all; }
+@media (max-width: 900px) {
+  .garage-paint { margin-top: 12px; }
+  .garage-paint h4 { margin-bottom: 7px; }
+  .paint-note { display: none; }
+}
+@media (max-height: 520px) { .garage-info { top: calc(64px + var(--safe-t)); } .garage-info .vehicle-stats, .garage-head p { display: none; } }
+/* 세로 화면에서는 차를 가리지 않게 차량 정보를 아래로 내린다. */
+@media (max-width: 600px) and (min-height: 521px) {
+  .garage-info { top: auto; bottom: calc(184px + var(--safe-b)); right: calc(18px + var(--safe-r)); width: auto; }
+  .garage-info .garage-description { display: none; }
+  .garage-info .garage-name { margin-bottom: 12px; }
+  .garage-info .vehicle-stats { grid-template-columns: 1fr 1fr; }
+  .paint-swatches { max-width: 300px; }
+}

@@ -14,11 +14,14 @@ import { Ui, type NetStatus } from './ui/ui'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
+import { readPaints, writePaints, type VehiclePaints } from './game/paint'
 import { readVehiclePreference, writeVehiclePreference, type VehicleId } from './game/vehicles'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
 const POSE_INTERVAL_MS = 33
 const POSE_URGENT_MS = 16
+/** 색 고르기를 끄는 동안에는 저장하지 않고 멈춘 뒤 이만큼 지나면 저장한다. */
+const PAINT_SAVE_DELAY_MS = 400
 /** A ping per second measures latency and keeps a quiet room's connection active. */
 const PING_INTERVAL_MS = 1000
 const MAX_LATENCY_MS = 1000
@@ -32,6 +35,8 @@ async function boot(): Promise<void> {
   const input = new Input()
   const audio = new Audio()
   let selectedVehicle = readVehiclePreference()
+  let paints: VehiclePaints = readPaints()
+  const paintTimers = new Map<VehicleId, number>()
   let game: Game | undefined
   let room = resolveRoom()
   let status: NetStatus = 'connecting'
@@ -186,32 +191,66 @@ async function boot(): Promise<void> {
     game?.setVehicle(id)
     ui.setVehicle(id)
   }
+  const applyPaints = (next: VehiclePaints) => {
+    paints = next
+    writePaints(next)
+    game?.setPaints(next)
+    ui.setPaints(next)
+  }
+  // 저장 요청이 겹치면 늦게 도착한 옛 색이 남을 수 있어 차례로 보낸다.
+  let garageSave: Promise<unknown> = Promise.resolve()
+  const saveGarage = (send: () => Promise<AccountError | null>) => {
+    const owner = account.state.user?.username
+    if (!owner) return
+    garageSave = garageSave.then(async () => {
+      if (account.state.user?.username !== owner) return
+      const error = await send()
+      if (!error) return
+      ui.setAccount(account.state)
+      ui.toast(error.code === 'login_required' ? 'account.expired' : 'garage.saveFailed')
+    })
+  }
+  const cancelPaintSaves = () => {
+    for (const timer of paintTimers.values()) window.clearTimeout(timer)
+    paintTimers.clear()
+  }
   /** 로그인 상태가 바뀌면 화면에 알리고, 회원이면 서버에 저장된 차로 바꾼다. */
   const syncAccount = () => {
     ui.setAccount(account.state)
-    if (account.state.user) applyVehicle(account.state.user.selectedVehicle)
+    if (!account.state.user) return
+    applyPaints(account.state.user.paints)
+    applyVehicle(account.state.user.selectedVehicle)
   }
   const afterAuth = (error: AccountError | null) => {
-    if (!error) syncAccount()
+    if (!error) {
+      cancelPaintSaves()
+      syncAccount()
+      ui.toast('account.welcome', { name: account.state.user?.nickname ?? '' })
+    }
     return error
   }
 
   const ui = new Ui(i18n, save, audio, input, {
     play,
-    ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle })),
+    ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle, paint: paints[selectedVehicle] ?? null })),
     startRace: () => connection.send(JSON.stringify({ type: 'room:start', marker: BUILD, room })),
     vehicle: id => {
       applyVehicle(id)
-      if (!account.state.user) return
-      void account.selectVehicle(id).then(error => {
-        if (!error) return
-        ui.setAccount(account.state)
-        ui.toast(error.code === 'login_required' ? 'account.expired' : 'garage.saveFailed')
-      })
+      saveGarage(() => account.selectVehicle(id))
     },
-    signup: form => account.signup(form, selectedVehicle).then(afterAuth),
+    paint: (id, color) => {
+      const { [id]: _, ...rest } = paints
+      applyPaints(color ? { ...rest, [id]: color } : rest)
+      window.clearTimeout(paintTimers.get(id))
+      paintTimers.set(id, window.setTimeout(() => {
+        paintTimers.delete(id)
+        saveGarage(() => account.paintVehicle(id, paints[id] ?? null))
+      }, PAINT_SAVE_DELAY_MS))
+    },
+    signup: form => account.signup(form, selectedVehicle, paints).then(afterAuth),
     login: (username, password) => account.login(username, password).then(afterAuth),
     logout: () => {
+      cancelPaintSaves()
       void account.logout().then(error => {
         ui.setAccount(account.state)
         ui.toast(error ? 'account.error.unavailable' : 'account.loggedOut')
@@ -256,7 +295,7 @@ async function boot(): Promise<void> {
       applySettings(save.data)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
-  }, TIME_ATTACK_TRACKS, selectedVehicle)
+  }, TIME_ATTACK_TRACKS, selectedVehicle, paints)
   ui.show('boot')
   ui.setRoom(room)
   applySettings(save.data)
@@ -296,6 +335,7 @@ async function boot(): Promise<void> {
       ui.showTimeAttackResults(timeAttackTrackId, totalMs, bestTotalMs)
     },
   }, selectedVehicle)
+  game.setPaints(paints)
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {
     const [{ registerGameTuning }, { tuning }] = await Promise.all([
@@ -337,7 +377,7 @@ async function boot(): Promise<void> {
       ui.frame(frameSeconds)
       audio.setPaused(active && ui.screen !== 'hud')
       connection.poll(frameSeconds)
-      if (ui.garageVehicle) garage.render(ui.garageVehicle, frameSeconds, save.data.reducedMotion)
+      if (ui.garageVehicle) garage.render(ui.garageVehicle, paints[ui.garageVehicle], frameSeconds, save.data.reducedMotion)
       else {
         garage.close()
         g.render(frameSeconds, alpha)
