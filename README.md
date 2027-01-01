@@ -40,7 +40,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 4. 두 번째 접속이 들어오면 3초 카운트다운 뒤 경주가 시작됩니다. 세 번째부터는 관전자가 되고,
    좌석이 비면 다음 경주부터 탑승합니다. 경주가 끝나면 9초 뒤 새 경주가 시작됩니다.
 
-온라인 서버 주소가 비어 있으면 타이틀은 그대로 동작하고 **경주 시작**을 누르면 "온라인 서버가
+온라인 서버 주소가 비어 있으면 타이틀은 그대로 동작하고 **온라인 대전**에서 **방 만들기**를 누르면 "온라인 서버가
 설정되지 않았습니다"라고 알려 줍니다. Manus 클라우드 Preview는 루프백 서버에 닿을 수 없으므로,
 배포된 `wss://` 서버가 필요합니다.
 
@@ -95,7 +95,8 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | `src/game/localCar.ts` | 자기 차량 아케이드 물리, 벽 충돌, 리셋 |
 | `src/game/remoteCar.ts` | 상대 차량 지연 투영·오프셋 페이드·요 스무딩 |
 | `src/game/carView.ts`, `world.ts` | 절차적 차량, 도로·가드레일·출발 게이트·환경 |
-| `src/game/camera.ts` | 추적 카메라, 타이틀 궤도, 충돌 흔들림 |
+| `src/game/camera.ts` | 추적 카메라, 연출 구도, 충돌 흔들림 |
+| `src/game/cover.ts` | 시작 화면 배경: 내 차와 상대 세 대의 주행 장면과 카메라 |
 | `src/game/garage.ts`, `src/ui/garagePanel.ts` | 차고의 3D 전시대와 차량 선택 화면 |
 | `src/net/account.ts`, `src/ui/accountPanel.ts` | 회원 API 호출, 회원가입·로그인·비밀번호 찾기 화면 |
 | `src/ui/memberPanel.ts`, `src/ui/privacyPanel.ts` | 내 계정(이메일, 탈퇴)과 개인정보 안내 화면 |
@@ -167,6 +168,7 @@ Esc 메뉴. 게임패드: 오른쪽 트리거 가속, 왼쪽 트리거 브레이
 ## 크레딧
 
 폰트 ManusCC0 (CC0 1.0, `public/fonts/ManusCC0-LICENSE.txt`). 라이브러리 three.js(MIT), ws(MIT).
+로고(`src/ui/logo.svg`)의 글자는 Black Han Sans(SIL OFL 1.1)의 윤곽을 바탕으로 기울이고 선을 이어 그렸습니다.
 
 ## Preview Tweak
 

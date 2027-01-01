@@ -20,9 +20,6 @@ export const DEFAULT_CONFIG = {
     lead: 0.72,
     /** Camera leans away from the direction of a slide, in metres per m/s of lateral speed. */
     driftLean: 0.055,
-    /** Title-screen orbit radius and height around the start line. */
-    orbitRadius: 30,
-    orbitHeight: 13,
   },
   net: {
     /** Other cars are projected forward by their pose age, at most this many seconds. */

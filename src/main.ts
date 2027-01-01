@@ -9,7 +9,7 @@ import type { CarInput } from './game/localCar'
 import { AccountClient, type AccountError, type AccountRecord } from './net/account'
 import { bootstrapUrl, Connection } from './net/connection'
 import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
-import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
+import { inviteUrl, loadResume, openedByInvite, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
 import { Ui, type NetStatus } from './ui/ui'
 import { toggleFullscreen } from './engine/fullscreen'
 import { DEFAULT_TRACK } from './game/track'
@@ -43,6 +43,7 @@ async function boot(): Promise<void> {
   const paintTimers = new Map<VehicleId, number>()
   const account = new AccountClient()
   let game: Game | undefined
+  const invited = openedByInvite()
   let room = resolveRoom()
   let status: NetStatus = 'connecting'
   // From Play Online until Leave. The HUD, menu and pause depend on this, not on `welcome`,
@@ -427,6 +428,7 @@ async function boot(): Promise<void> {
   }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints, selectedDriver)
   ui.show('boot')
   ui.setRoom(room)
+  if (invited) ui.openOnline(true)
   applySettings(save.data)
 
   // Boot: the UI above is already on screen; three.js and the game load as a separate chunk

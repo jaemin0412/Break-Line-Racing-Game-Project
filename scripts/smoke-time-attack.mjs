@@ -52,10 +52,15 @@ try {
   page.on('websocket', socket => sockets.push(socket.url()))
   await page.goto(origin)
   await page.waitForSelector('.screen-title.is-active', { timeout: 30_000 })
-  const titleRecordRows = await page.locator('.screen-title .track-record-list li').count()
-  if (titleRecordRows !== 5) throw new Error(`title screen did not list all five course records: ${titleRecordRows}`)
+  // 방 코드는 온라인 대전을 눌러야 나오고, Esc로 메뉴에 돌아온다.
+  await page.click('[data-action="online"]')
+  await page.waitForSelector('#room-code', { state: 'visible' })
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#room-code', { state: 'hidden' })
   await page.click('[data-action="time-attack"]')
   await page.waitForSelector('.screen-course.is-active')
+  const courseCards = await page.locator('.course-card').count()
+  if (courseCards !== 5) throw new Error(`course screen did not list all five courses: ${courseCards}`)
   await page.evaluate(`(() => {
     const pad = { connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
     Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
@@ -249,15 +254,13 @@ try {
     hudTime: document.querySelector('[data-slot="time"]').textContent,
     hudLaps: [...document.querySelectorAll('.hud-laps b')].map(item => item.textContent).join(' '),
     resultLaps: [...document.querySelectorAll('.result-laps b')].map(item => item.textContent).join(' '),
-    titleRows: [...document.querySelectorAll('.screen-title .track-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent })),
     resultRows: [...document.querySelectorAll('.result-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent, current: row.classList.contains('is-current') })),
   }))()`)
   if (finish.scene !== 'finish' || !finish.finished || finish.screen !== 'results' || finish.lap !== 3 || finish.lapAfterOne !== 2
     || finish.clockAfterOne !== 62_000 || finish.total !== '3:02.00' || finish.best !== '3:02.00'
     || finishDisplay.lapLabel !== 'LAP 3/3' || finishDisplay.hudTime !== '3:02.00' || finish.storedTotal !== '182000'
     || finishDisplay.hudLaps !== '1:02.00 1:00.00 1:00.00' || finishDisplay.resultLaps !== finishDisplay.hudLaps
-    || finishDisplay.titleRows.length !== 5 || finishDisplay.resultRows.length !== 5
-    || finishDisplay.titleRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
+    || finishDisplay.resultRows.length !== 5
     || finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
     || !finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.current) {
     throw new Error(`three-lap finish/results failed: ${JSON.stringify({ finish, finishDisplay })}`)
