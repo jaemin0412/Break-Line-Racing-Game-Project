@@ -17,17 +17,17 @@ const MAX_SUBSTEP = 1 / 120
 /** 가장 깊은 드리프트에서 1초에 차는 게이지. 얕으면 세기의 1.5제곱만큼 줄어든다. */
 const DRIFT_CHARGE_RATE = 2.3
 /** 차 머리가 나아가는 방향에서 꺾이는 최대 각도(라디안). 살짝 누르면 앞, 끝까지 누르면 뒤 값이다. */
-const DRIFT_ANGLE = [0.18, 0.75] as const
+const DRIFT_ANGLE = [0.185, 0.78] as const
 /** 세기에 따라 각도가 깊어지는 곡선. 클수록 처음에는 완만하고 오래 눌러야 깊어진다. */
 const DRIFT_ANGLE_CURVE = 1.15
 /** 가장 얕은 드리프트의 세기. 키를 누른 순간의 값이다(src/engine/input.ts의 DRIFT_TAP_STRENGTH). */
 const DRIFT_LIGHT = 0.25
 /** 차 머리가 정해진 각도를 따라가는 빠르기(1/s)와, 비스듬해지는 속도의 상한(rad/s). 뒤의 값은 반대쪽으로 넘길 때 쓴다. */
 const DRIFT_FOLLOW = 5
-const DRIFT_SWING = [0.9, 2.4] as const
+const DRIFT_SWING = [0.95, 2.4] as const
 /** 드리프트를 새로 걸면 회전이 이 시간(초)에 걸쳐 서서히 붙는다. 첫 순간에는 보통 조향의 이 비율만큼만 돈다. */
-const DRIFT_ONSET = 0.55
-const DRIFT_ONSET_TURN = 0.6
+const DRIFT_ONSET = 0.5
+const DRIFT_ONSET_TURN = 0.65
 /** 각도가 다 찼을 때 보통 조향이 이 폭(라디안) 안에서 멎는다. */
 const DRIFT_FADE = 0.12
 /** 위 각도의 기준이 되는 `turnRate * driftTurn`. 이보다 큰 차는 더 비스듬해진다. */
