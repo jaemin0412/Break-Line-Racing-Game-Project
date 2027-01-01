@@ -51,9 +51,9 @@ describe('mini turbo', () => {
   it('pushes longer after a deeper drift and not after a tap', () => {
     const release = (charge: number) => {
       const car = carAt(35)
-      car.drifting = true
+      Object.assign(car, { drifting: true, driftSide: 1, driftStrength: 0.001 })
       car.driftCharge = charge
-      car.step(1 / 60, gas, open, rules)
+      car.step(1 / 60, { ...gas, steer: -1 }, open, rules)
       return car.turboRemaining
     }
     expect(release(0.3)).toBe(0)
@@ -129,4 +129,49 @@ it('turns as tightly in a deep drift while boosting as without a boost', () => {
     }
     expect(reach(true), vehicle).toBeLessThan(reach(false) * 1.1)
   }
+})
+
+describe('ending a drift', () => {
+  /** 왼쪽으로 `held`초 드리프트한 뒤 Shift를 놓은 차. */
+  const slide = (held: number) => {
+    const car = carAt(45)
+    for (let t = 1 / 60; t <= held; t += 1 / 60) car.step(1 / 60, { ...gas, steer: -1, handbrake: true, handbrakeStrength: Math.min(1, 0.25 + 0.79 * t) }, open, rules)
+    return car
+  }
+  const release = (car: OwnCar, steer: number) => {
+    let seconds = 0
+    while (car.drifting && seconds < 2) { car.step(1 / 60, { ...gas, steer }, open, rules); seconds += 1 / 60 }
+    return seconds
+  }
+
+  it('keeps sliding toward the drift side after Shift is released', () => {
+    for (const steer of [0, -1]) {
+      const car = slide(0.5)
+      const { yaw } = car
+      expect(release(car, steer)).toBeGreaterThan(1.9)
+      expect(car.yaw).toBeGreaterThan(yaw + 0.5)
+    }
+  })
+
+  it('needs counter-steering in proportion to the depth of the slide', () => {
+    const [light, deep] = [slide(0.1), slide(1)]
+    const lightSeconds = release(light, 1)
+    const deepSeconds = release(deep, 1)
+    expect(lightSeconds).toBeLessThan(0.2)
+    expect(deepSeconds).toBeGreaterThan(lightSeconds * 2)
+    expect(deepSeconds).toBeLessThan(0.5)
+    expect(deep.boostSlots).toBe(1)
+    expect(deep.turboRemaining).toBeGreaterThan(0)
+    // 살짝만 꺾으면 그만큼 오래 걸린다.
+    expect(release(slide(1), 0.5)).toBeGreaterThan(deepSeconds * 1.8)
+  })
+
+  it('does not keep charging after Shift is released and can be cancelled', () => {
+    const car = slide(0.4)
+    const charge = car.driftCharge
+    run(car, 0.3, { ...gas, steer: -1 })
+    expect(car.driftCharge).toBe(charge)
+    car.releaseDrift()
+    expect(car).toMatchObject({ drifting: false, driftSide: 0, driftStrength: 0, turboRemaining: 0, boostCharge: charge })
+  })
 })
