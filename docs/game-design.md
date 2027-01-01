@@ -107,7 +107,7 @@ src/
   game/localCar.ts   자기 차량 물리, 벽 충돌, 체크포인트 진행
   game/remoteCar.ts  상대 차량 투영·스무딩
   game/carView.ts    차량 메시, 바퀴 회전, 조명
-  game/camera.ts     추적 카메라, 타이틀 궤도 카메라
+  game/camera.ts     추적 카메라와 연출 구도
   game/game.ts       단계 전환, 입력, 진행 판정, 이펙트, HUD 훅
   ui/ui.ts           타이틀·HUD·메뉴·설정 (HTML/CSS)
   i18n/ko.json       모든 표시 문자열

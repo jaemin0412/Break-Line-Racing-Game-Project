@@ -5,6 +5,7 @@ import type { Quality } from '../engine/save'
 import { SEATS, type CourseUpdate, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type SeatState, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
 import type { RemoteEngineState } from '../engine/audio'
 import { ChaseCamera } from './camera'
+import { CoverDrive } from './cover'
 import { CourseIntro, cruise, FINISH_SCENE_SECONDS, finishShot, INTRO_MS, replayShot, type ReplayCamera, type Shot } from './cinematics'
 import { Confetti } from './confetti'
 import { CarView, SEAT_COLORS } from './carView'
@@ -57,6 +58,8 @@ export type OwnPose = { round: number; x: number; z: number; vx: number; vz: num
 /** 연출 카메라가 시작하고 끝날 때 맞추는 추적 카메라의 구도. */
 const CHASE_FRAME = { distance: CONFIG.camera.distance, height: CONFIG.camera.height, lookAhead: CONFIG.camera.lookAhead, lookHeight: CONFIG.camera.lookHeight, fov: CONFIG.camera.fov }
 
+/** 시작 화면에서 차를 오른쪽으로 옮기는 정도(화면 너비 대비). */
+const COVER_SHIFT = 0.19
 /** Two staggered slots close to the start line, but outside the 14 m checkpoint trigger. */
 const GRID_OFFSETS = [-16, -22, -28, -34]
 const GRID_LANES = [3.6, -3.6, 7.2, -7.2]
@@ -69,6 +72,8 @@ const SPLIT_STRIDE = 3
 const REMOTE_ENGINE_RANGE = 70
 /** AI 상대가 앉는 자리. 사람은 늘 p1이고 맨 뒤에서 출발한다. */
 const RIVAL_SEATS = ['p2', 'p3', 'p4'] as const
+/** 시작 화면에 나오는 차. 내 차를 뺀 앞의 세 대가 함께 달린다. */
+const COVER_VEHICLES: readonly VehicleId[] = ['turbo', 'aero', 'formula', 'kart']
 const RIVAL_GRID = ['p1', 'p2', 'p3'] as const
 type Rival = { seat: Seat; driver: AiDriver; steerVisual: number }
 /** 결승선을 지난 직후 이 시간(초) 동안 느리게 보여 준다. */
@@ -198,6 +203,8 @@ export class Game {
   private recording: ReplayRecording | null = null
   private replay: ReplayState | null = null
   private replayScene = ''
+  /** 시작 화면 배경에서 달리는 네 대. */
+  private cover: CoverDrive
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks, initialVehicle: VehicleId = DEFAULT_VEHICLE_ID) {
     this.localVehicle = initialVehicle
@@ -216,6 +223,8 @@ export class Game {
     this.effects.setWorld(this.world.scene, this.track, this.world.dust)
     this.confetti.setScene(this.world.scene)
     this.placeAll()
+    this.cover = new CoverDrive(this.track)
+    this.lineUpCover()
     this.warmup = this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
   }
 
@@ -385,6 +394,7 @@ export class Game {
     this.localVehicle = vehicle
     this.refreshCarRules()
     this.replaceView(this.ownSeat ?? 'p1', vehicle)
+    if (this.mode === 'attract') this.lineUpCover()
   }
 
   setPaints(paints: VehiclePaints): void {
@@ -481,6 +491,7 @@ export class Game {
     this.finalTime = 0
     this.lapEnds = []
     this.placeAll()
+    this.effects.clear()
     const start = { ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y }
     this.cam.snapTo(start)
     this.recording = new ReplayRecording()
@@ -803,14 +814,25 @@ export class Game {
     this.urgent = false
   }
 
-  /** Back to the title orbit; the connection is already closed by the caller. */
+  /** 시작 화면에서 내 차와 함께 달릴 서로 다른 세 대. */
+  private lineUpCover(): void {
+    const vehicles = COVER_VEHICLES.filter(id => id !== this.localVehicle)
+    RIVAL_SEATS.forEach((seat, i) => {
+      this.remoteDrivers[seat] = DRIVERS[(DRIVERS.indexOf(this.localDriver) + 1 + i) % DRIVERS.length]
+      this.replaceView(seat, vehicles[i])
+    })
+    this.refreshPaint()
+  }
+
+  /** Back to the title scene; the connection is already closed by the caller. */
   leave(): void {
     this.clearSolo()
     this.mode = 'attract'
     this.role = 'spectator'
     this.replaceView('p1', this.localVehicle)
-    for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
     this.clearRemotePaints()
+    this.lineUpCover()
+    this.effects.clear()
     this.state = null
     this.rules = null
     this.refreshCarRules()
@@ -910,18 +932,13 @@ export class Game {
     let boostView = 0
     const state = this.state
     const timeAttack = this.mode === 'time-attack'
+    // 넓은 화면에서는 왼쪽 메뉴를, 세로 화면에서는 아래쪽 메뉴를 피해 차를 옮긴다.
+    const wide = window.innerWidth > window.innerHeight
+    if (this.mode === 'attract') this.cam.shift(wide ? COVER_SHIFT : 0, wide ? 0.1 : -0.14)
+    else this.cam.shift(0, 0)
     if (this.replay) boostView = this.renderReplay(this.replay, frameSeconds)
     else if (this.mode === 'attract' || (!timeAttack && !state)) {
-      // Orbit the grid rather than the gantry, so the title logo sits over the track, not a beam.
-      this.cam.orbit(frameSeconds, this.track.pointAt(-40, 0))
-      this.world.updateOverpassOcclusion(this.cam.camera, null, false)
-      for (const seat of SEATS) {
-        const point = this.grid[seat]
-        this.views[seat].setVisible(true)
-        const surface = this.track.nearest(point.x, point.z)
-        this.views[seat].update(point.x, point.z, point.yaw, 0, 0, 0, frameSeconds, surface.y, surface.grade)
-      }
-      this.world.updateSun(this.world.start.x, this.world.start.z)
+      this.renderCover(frameSeconds)
       this.audio.setEngine(0, 0)
       this.audio.setRemoteEngines([])
       this.audio.setDrift(0)
@@ -988,6 +1005,27 @@ export class Game {
     this.world.scene.userData.boost = this.boostView
     this.world.scene.userData.motion = { enabled: !this.reducedMotion && this.mode !== 'attract', movers: SEATS.map(seat => this.views[seat].root) }
     this.renderer.render(this.world.scene, this.cam.camera)
+  }
+
+  /** 시작 화면: 내 차가 상대 세 대와 코스를 달리는 장면. 움직임 줄이기에서는 한 구도로 멈춰 있다. */
+  private renderCover(frameSeconds: number): void {
+    if (this.cover.track !== this.track) this.cover = new CoverDrive(this.track)
+    const seconds = this.reducedMotion ? 0 : Math.min(0.05, frameSeconds)
+    this.cover.step(seconds)
+    SEATS.forEach((seat, i) => {
+      const car = this.cover.car(i)
+      const [vx, vz] = this.reducedMotion ? [0, 0] : [car.vx, car.vz]
+      this.views[seat].setVisible(true)
+      this.views[seat].update(car.x, car.z, car.yaw, vx, vz, car.steer, seconds, car.y, car.grade, false, car.braking)
+      if (seconds > 0) this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: car.x, y: car.y, z: car.z, yaw: car.yaw, vx, vz, drift: car.drift, brake: 0, throttle: car.braking ? 0 : 1, surface: this.track.nearest(car.x, car.z, this.track.id) })
+    })
+    const own = this.cover.car(0)
+    const shot = this.cover.shot(this.reducedMotion)
+    // 세로 화면은 좌우가 좁아 차가 잘리므로 화각을 넓힌다.
+    const widen = Math.max(1, Math.min(1.7, 0.8 * window.innerHeight / window.innerWidth))
+    this.cam.place({ ...shot, fov: 2 * Math.atan(Math.tan(shot.fov * Math.PI / 360) * widen) * 180 / Math.PI })
+    this.world.updateOverpassOcclusion(this.cam.camera, null, false)
+    this.world.updateSun(own.x, own.z)
   }
 
   /** 코스 소개와 결승 장면의 카메라. 평소처럼 차를 따라가면 null. */

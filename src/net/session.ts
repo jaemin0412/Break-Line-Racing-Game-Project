@@ -6,12 +6,17 @@ import { generateRoom, sanitizeRoom, validRoom } from './protocol'
  */
 const resumeKey = (room: string) => `brakeline_resume_${room}`
 
+/** 초대 링크로 들어왔는지. 스스로 만든 코드도 주소에 남으므로 표시해 두고 구분한다. */
+export function openedByInvite(): boolean {
+  return validRoom(sanitizeRoom(new URLSearchParams(location.search).get('room'))) && history.state?.ownRoom !== true
+}
+
 /** The room in `?room=`, or a new code written back to the address bar so it can be shared. */
 export function resolveRoom(): string {
   const requested = sanitizeRoom(new URLSearchParams(location.search).get('room'))
   if (validRoom(requested)) return requested
   const room = generateRoom()
-  writeRoom(room)
+  history.replaceState({ ownRoom: true }, '', inviteUrl(room))
   return room
 }
 

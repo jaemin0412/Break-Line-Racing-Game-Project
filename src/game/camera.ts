@@ -5,7 +5,7 @@ const C = CONFIG.camera
 
 /**
  * Chase camera behind the own car. It follows the chassis with a short lag, leans into a slide and
- * opens the field of view with speed. The title screen uses `orbit()` instead.
+ * opens the field of view with speed. The title screen and cinematics use `place()` instead.
  */
 export class ChaseCamera {
   readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.25, 1100)
@@ -18,16 +18,17 @@ export class ChaseCamera {
   private placed = false
   private lastX = 0
   private lastZ = 0
+  private shiftKey = ''
 
-  /** Title screen: a slow orbit around `center`. */
-  orbit(seconds: number, center: { x: number; z: number; y?: number }, radius = C.orbitRadius, height = C.orbitHeight): void {
-    this.time += seconds
-    const angle = this.time * 0.12
-    const centerY = center.y ?? 0
-    this.camera.position.set(center.x + Math.sin(angle) * radius, centerY + height + Math.sin(this.time * 0.35) * 1.5, center.z + Math.cos(angle) * radius)
-    this.camera.lookAt(center.x, centerY + 0.6, center.z)
-    this.setFov(C.fov)
-    this.placed = false
+  /** 시작 화면에서 메뉴에 차가 가리지 않게 화면 중심을 옮긴다. 비율은 화면 크기 기준이고 0이면 원래대로다. */
+  shift(x: number, y: number): void {
+    const width = window.innerWidth
+    const height = window.innerHeight
+    const key = x === 0 && y === 0 ? '' : `${width}x${height}:${x},${y}`
+    if (key === this.shiftKey) return
+    this.shiftKey = key
+    if (key) this.camera.setViewOffset(width, height, -x * width, -y * height, width, height)
+    else this.camera.clearViewOffset()
   }
 
   /** Jumps straight behind the car, e.g. after a reset or a new race. */

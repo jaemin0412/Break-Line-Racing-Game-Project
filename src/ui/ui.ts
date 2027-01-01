@@ -1,3 +1,4 @@
+import LOGO from './logo.svg?raw'
 import { canLockKeys, toggleFullscreen } from '../engine/fullscreen'
 import type { Audio } from '../engine/audio'
 import type { I18n } from '../engine/i18n'
@@ -24,7 +25,7 @@ import { RANKING_TEMPLATE, RankingPanel } from './rankingPanel'
 import { REPLAY_TEMPLATE, ReplayPanel, type ReplayPatch, type ReplayView } from './replayPanel'
 import { TOUCH_TEMPLATE, TouchControls } from './touchControls'
 import { PRIVACY_TEMPLATE, renderPrivacy } from './privacyPanel'
-import { GARAGE_TEMPLATE, GaragePanel, renderStats, statBars } from './garagePanel'
+import { GARAGE_TEMPLATE, GaragePanel } from './garagePanel'
 
 export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account' | 'member' | 'privacy' | 'ranking' | 'course' | 'replay'
 /** Connection status shown before the first snapshot or when the service is not usable. */
@@ -102,7 +103,6 @@ export type HudView = {
 }
 
 const ICON = {
-  flag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 4h11l-1.6 3.5L16 11H5z" fill="currentColor"/><path d="M5 12h9l-1.4 3.2L14 18H5z" fill="currentColor" opacity=".55"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="16" width="16" height="3" rx="1.5" fill="currentColor"/></svg>',
   fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   keys: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h1.5M10 10h1.5M14 10h1.5M17.5 10h.5M6 14h1M9.5 14h5M17 14h1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
@@ -235,6 +235,7 @@ export class Ui {
     this.touch = new TouchControls(this.root, input)
     this.renderTrackRecordBoard()
     this.renderVehicle()
+    this.renderCoins(initialWallet)
     this.q<HTMLSelectElement>('.course-select').replaceChildren(...courses.map(course => new Option(course.name, course.id)))
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
@@ -326,6 +327,11 @@ export class Ui {
 
   setWallet(wallet: Wallet): void {
     this.garage.setWallet(wallet)
+    this.renderCoins(wallet)
+  }
+
+  private renderCoins({ coins }: Wallet): void {
+    this.q('.title-coins b').textContent = coins.toLocaleString('ko-KR')
   }
 
   /** 결과 화면에 이번 경주로 얻은 코인을 보여 준다. */
@@ -944,6 +950,8 @@ export class Ui {
       case 'invite': this.actions.invite(); break
       case 'settings': this.push('settings'); break
       case 'back': this.back(); break
+      case 'online': this.openOnline(true); break
+      case 'online-close': this.openOnline(false); break
       case 'garage':
         this.garage.setSelected(this.selectedVehicleId)
         this.push('garage')
@@ -967,6 +975,16 @@ export class Ui {
       case 'privacy': this.push('privacy'); break
       case 'account-logout': this.actions.logout(); break
     }
+  }
+
+  /** 시작 화면의 메뉴 자리에 방 코드 입력을 펼치거나 접는다. */
+  openOnline(open: boolean): void {
+    this.q('.title-block').dataset.panel = open ? 'online' : 'main'
+    if (this.screen === 'title' && this.input.method !== 'touch') this.q(open ? '[data-action="room-create"]' : '[data-action="online"]').focus({ preventScroll: true })
+  }
+
+  private get onlineOpen(): boolean {
+    return this.q('.title-block').dataset.panel === 'online'
   }
 
   private openCourse(mode: SoloMode): void {
@@ -1066,6 +1084,11 @@ export class Ui {
       this.play((e.target as HTMLInputElement).value ? 'room:join' : 'room:create')
       return
     }
+    if (e.code === 'Escape' && this.screen === 'title' && this.onlineOpen) {
+      e.preventDefault()
+      this.openOnline(false)
+      return
+    }
     if ((e.code === 'Escape' || (e.code === 'Backspace' && !typing)) && this.screen !== 'title') {
       // The menu toggle in main.ts owns Escape on the menu screen itself.
       if (this.screen !== 'menu') {
@@ -1163,7 +1186,10 @@ export class Ui {
       this.navRepeat = 0
     }
     if (this.input.consume('confirm') && !active?.matches('.track-select')) active?.click()
-    if (this.input.consume('back') && this.screen !== 'title') this.back()
+    if (this.input.consume('back')) {
+      if (this.screen !== 'title') this.back()
+      else if (this.onlineOpen) this.openOnline(false)
+    }
   }
 
   private navItems(): HTMLElement[] {
@@ -1226,7 +1252,6 @@ export class Ui {
   private renderVehicle(): void {
     const vehicle = VEHICLES.find(item => item.id === this.selectedVehicleId) ?? VEHICLES[0]
     this.q('.vehicle-name').textContent = this.i18n.t(vehicle.label)
-    renderStats(this.q('.vehicle-card'), vehicle.id, this.i18n)
   }
 
   private renderAccountBar(): void {
@@ -1287,47 +1312,50 @@ export class Ui {
       `<label class="row"><span data-i18n="${label}"></span><input data-nav type="range" name="${name}" min="${min}" max="${max}" step="${step}"></label>`
     const toggle = (setting: string, label: string) =>
       `<div class="row"><span data-i18n="${label}"></span><button data-nav class="toggle" data-setting="${setting}" aria-pressed="false"><i></i><span></span></button></div>`
+    const mode = (action: string, label: string) =>
+      `<button data-nav class="title-mode" data-action="${action}"><b data-i18n="${label}"></b><small data-i18n="${label}.note"></small></button>`
     const driver = (seat: Seat) =>
       `<div class="hud-driver hud-driver-${seat}" style="--seat:${SEAT_COLORS[seat]}"><em data-slot="rank-${seat}"></em><i></i><span data-slot="name-${seat}"></span><b data-slot="lap-${seat}"></b></div>`
     return /* html */ `
 <section class="screen screen-boot is-active" data-screen="boot">
-  <div class="boot-logo" data-i18n="game.title"></div>
+  <div class="boot-logo">${LOGO}</div>
   <div class="boot-bar"><i></i></div>
   <div class="boot-label" data-i18n="boot.loading"></div>
 </section>
 
 <section class="screen screen-title" data-screen="title">
-  <div class="title-vignette"></div>
-  <div class="title-block">
-    <div class="logo">
-      <span class="logo-gem">${ICON.flag}</span>
-      <h1 class="logo-text" data-i18n="game.title"></h1>
-    </div>
+  <div class="title-shade"></div>
+  <h1 class="title-logo">${LOGO}</h1>
+  <div class="title-block" data-panel="main">
     <p class="tagline" data-i18n="game.tagline"></p>
-    <label class="room-row" id="room-code-label"><span data-i18n="menu.room"></span>
-      <input data-nav class="room-input" id="room-code" type="text" maxlength="8" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" inputmode="text" aria-labelledby="room-code-label" aria-describedby="room-code-help" aria-invalid="false" data-i18n-placeholder="menu.room.placeholder">
-    </label>
-    <p class="room-help" id="room-code-help" data-i18n="menu.room.help"></p>
-    <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="room-create"><span data-i18n="menu.createRoom"></span></button>
-      <button data-nav class="btn" data-action="room-join"><span data-i18n="menu.joinRoom"></span></button>
-      <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
-      <button data-nav class="btn" data-action="ai-race"><span data-i18n="menu.aiRace"></span></button>
-      <button data-nav class="btn" data-action="ranking"><span data-i18n="ranking.title"></span></button>
-      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
+    <nav class="title-menu title-main">
+      ${mode('ai-race', 'menu.aiRace')}
+      ${mode('time-attack', 'menu.timeAttack')}
+      ${mode('online', 'menu.online')}
+      <div class="title-sub">
+        <button data-nav data-action="ranking" data-i18n="ranking.title"></button>
+        <button data-nav data-action="settings" data-i18n="menu.settings"></button>
+      </div>
     </nav>
-    <div class="vehicle-card">
-      <div class="vehicle-card-text"><span data-i18n="menu.vehicle"></span><b class="vehicle-name"></b></div>
-      <button data-nav class="btn" data-action="garage"><span data-i18n="garage.open"></span></button>
-      ${statBars()}
+    <div class="title-online">
+      <h2 data-i18n="menu.online"></h2>
+      <label class="room-row" id="room-code-label"><span data-i18n="menu.room"></span>
+        <input data-nav class="room-input" id="room-code" type="text" maxlength="8" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" inputmode="text" aria-labelledby="room-code-label" aria-describedby="room-code-help" aria-invalid="false" data-i18n-placeholder="menu.room.placeholder">
+      </label>
+      <p class="room-help" id="room-code-help" data-i18n="menu.room.help"></p>
+      <nav class="menu">
+        <button data-nav class="btn btn-primary" data-action="room-create"><span data-i18n="menu.createRoom"></span></button>
+        <button data-nav class="btn" data-action="room-join"><span data-i18n="menu.joinRoom"></span></button>
+        <button data-nav class="btn" data-action="online-close"><span data-i18n="menu.back"></span></button>
+      </nav>
     </div>
-    <p class="title-note" data-i18n="menu.note"></p>
+  </div>
+  <div class="vehicle-card">
+    <div class="vehicle-card-text"><span data-i18n="menu.vehicle"></span><b class="vehicle-name"></b></div>
+    <p class="title-coins"><i class="coin" aria-hidden="true"></i><span class="audio-sr-only" data-i18n="menu.coins"></span><b></b></p>
+    <button data-nav class="btn" data-action="garage"><span data-i18n="garage.open"></span></button>
   </div>
   <div class="account-bar"></div>
-  <section class="track-record-board title-record-board" aria-labelledby="title-track-records-heading">
-    <h2 id="title-track-records-heading" data-i18n="menu.track.records"></h2>
-    <ul class="track-record-list"></ul>
-  </section>
   <footer class="bottom-bar"><div class="prompts"></div><button class="privacy-link" type="button" data-action="privacy" data-i18n="privacy.title"></button><small data-i18n="credits.fonts"></small></footer>
 </section>
 
