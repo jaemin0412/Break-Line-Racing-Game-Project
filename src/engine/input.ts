@@ -6,6 +6,8 @@
  */
 export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'guide' | 'fullscreen' | 'confirm' | 'back'
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
+/** 화면 버튼의 상태. `steer`는 오른쪽이 +1이다. */
+export type TouchState = { steer: number; throttle: boolean; brake: boolean; drift: boolean; boost: boolean }
 
 const KEY_BINDINGS: Record<Action, string[]> = {
   handbrake: ['ShiftLeft', 'ShiftRight'],
@@ -34,7 +36,15 @@ const smoothstep = (value: number): number => {
 export class Input {
   /** Movement intent in [-1, 1]: x = steer right, y = throttle forward / brake back. */
   readonly move = { x: 0, y: 0 }
-  method: InputMethod = 'keyboard'
+  method: InputMethod = typeof matchMedia === 'function' && matchMedia('(hover: none) and (pointer: coarse)').matches ? 'touch' : 'keyboard'
+  /** `src/ui/touchControls.ts`가 손가락 위치를 여기에 쓴다. */
+  readonly touch: TouchState = { steer: 0, throttle: false, brake: false, drift: false, boost: false }
+  /** 터치로 달릴 때 브레이크를 밟지 않으면 저절로 가속한다. */
+  autoThrottle = false
+  /** 이번 프레임에 키, 패드 버튼, 화면 중 무엇이든 새로 눌렀는지. 연출을 건너뛸 때 쓴다. */
+  anyPressed = false
+  /** 이번 프레임에 화면을 새로 눌렀는지. */
+  pointerPressed = false
   /** 주행 중이면 Ctrl+S, Ctrl+D, Ctrl+R 같은 브라우저 단축키를 막는다. */
   driving = false
   /** Continuous drift pressure: keys and pad buttons ramp with hold time. */
@@ -51,6 +61,7 @@ export class Input {
   private padPrev = new Set<Action>()
   private driftKeyStartedAt: number | null = null
   private driftPadStartedAt: number | null = null
+  private driftTouchStartedAt: number | null = null
   /** 트리거를 한 번이라도 쓴 패드는 왼쪽 스틱을 조향에만 쓴다. 꺾다가 스틱이 기울어 브레이크가 걸리는 일을 막는다. */
   private padTriggers = false
   private listeners: Array<() => void> = []
@@ -66,6 +77,7 @@ export class Input {
       const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
       if (!typing && (e.code === 'Space' || e.code.startsWith('Arrow') || (this.driving && e.ctrlKey))) e.preventDefault()
       if (e.repeat) return
+      this.anyPressed = true
       this.keys.add(e.code)
       if (KEY_BINDINGS.handbrake.includes(e.code) && this.driftKeyStartedAt === null) this.driftKeyStartedAt = this.now()
       this.method = 'keyboard'
@@ -77,9 +89,15 @@ export class Input {
       this.keys.delete(e.code)
       if (!KEY_BINDINGS.handbrake.some(code => this.keys.has(code))) this.driftKeyStartedAt = null
     })
+    on(window, 'pointerdown', e => {
+      this.anyPressed = this.pointerPressed = true
+      if (e.pointerType === 'touch') this.method = 'touch'
+      else if (this.method === 'touch') this.method = 'keyboard'
+    })
     on(window, 'blur', () => {
       this.keys.clear()
       this.driftKeyStartedAt = null
+      this.releaseTouch()
     })
   }
 
@@ -121,14 +139,28 @@ export class Input {
       }
       for (const action of now) {
         this.held_.add(action)
-        if (!this.padPrev.has(action)) this.pressed_.add(action)
+        if (!this.padPrev.has(action)) {
+          this.pressed_.add(action)
+          this.anyPressed = true
+        }
       }
       this.padPrev = now
       if (!now.has('handbrake')) this.driftPadStartedAt = null
       else this.driftPadStartedAt ??= this.now()
       gamepadDriftStrength = this.driftPadStartedAt === null ? 0 : smoothstep((this.now() - this.driftPadStartedAt) / DRIFT_RAMP_MS)
     }
-    this.handbrakeStrength = Math.max(keyboardDriftStrength, gamepadDriftStrength)
+    let touchDriftStrength = 0
+    if (this.method === 'touch') {
+      const { touch } = this
+      if (touch.steer !== 0) x = touch.steer
+      if (touch.brake) y = -1
+      else if (touch.throttle || this.autoThrottle) y = 1
+      if (touch.boost) this.held_.add('boost')
+      if (touch.drift) this.held_.add('handbrake')
+      this.driftTouchStartedAt = touch.drift ? this.driftTouchStartedAt ?? this.now() : null
+      if (this.driftTouchStartedAt !== null) touchDriftStrength = smoothstep((this.now() - this.driftTouchStartedAt) / DRIFT_RAMP_MS)
+    }
+    this.handbrakeStrength = Math.max(keyboardDriftStrength, gamepadDriftStrength, touchDriftStrength)
     // 가속과 조향은 서로 다른 조작이므로 함께 눌러도 줄이지 않는다.
     this.move.x = Math.max(-1, Math.min(1, x))
     this.move.y = Math.max(-1, Math.min(1, y))
@@ -136,6 +168,15 @@ export class Input {
 
   held(action: Action): boolean {
     return this.held_.has(action)
+  }
+
+  /** 화면 버튼처럼 키가 아닌 곳에서 동작을 한 번 누른다. */
+  press(action: Action): void {
+    this.pressed_.add(action)
+  }
+
+  releaseTouch(): void {
+    Object.assign(this.touch, { steer: 0, throttle: false, brake: false, drift: false, boost: false })
   }
 
   /** True once per physical press. */
@@ -153,6 +194,7 @@ export class Input {
 
   endFrame(): void {
     this.pressed_.clear()
+    this.anyPressed = this.pointerPressed = false
   }
 
   dispose(): void {

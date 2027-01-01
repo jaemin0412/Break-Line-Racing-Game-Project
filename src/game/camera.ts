@@ -44,6 +44,14 @@ export class ChaseCamera {
     this.placed = true
   }
 
+  /** 연출 카메라가 정한 자리에 그대로 놓는다. 다음 `follow()`는 차 뒤에서 다시 시작한다. */
+  place(shot: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number; fov: number }): void {
+    this.camera.position.set(shot.x, shot.y, shot.z)
+    this.camera.lookAt(shot.lookX, shot.lookY, shot.lookZ)
+    this.setFov(shot.fov)
+    this.placed = false
+  }
+
   addShake(amount: number): void {
     this.shake = Math.min(CONFIG.look.maxShake, this.shake + amount)
   }

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { animateNeonCity, neonCity } from './neonCity'
 import { CornerMap } from './cornerPreview'
 import { GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
 import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
@@ -737,7 +738,7 @@ export class World {
     this.scene.add(this.startLine())
     this.scene.add(this.gantry())
     if (track.id === 'sunset-coast') this.scene.add(this.coastPalms(), this.rocks(140, 4, 1.4), this.grass(5200, ['#8a8f4c', '#a89a5a', '#6f7a3e', '#c2ad6d']))
-    if (track.id === 'neon-jetty') this.scene.add(this.skyline(150, 26, 118), this.pylons(), this.neonBillboards())
+    if (track.id === 'neon-jetty') this.scene.add(neonCity(track, this.terrain), this.pylons(), this.neonBillboards())
     if (track.id === 'harbor-tech-loop') this.scene.add(this.harborLandmarks(), this.warehouses(), this.skyline(46, 16, 60), this.grass(2600, ['#6d7a40', '#87904f', '#a19a5e']))
     if (track.id === 'canyon-switchback') this.scene.add(this.canyonLandmarks(), this.rocks(260, 5, 2), this.grass(2800, ['#b59a5e', '#9a8a52', '#c7ae74', '#8d7f4a']))
     if (track.id === 'glacier-crown') this.scene.add(this.pines(460), this.rocks(200, 7, 3))
@@ -857,7 +858,13 @@ export class World {
     this.sun.target.updateMatrixWorld()
     this.atmosphere.update()
     const seconds = performance.now() / 1000
+    animateNeonCity(seconds)
     this.waves.forEach((wave, index) => wave.offset.set(seconds * (0.006 + index * 0.003), seconds * 0.009))
+  }
+
+  /** 연출 카메라가 땅속에 묻히지 않게 하는 지면 높이. */
+  groundHeight(x: number, z: number): number {
+    return this.terrain.heightAt(x, z)
   }
 
   /** 지면 높이에 맞춘 소품 기준점. 도로 높이를 쓰면 비탈에서 소품이 공중에 뜬다. */
@@ -1242,9 +1249,8 @@ export class World {
   private skyline(count: number, low: number, high: number): THREE.Group {
     const group = new THREE.Group()
     const random = seededRandom(count)
-    const night = this.track.id === 'neon-jetty'
     const spots: (Spot & { width: number; depth: number; height: number })[] = []
-    for (const spot of scatter(this.terrain, count * 3, night ? 24 : 130, 300, random)) {
+    for (const spot of scatter(this.terrain, count * 3, 130, 300, random)) {
       if (spots.length >= count) break
       const clearance = this.terrain.clearanceAt(spot.x, spot.z)
       const width = 11 + random() * 13
@@ -1255,12 +1261,10 @@ export class World {
       const height = low + (high - low) * random() ** 1.7 * (0.35 + 0.65 * Math.min(1, clearance / 150))
       spots.push({ ...spot, width, depth, height, yaw: Math.round(random() * 3) * 0.12 })
     }
-    const walls = night ? ['#4a5472', '#5a4c70', '#3f5d6d', '#6a5264', '#59606f'] : ['#9a9c9c', '#a8a294', '#7f8b94', '#8d8378']
+    const walls = ['#9a9c9c', '#a8a294', '#7f8b94', '#8d8378']
     const bodies: THREE.Matrix4[] = []
     const colors: THREE.Color[] = []
     const roofs: THREE.Matrix4[] = []
-    const strips: THREE.Matrix4[] = []
-    const stripColors: THREE.Color[] = []
     const skirt = 6
     for (const spot of spots) {
       const color = new THREE.Color(walls[Math.floor(random() * walls.length)])
@@ -1273,15 +1277,9 @@ export class World {
       const top = spot.y + spot.height
       roofs.push(placed(spot.x + 1.2, top + 0.9, spot.z - 0.8, spot.yaw, 3.4, 1.8, 2.6))
       if (spot.height > 60) roofs.push(placed(spot.x, top + 5, spot.z, 0, 0.3, 10, 0.3))
-      if (!night || random() < 0.45) continue
-      const glow = new THREE.Color(['#38d6ff', '#f04fff', '#7cffd8', '#ff8a4c'][Math.floor(random() * 4)])
-      const inset = spot.height > 45 ? 0.7 : 1
-      strips.push(placed(spot.x, top + 0.1, spot.z, spot.yaw, spot.width * inset + 0.5, 0.45, spot.depth * inset + 0.5))
-      stripColors.push(glow)
     }
-    group.add(instances(new THREE.BoxGeometry(1, 1, 1), facadeMaterial(night ? { lit: 0.46, glow: 0.85 } : { lit: 0, glow: 0 }), bodies, true, colors))
+    group.add(instances(new THREE.BoxGeometry(1, 1, 1), facadeMaterial({ lit: 0, glow: 0 }), bodies, true, colors))
     group.add(instances(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: '#4d545c', roughness: 0.8, metalness: 0.2 }), roofs, false))
-    if (strips.length) group.add(instances(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ toneMapped: false }), strips, false, stripColors))
     return group
   }
 

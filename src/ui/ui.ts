@@ -8,7 +8,7 @@ import { MAX_BOOST_SLOTS } from '../game/localCar'
 import type { CornerPreview } from '../game/cornerPreview'
 import type { Track } from '../game/track'
 import { readBestTotal } from '../game/timeAttackRecord'
-import { AI_LEVELS, type AiLevel } from '../game/aiLevels'
+import type { AiLevel } from '../game/aiLevels'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, type VehicleId } from '../game/vehicles'
 import type { VehiclePaints } from '../game/paint'
@@ -16,11 +16,14 @@ import { NO_SERVICE, type AccountState, type Leaderboard, type ServiceInfo } fro
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 import { ACCOUNT_TEMPLATE, AccountPanel, type AccountActions } from './accountPanel'
 import { MEMBER_TEMPLATE, MemberPanel, type MemberActions } from './memberPanel'
+import { COURSE_TEMPLATE, CoursePanel, stars, type SoloMode } from './coursePanel'
 import { RANKING_TEMPLATE, RankingPanel } from './rankingPanel'
+import { REPLAY_TEMPLATE, ReplayPanel, type ReplayPatch, type ReplayView } from './replayPanel'
+import { TOUCH_TEMPLATE, TouchControls } from './touchControls'
 import { PRIVACY_TEMPLATE, renderPrivacy } from './privacyPanel'
 import { GARAGE_TEMPLATE, GaragePanel, renderStats, statBars } from './garagePanel'
 
-export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account' | 'member' | 'privacy' | 'ranking'
+export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account' | 'member' | 'privacy' | 'ranking' | 'course' | 'replay'
 /** Connection status shown before the first snapshot or when the service is not usable. */
 export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'room-not-found' | 'room-exists' | 'online'
 
@@ -36,9 +39,13 @@ export type UiActions = AccountActions & MemberActions & {
   startRace(): void
   /** 대기실에서 방장이 코스를 바꾼다. */
   course(id: string): void
-  timeAttack(trackId: string): void
+  /** `intro`가 참이면 출발 전에 코스를 훑어 보여 준다. */
+  timeAttack(trackId: string, intro: boolean): void
   /** AI 세 대와 달린다. */
-  aiRace(trackId: string): void
+  aiRace(trackId: string, intro: boolean): void
+  /** 방금 끝낸 경주의 리플레이를 열고 닫는다. */
+  replay(open: boolean): void
+  replayControl(patch: ReplayPatch): void
   leaderboard(trackId: string): Promise<Leaderboard | null>
   vehicle(id: VehicleId): void
   /** 차체 색 변경. null이면 기본색. */
@@ -80,6 +87,8 @@ export type HudView = {
   drifting: boolean
   boosting: boolean
   wrongWay: boolean
+  /** 코스 소개나 결승 장면이 나오는 중이면 그 이름. 그동안 계기판을 숨긴다. */
+  cinematic: 'intro' | 'finish' | null
   net: { rttMs: number; packetGapMs: number; packets: number }
   map: HudMapView
 }
@@ -167,6 +176,9 @@ export class Ui {
   private aiResult = false
   private aiResultKey = ''
   private readonly ranking: RankingPanel
+  private readonly course: CoursePanel
+  private readonly replay: ReplayPanel
+  private readonly touch: TouchControls
   /** 계정에 저장된 코스별 최고 기록(ms). */
   private accountBest: ReadonlyMap<string, number> = new Map()
   private resultShown = false
@@ -197,13 +209,16 @@ export class Ui {
     })
     this.member = new MemberPanel(this.root, i18n, actions, key => this.toast(key), () => { if (this.screen === 'member') this.back() })
     this.ranking = new RankingPanel(this.root, i18n, tracks, id => actions.leaderboard(id), formatTime, () => this.nickname !== null)
-    this.renderTrackOptions()
+    this.course = new CoursePanel(this.root, i18n, tracks, id => this.bestLabel(id))
+    this.replay = new ReplayPanel(this.root, i18n, patch => actions.replayControl(patch), formatTime)
+    this.touch = new TouchControls(this.root, input)
+    this.renderTrackRecordBoard()
     this.renderVehicle()
     this.q<HTMLSelectElement>('.course-select').replaceChildren(...courses.map(course => new Option(course.name, course.id)))
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
-      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle, .garage-card, .paint-swatch')) this.audio.play('ui')
+      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle, .garage-card, .paint-swatch, .course-card')) this.audio.play('ui')
     })
     window.addEventListener('keydown', e => this.onKey(e))
     i18n.onChange(() => this.translate())
@@ -228,6 +243,7 @@ export class Ui {
     const prev = this.stack.pop()
     if (prev) this.setScreen(prev)
     else if (this.screen === 'menu') this.actions.menu(false)
+    else if (this.screen === 'replay') this.actions.replay(false)
   }
 
   private setScreen(screen: Screen): void {
@@ -239,10 +255,20 @@ export class Ui {
       el.setAttribute('aria-hidden', String(!active))
     }
     this.root.dataset.activeScreen = screen
+    this.touch.release()
+    if (screen === 'menu') {
+      // 서버 없이 달리는 경주는 메뉴를 여는 동안 멈춘다.
+      const note = this.q('.screen-menu .modal-note')
+      note.dataset.i18n = this.q('.screen-hud').dataset.mode === 'online' ? 'menu.live' : 'menu.paused'
+      note.textContent = this.i18n.t(note.dataset.i18n)
+    }
     // Focus the first control so keyboard and gamepad players can act immediately.
     requestAnimationFrame(() => {
-      const first = this.navItems()[0]
-      if (first && this.input.method !== 'touch') first.focus({ preventScroll: true })
+      const items = this.navItems()
+      const first = items.find(item => item.dataset.action === 'course-start') ?? items[0]
+      // 리플레이는 키보드 단축키로 다루므로 버튼에 포커스를 주지 않는다.
+      const focusable = this.input.method === 'gamepad' || (this.input.method === 'keyboard' && screen !== 'replay')
+      if (first && focusable) first.focus({ preventScroll: true })
       else (document.activeElement as HTMLElement | null)?.blur?.()
     })
   }
@@ -325,7 +351,7 @@ export class Ui {
   /** 로그인한 회원의 기록. 로그아웃하면 빈 목록을 준다. */
   setAccountRecords(records: ReadonlyMap<string, number>): void {
     this.accountBest = records
-    this.renderTrackOptions()
+    this.refreshTrackRecords()
   }
 
   /** 이 브라우저와 계정의 기록 중 빠른 쪽. 없으면 0. */
@@ -344,7 +370,7 @@ export class Ui {
     this.aiResult = ai
     this.selectedTrackId = track.id
     this.q('.result-track').textContent = track.name
-    this.q('.result-stars').textContent = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
+    this.q('.result-stars').textContent = stars(track.difficulty)
     this.q('.result-panel').dataset.kind = ai ? 'ai' : 'time-attack'
     this.q('.result-eyebrow').textContent = this.i18n.t(ai ? 'result.aiComplete' : 'result.complete')
     this.show('results')
@@ -394,7 +420,22 @@ export class Ui {
   }
 
   refreshTrackRecords(): void {
-    this.renderTrackOptions()
+    this.renderTrackRecordBoard()
+    if (this.screen === 'course') this.course.render(this.selectedTrackId)
+  }
+
+  openReplay(): void {
+    this.replay.open(this.trackName(this.selectedTrackId))
+    this.show('replay')
+  }
+
+  updateReplay(view: ReplayView): void {
+    this.replay.update(view)
+  }
+
+  /** 휴대폰을 세로로 들고 달리려 하는지. 안내를 띄우고, 혼자 하는 경주는 멈춰 둔다. */
+  get needsRotation(): boolean {
+    return this.screen === 'hud' && this.input.method === 'touch' && matchMedia('(orientation: portrait)').matches
   }
 
   // ─── HUD ────────────────────────────────────────────────────────────────
@@ -501,6 +542,14 @@ export class Ui {
     hud.dataset.phase = timeAttack ? 'live' : state?.phase ?? 'waiting'
     hud.dataset.drifting = String(view.drifting)
     hud.dataset.boosting = String(view.boosting)
+    hud.dataset.cinematic = view.cinematic ?? ''
+    if (view.cinematic === 'intro') {
+      const track = this.tracks.find(item => item.id === view.map.track.id)
+      this.set('intro-name', view.map.track.name)
+      this.set('intro-stars', track ? stars(track.difficulty) : '')
+      this.set('intro-facts', t('course.length.value', { km: (view.map.track.length / 1000).toFixed(2), laps: view.laps }))
+      this.set('intro-skip', t(this.input.method === 'touch' ? 'course.skip.touch' : 'course.skip'))
+    }
     const wrongWayAlert = this.q<HTMLElement>('.hud-wrong-way')
     wrongWayAlert.classList.toggle('is-active', view.wrongWay)
     wrongWayAlert.setAttribute('aria-hidden', String(!view.wrongWay))
@@ -519,6 +568,10 @@ export class Ui {
     this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
     this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${view.drifting ? view.driftCharge : view.boostCharge})`
     this.set('boost-count', `${view.boostSlots}/${MAX_BOOST_SLOTS}`)
+    const touchBoost = this.q<HTMLElement>('.touch-boost')
+    touchBoost.dataset.state = driftState
+    touchBoost.style.setProperty('--charge', String(view.boostSlots >= MAX_BOOST_SLOTS ? 1 : view.boostCharge))
+    this.set('touch-slots', String(view.boostSlots))
     this.q<HTMLElement>('.boost-slots').setAttribute('aria-label', t('hud.boost.slots', { count: view.boostSlots, max: MAX_BOOST_SLOTS }))
     this.qa<HTMLElement>('.boost-slot').forEach((slot, index) => {
       const fill = index < view.boostSlots ? 1 : index === view.boostSlots ? view.boostCharge : 0
@@ -568,7 +621,12 @@ export class Ui {
 
     let banner = ''
     let sub = ''
-    if (performance.now() < this.launchBoostUntil) banner = t('status.launchBoost')
+    if (view.cinematic === 'finish') {
+      banner = view.mode === 'ai' ? view.place === 1 ? t('status.won') : t('status.place', { place: view.place }) : t('status.finish')
+      const record = view.mode === 'time-attack' && view.bestTotalMs > 0 && Math.round(view.timeMs) <= view.bestTotalMs
+      sub = `${formatTime(Math.round(view.timeMs))}${record ? ` · ${t('status.newRecord')}` : ''}`
+    } else if (view.cinematic === 'intro') banner = ''
+    else if (performance.now() < this.launchBoostUntil) banner = t('status.launchBoost')
     else if (timeAttack && view.phaseSeconds > 0) banner = String(Math.max(1, Math.ceil(view.phaseSeconds)))
     else if (timeAttack && performance.now() < this.goUntil) banner = t('status.go')
     else if (timeAttack) banner = ''
@@ -706,7 +764,7 @@ export class Ui {
     this.q<HTMLInputElement>('[name="musicVolume"]').value = String(d.musicVolume)
     this.q<HTMLInputElement>('[name="sfxVolume"]').value = String(d.sfxVolume)
     for (const t of this.qa<HTMLButtonElement>('.toggle')) {
-      const on = d[t.dataset.setting as 'muted' | 'reducedMotion' | 'ghost'] === true
+      const on = d[t.dataset.setting as 'muted' | 'reducedMotion' | 'ghost' | 'autoThrottle'] === true
       t.setAttribute('aria-pressed', String(on))
       t.querySelector('span')!.setAttribute('data-i18n', on ? 'settings.on' : 'settings.off')
     }
@@ -715,6 +773,7 @@ export class Ui {
       b.setAttribute('aria-pressed', String(b.dataset.value === d[key]))
     }
     for (const r of this.qa<HTMLInputElement>('input[type="range"]')) r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
+    this.root.dataset.autoThrottle = String(d.autoThrottle)
     const muteButton = this.q<HTMLButtonElement>('.audio-toggle')
     const muteLabel = this.i18n.t(d.muted ? 'audio.unmute' : 'audio.mute')
     muteButton.classList.toggle('is-muted', d.muted)
@@ -727,11 +786,11 @@ export class Ui {
   // ─── events ─────────────────────────────────────────────────────────────
 
   private onClick(e: MouseEvent): void {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], [data-garage-vehicle], [data-paint], .toggle, .seg button')
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], [data-garage-vehicle], [data-paint], [data-course], .toggle, .seg button')
     if (!target) return
     this.audio.unlock()
     if (target.matches('.toggle')) {
-      const key = target.dataset.setting as 'muted' | 'reducedMotion' | 'ghost'
+      const key = target.dataset.setting as 'muted' | 'reducedMotion' | 'ghost' | 'autoThrottle'
       this.actions.settings({ [key]: !this.save.data[key] })
       this.refreshSettings()
       this.audio.play('ui')
@@ -747,6 +806,11 @@ export class Ui {
     }
     if (target.dataset.garageVehicle) {
       this.garage.show(target.dataset.garageVehicle as VehicleId)
+      this.audio.play('ui')
+      return
+    }
+    if (target.dataset.course) {
+      this.selectTrack(target.dataset.course)
       this.audio.play('ui')
       return
     }
@@ -770,12 +834,16 @@ export class Ui {
         this.audio.play('ui')
         break
       case 'start-race': this.actions.startRace(); break
-      case 'time-attack': this.actions.timeAttack(this.selectedTrackId); break
-      case 'ai-race': this.actions.aiRace(this.selectedTrackId); break
-      case 'retry':
-        if (this.aiResult) this.actions.aiRace(this.selectedTrackId)
-        else this.actions.timeAttack(this.selectedTrackId)
-        break
+      case 'time-attack': this.openCourse('time-attack'); break
+      case 'ai-race': this.openCourse('ai'); break
+      case 'course-start': this.startCourse(this.course.mode, true); break
+      case 'retry': this.startCourse(this.aiResult ? 'ai' : 'time-attack', false); break
+      case 'replay': this.actions.replay(true); break
+      case 'replay-close': this.actions.replay(false); break
+      case 'replay-play': this.replay.toggle(); break
+      case 'replay-speed': this.replay.nextSpeed(); break
+      case 'replay-camera': this.replay.nextCamera(); break
+      case 'reset-car': this.input.press('reset'); break
       case 'ranking':
         this.push('ranking')
         void this.ranking.open(this.selectedTrackId)
@@ -809,6 +877,37 @@ export class Ui {
     }
   }
 
+  private openCourse(mode: SoloMode): void {
+    this.course.mode = mode
+    this.course.render(this.selectedTrackId)
+    this.push('course')
+  }
+
+  private startCourse(mode: SoloMode, intro: boolean): void {
+    if (mode === 'ai') this.actions.aiRace(this.selectedTrackId, intro)
+    else this.actions.timeAttack(this.selectedTrackId, intro)
+  }
+
+  private selectTrack(id: string): void {
+    this.selectedTrackId = id
+    try { localStorage.setItem('brakeline.timeAttackTrack', id) } catch {}
+    this.course.render(id)
+    this.renderTrackRecordBoard()
+  }
+
+  /** 좌우 입력. 난이도 줄에 있으면 난이도 사이를, 아니면 코스를 옮긴다. */
+  private courseSide(direction: 1 | -1): void {
+    const active = document.activeElement as HTMLElement | null
+    if (active?.parentElement?.matches('.seg')) {
+      ((direction > 0 ? active.nextElementSibling : active.previousElementSibling) as HTMLElement | null)?.focus()
+      return
+    }
+    const id = this.course.neighbour(this.selectedTrackId, direction)
+    this.selectTrack(id)
+    if (active?.matches('.course-card')) this.q(`.course-card[data-course="${id}"]`).focus()
+    this.audio.play('ui')
+  }
+
   private openMember(): void {
     this.member.open()
     this.push('member')
@@ -836,10 +935,8 @@ export class Ui {
       void this.ranking.open(el.value)
       return
     }
-    if (el.matches('.track-select')) {
-      this.selectedTrackId = el.value
-      try { localStorage.setItem('brakeline.timeAttackTrack', this.selectedTrackId) } catch {}
-      this.renderTrackMeta()
+    if (el.matches('.replay-seek')) {
+      this.replay.seek(Number(el.value))
       return
     }
     if (el.matches('.course-select')) {
@@ -870,7 +967,7 @@ export class Ui {
       return
     }
     if (this.screen === 'hud' || this.screen === 'boot') return
-    if ((e.target as HTMLElement).matches('.track-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
+    if ((e.target as HTMLElement).matches('.ranking-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
     const typing = (e.target as HTMLElement).matches?.('input[type="text"], input[type="password"], input[type="email"]')
     if (typing && e.code === 'Enter' && this.screen === 'title') {
       e.preventDefault()
@@ -885,6 +982,22 @@ export class Ui {
         this.input.consume('pause')
         this.back()
       }
+      return
+    }
+    if (this.screen === 'course' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+      e.preventDefault()
+      this.courseSide(e.code === 'ArrowRight' ? 1 : -1)
+      return
+    }
+    if (this.screen === 'replay') {
+      const keys: Record<string, () => void> = {
+        Space: () => this.replay.toggle(), ArrowLeft: () => this.replay.skip(-1), ArrowRight: () => this.replay.skip(1), KeyC: () => this.replay.nextCamera(),
+      }
+      if (!keys[e.code]) return
+      e.preventDefault()
+      // 포커스된 버튼이 같은 키로 한 번 더 눌리지 않게 한다.
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+      keys[e.code]()
       return
     }
     if (this.screen === 'garage' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
@@ -916,7 +1029,10 @@ export class Ui {
       this.lastMethod = this.input.method
       this.renderPrompts()
       this.renderGuide()
+      this.root.dataset.input = this.input.method
+      if (this.input.method !== 'touch') this.touch.release()
     }
+    this.q('.rotate-hint').classList.toggle('is-active', this.needsRotation)
     if (this.screen === 'hud' || this.screen === 'boot') return
     if (this.input.method !== 'gamepad') {
       this.input.consume('confirm')
@@ -932,6 +1048,9 @@ export class Ui {
       this.navRepeat = 0.22
     } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && this.screen === 'garage') {
       this.garageSide(x > 0 ? 1 : -1)
+      this.navRepeat = 0.28
+    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && this.screen === 'course') {
+      this.courseSide(x > 0 ? 1 : -1)
       this.navRepeat = 0.28
     } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('.track-select')) {
       const select = active as HTMLSelectElement
@@ -966,7 +1085,7 @@ export class Ui {
     // Buttons inside one segmented control count as a single row.
     const rows: HTMLElement[][] = []
     for (const el of items) {
-      const seg = el.parentElement?.matches('.seg, .paint-swatches') ? el.parentElement : null
+      const seg = el.parentElement?.matches('.seg, .paint-swatches, .course-cards') ? el.parentElement : null
       const last = rows[rows.length - 1]
       if (seg && last && last[0].parentElement === seg) last.push(el)
       else rows.push([el])
@@ -984,7 +1103,8 @@ export class Ui {
     for (const el of this.root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]')) el.placeholder = this.i18n.t(el.dataset.i18nPlaceholder!)
     this.renderPrompts()
     this.renderGuide()
-    this.renderTrackOptions()
+    this.renderTrackRecordBoard()
+    this.course.render(this.selectedTrackId)
     this.renderVehicle()
     this.garage.render()
     this.account.render()
@@ -1002,20 +1122,13 @@ export class Ui {
     for (const el of this.qa('.prompts')) el.innerHTML = html
   }
 
-  private renderTrackOptions(): void {
-    const select = this.q<HTMLSelectElement>('#track-select')
-    select.replaceChildren(...this.tracks.map(track => {
-      const option = document.createElement('option')
-      option.value = track.id
-      const bestTotalMs = this.bestTotal(track.id)
-      const bestLabel = bestTotalMs > 0
-        ? this.i18n.t('menu.track.best', { time: formatTime(bestTotalMs) })
-        : this.i18n.t('menu.track.noBest')
-      option.textContent = `${track.name} · ${bestLabel}`
-      return option
-    }))
-    select.value = this.selectedTrackId
-    this.renderTrackMeta()
+  private trackName(id: string): string {
+    return this.tracks.find(track => track.id === id)?.name ?? ''
+  }
+
+  private bestLabel(trackId: string): string {
+    const bestTotalMs = this.bestTotal(trackId)
+    return bestTotalMs > 0 ? formatTime(bestTotalMs) : this.i18n.t('menu.track.noBest')
   }
 
   private renderVehicle(): void {
@@ -1045,21 +1158,6 @@ export class Ui {
     bar.replaceChildren(name, button('account-logout', 'account.logout'))
   }
 
-  private renderTrackMeta(): void {
-    const track = this.tracks.find(item => item.id === this.selectedTrackId) ?? this.tracks[0]
-    if (!track || !this.root.querySelector('.track-stars')) return
-    const stars = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
-    this.q('.track-stars').textContent = stars
-    this.q('.track-stars').setAttribute('aria-label', this.i18n.t('menu.track.stars', { difficulty: track.difficulty }))
-    this.q('.track-difficulty').textContent = `${track.difficulty}/5`
-    const bestTotalMs = this.bestTotal(track.id)
-    const bestLabel = bestTotalMs > 0
-      ? this.i18n.t('menu.track.best', { time: formatTime(bestTotalMs) })
-      : this.i18n.t('menu.track.noBest')
-    this.q('.track-best').textContent = bestLabel
-    this.renderTrackRecordBoard()
-  }
-
   private renderTrackRecordBoard(): void {
     for (const list of this.qa<HTMLUListElement>('.track-record-list')) {
       list.replaceChildren(...this.tracks.map(track => {
@@ -1069,8 +1167,7 @@ export class Ui {
         const name = document.createElement('span')
         name.textContent = track.name
         const time = document.createElement('b')
-        const totalMs = this.bestTotal(track.id)
-        time.textContent = totalMs > 0 ? formatTime(totalMs) : this.i18n.t('menu.track.noBest')
+        time.textContent = this.bestLabel(track.id)
         item.append(name, time)
         return item
       }))
@@ -1132,13 +1229,6 @@ export class Ui {
       <button data-nav class="btn" data-action="garage"><span data-i18n="garage.open"></span></button>
       ${statBars()}
     </div>
-    <div class="track-picker">
-      <label for="track-select" data-i18n="menu.track"></label>
-      <select data-nav class="track-select" id="track-select" aria-label="타임어택 코스"></select>
-      <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span><span class="track-best"></span></div>
-      <span class="ai-level-label" data-i18n="menu.aiLevel"></span>
-      <div class="seg" data-setting="aiLevel">${AI_LEVELS.map(level => `<button data-nav type="button" data-value="${level}" data-i18n="ai.${level}"></button>`).join('')}</div>
-    </div>
     <p class="title-note" data-i18n="menu.note"></p>
   </div>
   <div class="account-bar"></div>
@@ -1154,6 +1244,8 @@ ${ACCOUNT_TEMPLATE}
 ${MEMBER_TEMPLATE}
 ${PRIVACY_TEMPLATE}
 ${RANKING_TEMPLATE}
+${COURSE_TEMPLATE}
+${REPLAY_TEMPLATE}
 <div class="toast" role="status"></div>
 
 <section class="screen screen-results screen-modal" data-screen="results">
@@ -1178,6 +1270,7 @@ ${RANKING_TEMPLATE}
     </section>
     <nav class="menu menu-row">
       <button data-nav class="btn btn-primary" data-action="retry"><span data-i18n="result.retry"></span></button>
+      <button data-nav class="btn result-replay" data-action="replay"><span data-i18n="replay.open"></span></button>
       <button data-nav class="btn result-ranking" data-action="ranking"><span data-i18n="ranking.title"></span></button>
       <button data-nav class="btn" data-action="leave"><span data-i18n="menu.back"></span></button>
     </nav>
@@ -1227,6 +1320,8 @@ ${RANKING_TEMPLATE}
     </table>
   </section>
   <div class="hud-debug" aria-live="polite"></div>
+  <div class="hud-intro"><small data-i18n="course.intro"></small><b data-slot="intro-name"></b><span><em data-slot="intro-stars"></em><i data-slot="intro-facts"></i></span><p data-slot="intro-skip"></p></div>
+  ${TOUCH_TEMPLATE}
   <div class="hud-speed" data-speed-zone="cyan">
     <svg class="speed-arc" viewBox="6 34 88 48" aria-hidden="true">
       <defs><linearGradient id="speedArcGradient" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#00f0ff"/><stop offset="52%" stop-color="#ffd84a"/><stop offset="100%" stop-color="#ff365f"/></linearGradient></defs>
@@ -1278,6 +1373,7 @@ ${RANKING_TEMPLATE}
         </div></div>
         ${toggle('reducedMotion', 'settings.reducedMotion')}
         ${toggle('ghost', 'settings.ghost')}
+        ${toggle('autoThrottle', 'settings.autoThrottle')}
       </fieldset>
     </div>
     <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>

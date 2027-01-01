@@ -52,6 +52,8 @@ async function boot(): Promise<void> {
   let timeAttackTrackId = DEFAULT_TRACK.id
   /** 계정에 저장된 코스별 최고 기록. 로그인하지 않았으면 비어 있다. */
   let accountRecords = new Map<string, AccountRecord>()
+  /** 결승 장면이 끝나면 띄울 결과 화면. */
+  let showResults: (() => void) | null = null
   /** 지금 주행의 서버 표. 완주했을 때 기록과 함께 낸다. */
   let runTicket: Promise<string | null> = Promise.resolve(null)
   let lastSeq = -1
@@ -244,6 +246,9 @@ async function boot(): Promise<void> {
   }
   const startSolo = (): boolean => {
     if (!game) return false
+    showResults = null
+    // 출발 버튼을 누른 입력이 코스 소개를 곧바로 건너뛰지 않게 한다.
+    input.endFrame()
     connection.stop()
     welcomed = false
     active = true
@@ -340,7 +345,7 @@ async function boot(): Promise<void> {
       if (!error) ui.toast('member.deleted')
       return error
     },
-    timeAttack: trackId => {
+    timeAttack: (trackId, intro) => {
       if (!startSolo()) return
       const track = getTimeAttackTrack(trackId)
       timeAttackTrackId = track.id
@@ -350,24 +355,38 @@ async function boot(): Promise<void> {
       // 계정의 기록이 이 브라우저의 기록보다 빠르면 그 기록과 겨룬다.
       const remote = saved && (local === 0 || saved.totalMs < local) ? saved : null
       const showGhost = save.data.ghost
-      game!.startTimeAttack(track, remote?.totalMs ?? local, remote?.splits ?? readBestSplits(track.id), showGhost && !remote ? readGhost(track.id) : null)
+      game!.startTimeAttack(track, remote?.totalMs ?? local, remote?.splits ?? readBestSplits(track.id), showGhost && !remote ? readGhost(track.id) : null, intro)
       const run = runTicket
       if (showGhost && remote) void account.recordGhost(track.id).then(ghost => {
         if (ghost && run === runTicket && active && room === 'TIME ATTACK') game?.setGhost(ghost)
       })
       ui.show('hud')
     },
-    aiRace: trackId => {
+    aiRace: (trackId, intro) => {
       if (!startSolo()) return
       const track = getTimeAttackTrack(trackId)
       timeAttackTrackId = track.id
       runTicket = Promise.resolve(null)
-      game!.startAiRace(track, save.data.aiLevel)
+      game!.startAiRace(track, save.data.aiLevel, intro)
       ui.show('hud')
     },
+    replay: open => {
+      if (!active || !game) return
+      if (open) {
+        if (game.openReplay()) ui.openReplay()
+      } else {
+        game.closeReplay()
+        ui.show('results')
+      }
+    },
+    replayControl: patch => game?.controlReplay(patch),
     leaderboard: trackId => account.leaderboard(trackId),
     menu: open => {
       if (!active) return
+      if (open && game?.cinematic) {
+        game.skipCinematic()
+        return
+      }
       ui.show(open ? 'menu' : 'hud')
     },
     leave: () => {
@@ -376,6 +395,7 @@ async function boot(): Promise<void> {
       connection.stop()
       active = false
       welcomed = false
+      showResults = null
       game?.leave()
       audio.stopEngine()
       ui.show('title')
@@ -422,7 +442,11 @@ async function boot(): Promise<void> {
     launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
     timeAttackSplit: deltaMs => ui.split(deltaMs),
-    aiRaceFinish: () => ui.showAiResults(timeAttackTrackId, game!.raceState!),
+    aiRaceFinish: () => { showResults = () => ui.showAiResults(timeAttackTrackId, game!.raceState!) },
+    finishSceneEnd: () => {
+      showResults?.()
+      showResults = null
+    },
     timeAttackFinish: (totalMs, splits, lapTimes, ghost) => {
       const previousMs = readBestTotal(timeAttackTrackId)
       const bestTotalMs = recordBestTotal(timeAttackTrackId, totalMs)
@@ -433,7 +457,7 @@ async function boot(): Promise<void> {
       ui.refreshTrackRecords()
       const best = ui.bestTotal(timeAttackTrackId)
       game?.setTimeAttackBestTotal(best)
-      ui.showTimeAttackResults(timeAttackTrackId, totalMs, best, lapTimes)
+      showResults = () => ui.showTimeAttackResults(timeAttackTrackId, totalMs, best, lapTimes)
       void submitRun(timeAttackTrackId, ghost, totalMs, splits)
     },
   }, selectedVehicle)
@@ -465,29 +489,36 @@ async function boot(): Promise<void> {
 
   // 부스터(Ctrl)를 쓴 채 W를 누르면 탭이 닫히므로, 경주 중에는 브라우저가 먼저 물어보게 한다.
   window.addEventListener('beforeunload', event => {
-    if (active && ui.screen !== 'results') event.preventDefault()
+    if (active && ui.screen !== 'results' && ui.screen !== 'replay') event.preventDefault()
   })
 
   let stepped = false
   const loop = new GameLoop({
     begin: () => {
       input.driving = active && ui.screen === 'hud'
+      input.autoThrottle = input.driving && save.data.autoThrottle && !g.cinematic && g.phaseSeconds() <= 0
       input.update()
     },
     step: dt => {
       stepped = true
       if (input.consume('reset')) g.resetCar()
-      g.setTimeAttackPaused(active && ui.screen !== 'hud')
+      g.setTimeAttackPaused(active && (ui.screen !== 'hud' || ui.needsRotation))
       g.setInput(driving())
       g.step(dt)
     },
     render: (alpha, frameSeconds) => {
+      if (g.cinematic && ui.screen === 'hud' && (g.cinematic === 'intro' ? input.anyPressed : input.pressed('confirm') || input.pressed('pause') || input.pointerPressed)) {
+        g.skipCinematic()
+        input.endFrame()
+      }
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
       if (input.consume('fullscreen') && active && ui.screen === 'hud') void toggleFullscreen()
       if (input.consume('guide') && active && ui.screen === 'hud') ui.toggleGuide()
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
-      audio.setPaused(active && ui.screen !== 'hud')
+      const replay = g.replayState
+      audio.setPaused(active && ui.screen !== 'hud' && !(ui.screen === 'replay' && replay?.playing))
+      if (replay) ui.updateReplay(replay)
       connection.poll(frameSeconds)
       if (ui.garageVehicle) garage.render(ui.garageVehicle, paints[ui.garageVehicle], frameSeconds, save.data.reducedMotion)
       else {
@@ -522,6 +553,7 @@ async function boot(): Promise<void> {
           drifting: g.drifting,
           boosting: g.boosting,
           wrongWay: g.wrongWay,
+          cinematic: g.cinematic,
           net: { rttMs: latency < 0 ? -1 : latency * 2000, packetGapMs, packets: packetsReceived },
           map: g.hudMapData,
         })

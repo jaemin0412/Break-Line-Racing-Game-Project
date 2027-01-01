@@ -297,15 +297,16 @@ export function roadMaterial(library: SurfaceLibrary, width: number, color: stri
 }
 
 /** 인스턴스마다 크기가 달라도 창문 크기가 일정한 건물 외벽. */
-export function facadeMaterial(options: { lit: number; glow: number; industrial?: boolean }): THREE.MeshStandardMaterial {
+export function facadeMaterial(options: { lit: number; glow: number; industrial?: boolean; round?: boolean; shop?: boolean }): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.05 })
-  extend(material, 'facade', { uFacade: { value: new THREE.Vector3(options.lit, options.glow, options.industrial ? 1 : 0) } }, {
+  extend(material, options.round ? 'facade-round' : 'facade', { uFacade: { value: new THREE.Vector3(options.lit, options.glow, options.industrial ? 1 : options.shop ? 2 : 0) } }, {
     vertexHead: 'varying vec3 vFacade; varying float vFacadeSeed;',
     vertex: /* glsl */`
       vec3 facadeSize = sqrt(srfScale);
       vec3 facadePoint = position * facadeSize;
       vFacade = vec3(abs(normal.x) > 0.5 ? facadePoint.z : facadePoint.x, facadePoint.y + facadeSize.y * 0.5, normal.y);
-      vFacadeSeed = fract(srfMatrix[3].x * 0.137 + srfMatrix[3].z * 0.071 + abs(normal.x) * 0.31);
+      ${options.round ? 'vFacade.x = atan(position.z, position.x) * facadeSize.x * 0.5;' : ''}
+      vFacadeSeed = fract(srfMatrix[3].x * 0.137 + srfMatrix[3].z * 0.071 + ${options.round ? '0.0' : 'abs(normal.x) * 0.31'});
     `,
     head: 'uniform vec3 uFacade; varying vec3 vFacade; varying float vFacadeSeed; vec3 facadeGlow; float facadeGlass;',
     color: /* glsl */`
@@ -313,7 +314,24 @@ export function facadeMaterial(options: { lit: number; glow: number; industrial?
       float wallSide = step(abs(vFacade.z), 0.5);
       vec2 fw = max(fwidth(vFacade.xy), vec2(1e-4));
       diffuseColor.rgb *= 0.82 + srfNoise(vFacade.xy * vec2(0.5, 0.12) + vFacadeSeed * 40.0) * 0.32;
-      if (uFacade.z > 0.5) {
+      if (uFacade.z > 1.5) {
+        // 1층 상점: 밝은 쇼윈도 위에 가게마다 색이 다른 간판 띠가 붙는다.
+        float shop = floor(vFacade.x / 5.4);
+        float bay = fract(vFacade.x / 5.4);
+        float pick = srfHash(vec2(shop, floor(vFacadeSeed * 83.0)));
+        float level = vFacade.y - 6.0;
+        float pane = wallSide * smoothstep(0.05, 0.07, bay) * smoothstep(0.95, 0.93, bay) * smoothstep(0.35, 0.45, level) * smoothstep(3.3, 3.2, level);
+        float mullion = smoothstep(0.02, 0.035, abs(fract(bay * 3.0) - 0.5));
+        float sign = wallSide * smoothstep(0.06, 0.08, bay) * smoothstep(0.94, 0.92, bay) * smoothstep(3.65, 3.72, level) * smoothstep(4.65, 4.58, level);
+        vec3 tint = pick < 0.25 ? vec3(0.1, 0.75, 1.0) : pick < 0.5 ? vec3(1.0, 0.16, 0.62) : pick < 0.72 ? vec3(1.0, 0.55, 0.12) : vec3(0.25, 1.0, 0.62);
+        float stroke = step(0.34, srfHash(floor(vec2(vFacade.x * 3.4, level * 5.0)) + pick * 50.0)) * step(3.84, level) * step(level, 4.44) * smoothstep(0.18, 0.2, bay) * smoothstep(0.82, 0.8, bay);
+        float open = step(0.2, srfHash(vec2(shop + 7.0, pick * 31.0)));
+        float shelf = 0.45 + 0.55 * srfNoise(vec2(vFacade.x * 2.2, level * 3.1) + pick * 70.0);
+        vec3 room = mix(vec3(1.0, 0.8, 0.55), vec3(0.75, 0.9, 1.0), step(0.5, fract(pick * 7.0)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.04, 0.06), max(pane, sign));
+        facadeGlow = (room * pane * mullion * shelf * open * 0.75 + tint * sign * (0.16 + stroke * 1.25)) * uFacade.y;
+        facadeGlass = pane;
+      } else if (uFacade.z > 0.5) {
         float ribs = mix(sin(vFacade.x * 16.0) * 0.5 + 0.5, 0.5, smoothstep(0.08, 0.3, fw.x));
         diffuseColor.rgb *= mix(1.0, 0.72 + ribs * 0.42, wallSide);
         vec2 bay = vec2(mod(vFacade.x + 100.0, 9.0) - 4.5, vFacade.y - 4.0);
@@ -334,7 +352,13 @@ export function facadeMaterial(options: { lit: number; glow: number; industrial?
         float on = step(1.0 - uFacade.x, pick * 0.7 + floorLit * 0.3);
         vec3 lamp = mix(vec3(1.0, 0.72, 0.4), vec3(0.62, 0.82, 1.0), step(0.62, srfHash(cell.yx + 3.7)));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.05, 0.07), glass);
-        facadeGlow = lamp * glass * on * (0.35 + 0.65 * srfHash(cell + 11.0)) * uFacade.y;
+        // 가까이서는 반쯤 내린 블라인드와 창틀, 층 사이 띠가 보인다. 멀면 평균값으로 흐려진다.
+        float near = 1.0 - smoothstep(0.1, 0.35, max(fw.x, fw.y));
+        float blind = mix(1.0, step(f.y, 1.0 - 0.55 * srfHash(cell + 23.0)) * 0.6 + 0.4, near);
+        float frame = mix(1.0, 0.4 + 0.6 * smoothstep(0.015, 0.035, abs(f.x - 0.5)), near);
+        float ledge = wallSide * smoothstep(0.1, 0.06, f.y) * near;
+        diffuseColor.rgb *= 1.0 + ledge * 0.5;
+        facadeGlow = lamp * glass * on * blind * frame * (0.35 + 0.65 * srfHash(cell + 11.0)) * uFacade.y;
         facadeGlass = glass;
       }
     `,

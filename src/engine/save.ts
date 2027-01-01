@@ -17,6 +17,8 @@ export type SaveData = {
   /** 타임어택에서 내 최고 기록 고스트를 보여 줄지. */
   ghost: boolean
   aiLevel: AiLevel
+  /** 터치로 달릴 때 저절로 가속할지. */
+  autoThrottle: boolean
 }
 
 export const SAVE_KEY = 'brakeline.save'
@@ -31,6 +33,7 @@ export function defaultSave(): SaveData {
     reducedMotion: false,
     ghost: true,
     aiLevel: 'normal',
+    autoThrottle: true,
   }
 }
 
@@ -58,6 +61,7 @@ export function parseSave(raw: string | null): SaveData {
     reducedMotion: data.reducedMotion === true,
     ghost: data.ghost !== false,
     aiLevel: isAiLevel(data.aiLevel) ? data.aiLevel : base.aiLevel,
+    autoThrottle: data.autoThrottle !== false,
   }
 }
 
