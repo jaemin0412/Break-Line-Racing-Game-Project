@@ -15,6 +15,8 @@ export type TerrainStyle = {
 }
 
 export const SEA_LEVEL = -1.6
+/** 도로의 경사를 옆 지면까지 늘려 볼 때의 최대 높이 차이(m). */
+const SLOPE_SLACK = 3
 /** 지면은 도로보다 이만큼 낮아 격자 보간 오차가 있어도 도로를 뚫지 않는다. */
 const ROAD_CLEARANCE = 0.16
 /** 도로 가장자리에서 이 거리까지는 지면이 도로 높이를 그대로 따라간다. */
@@ -150,7 +152,8 @@ export class Terrain {
   constructor(track: Track, style: TerrainStyle) {
     // 떠 있는 고가 구간은 지면을 끌어올리지 않고, 지면이 그 위로 솟는 것만 막는다.
     const roads: { x: number; z: number; y: number; tx: number; tz: number; grade: number; half: number; raised: boolean }[] = []
-    for (const s of track.samples) roads.push({ x: s.x, z: s.z, y: s.y, tx: s.tx, tz: s.tz, grade: s.grade, half: track.halfWidth, raised: false })
+    const ground = (i: number) => { const s = track.samples[(i + track.samples.length) % track.samples.length]; return s.y - (s.lift ?? 0) }
+    for (const [i, s] of track.samples.entries()) roads.push({ x: s.x, z: s.z, y: s.y - (s.lift ?? 0), tx: s.tx, tz: s.tz, grade: s.lift ? (ground(i + 1) - ground(i - 1)) / 2 : s.grade, half: track.halfWidth, raised: false })
     for (const route of track.shortcuts) {
       // 점프대는 땅에서 솟은 것이므로 지면은 솟기 전의 길을 따라가고, 틈 아래로 그대로 지나간다.
       const base = (i: number) => route.samples[i].y - (route.samples[i].lift ?? 0)
@@ -183,6 +186,8 @@ export class Terrain {
     const rx = Float64Array.from(roads, road => road.x)
     const rz = Float64Array.from(roads, road => road.z)
     const ry = Float64Array.from(roads, road => road.y)
+    const rtx = Float64Array.from(roads, road => road.tx * road.grade)
+    const rtz = Float64Array.from(roads, road => road.tz * road.grade)
     const half = Float64Array.from(roads, road => road.half)
     const raised = Uint8Array.from(roads, road => (road.raised ? 1 : 0))
     const chunks = Array.from({ length: Math.ceil(count / CHUNK) }, (_, k) => {
@@ -218,7 +223,7 @@ export class Terrain {
           const cz = z - chunk.z
           const far = cx * cx + cz * cz
           const out = Math.sqrt(far) - chunk.reach
-          if (k >= 0 && out > CHUNK_FAR && out > edge && chunk.low - ROAD_CLEARANCE + (out - 8.5) * 0.85 >= cap) {
+          if (k >= 0 && out > CHUNK_FAR && out > edge && chunk.low - SLOPE_SLACK - ROAD_CLEARANCE + (out - 8.5) * 0.85 >= cap) {
             const w = 1 / ((far + 30) * (far + 30))
             sum += chunk.sumY * w
             weight += chunk.level * w
@@ -231,7 +236,9 @@ export class Terrain {
             const out = Math.sqrt(square) - half[i]
             if (out < edgeAny) edgeAny = out
             // 도로에서 멀어질수록 최대 높이를 풀어 주어 절개면이 경사로 이어진다.
-            const limit = ry[i] - ROAD_CLEARANCE + Math.max(0, out - 8.5) * 0.85
+            // 언덕길에서는 앞뒤 도로가 더 낮으므로, 그 도로의 경사를 이 자리까지 늘려서 견준다.
+            const slope = Math.max(-SLOPE_SLACK, Math.min(SLOPE_SLACK, dx * rtx[i] + dz * rtz[i]))
+            const limit = ry[i] + slope - ROAD_CLEARANCE + Math.max(0, out - 8.5) * 0.85
             if (limit < cap) cap = limit
             if (raised[i]) continue
             if (out < edge) {

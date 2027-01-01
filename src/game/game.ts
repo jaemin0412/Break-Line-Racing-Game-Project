@@ -20,8 +20,9 @@ import { SteeringRamp } from './steering'
 import { easeDraft, slipstream, type DraftCar } from './slipstream'
 import { StuckDetector, WrongWayDetector } from './wrongWay'
 import { updateOrder } from './standings'
+import { Airtime } from './airtime'
 import { GapFall, raceDistance, ShortcutRun } from './shortcutRun'
-import { DEFAULT_TRACK, Track, type TrackData } from './track'
+import { DEFAULT_TRACK, Track, type TrackData, type TrackNearest } from './track'
 import { ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
@@ -96,14 +97,14 @@ function timeAttackRules(data: TimeAttackTrack): Rules {
     car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) },
     track: {
       id: data.id, name: data.name, width: data.width, laps: data.laps,
-      checkpoints: data.checkpoints, points: data.points, heights: data.heights, shortcuts: data.shortcuts,
+      checkpoints: data.checkpoints, points: data.points, heights: data.heights, jumps: data.jumps, shortcuts: data.shortcuts,
     },
   }
 }
 
 /** 타임어택의 하버 코스와 온라인 코스는 id가 같으므로 실제 선형까지 넣어 구분한다. */
-const courseKey = (data: Pick<TrackData, 'id' | 'width' | 'laps' | 'checkpoints' | 'points' | 'heights' | 'shortcuts'>): string =>
-  JSON.stringify([data.id, data.width, data.laps, data.checkpoints, data.points, data.heights ?? null, data.shortcuts ?? null])
+const courseKey = (data: Pick<TrackData, 'id' | 'width' | 'laps' | 'checkpoints' | 'points' | 'heights' | 'jumps' | 'shortcuts'>): string =>
+  JSON.stringify([data.id, data.width, data.laps, data.checkpoints, data.points, data.heights ?? null, data.jumps ?? null, data.shortcuts ?? null])
 
 export function gridFor(track: Track): Record<Seat, GridPoint> {
   // 좁은 코스에서는 바깥 줄이 갓길로 나가지 않도록 출발 줄을 안쪽으로 모은다. 서버 addCourse와 같다.
@@ -188,6 +189,8 @@ export class Game {
   private timeAttackElapsedMs = 0
   private timeAttackStartCrossed = false
   private readonly shortcutRun = new ShortcutRun()
+  /** 온라인 상대와 리플레이의 차가 본선 점프대에서 떠오른 높이. */
+  private readonly airs: Record<Seat, Airtime> = { p1: new Airtime(), p2: new Airtime(), p3: new Airtime(), p4: new Airtime() }
   private readonly falls: Record<Seat, GapFall> = { p1: new GapFall(), p2: new GapFall(), p3: new GapFall(), p4: new GapFall() }
   private timeAttackBestTotal = 0
   private timeAttackBestSplits: readonly number[] = []
@@ -1053,7 +1056,8 @@ export class Game {
         if (!shown) continue
         if (seat === this.role) {
           const surface = this.track.nearest(ownPose.x, ownPose.z, preferredOwnPath)
-          surface.y -= this.own.drop
+          surface.y += this.own.airAt(alpha) - this.own.drop
+          if (this.own.air.flying) surface.grade = this.own.pitch
           this.views[seat].update(ownPose.x, ownPose.z, ownPose.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, surface.y, surface.grade, this.surging, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
           const live = this.ownsLiveCar()
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: ownPose.x, y: surface.y, z: ownPose.z, yaw: ownPose.yaw, vx: this.own.vx, vz: this.own.vz, drift: this.own.driftStrength, brake: live ? this.input.brake : 0, throttle: live ? this.input.throttle : 0, surface })
@@ -1061,14 +1065,15 @@ export class Game {
           const { car, input } = rival.driver
           const pose = car.renderPose(alpha)
           const surface = this.track.nearest(pose.x, pose.z, rival.driver.path)
-          surface.y -= car.drop
+          surface.y += car.airAt(alpha) - car.drop
+          if (car.air.flying) surface.grade = car.pitch
           this.views[seat].update(pose.x, pose.z, pose.yaw, car.vx, car.vz, rival.steerVisual, frameSeconds, surface.y, surface.grade, car.boostRemaining > 0, input.brake > 0)
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: pose.x, y: surface.y, z: pose.z, yaw: pose.yaw, vx: car.vx, vz: car.vz, drift: car.driftStrength, brake: input.brake, throttle: input.throttle, surface })
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
           const surface = this.track.nearest(car.x, car.z)
-          surface.y -= this.falls[seat].update(this.track, surface, car.boosting, frameSeconds)
+          surface.y += this.airborne(seat, car, surface, frameSeconds)
           this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, car.steer, frameSeconds, surface.y, surface.grade, car.boosting, car.brake > 0)
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: car.x, y: surface.y, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, drift: car.driftStrength, brake: car.brake, throttle: car.throttle, surface })
         }
@@ -1077,7 +1082,7 @@ export class Game {
       const focusSeat = SEATS.find(seat => state?.seats[seat].connected && state.seats[seat].playing) ?? 'p1'
       const focus = this.role === 'spectator' ? this.remote[focusSeat] : ownPose
       const focusSurface = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath)
-      const focusY = focusSurface.y - (this.role === 'spectator' ? 0 : this.own.drop)
+      const focusY = focusSurface.y + (this.role === 'spectator' ? 0 : this.own.airAt(alpha) - this.own.drop)
       const live = this.ownsLiveCar()
       this.cam.lookBack = this.lookBack && live
       const kerb = live ? Math.min(1, Math.max(0, (Math.abs(focusSurface.lateral) - focusSurface.halfWidth + 0.7) / 0.7)) * this.speedRatio() : 0
@@ -1172,12 +1177,21 @@ export class Game {
     ]
   }
 
+  /** 자세만 아는 차가 점프대에서 떠오르거나 틈으로 떨어진 높이. 떨어지면 음수다. */
+  private airborne(seat: Seat, car: { vx: number; vz: number; boosting: boolean }, surface: TrackNearest, seconds: number): number {
+    const air = this.airs[seat]
+    const along = car.vx * surface.tx + car.vz * surface.tz
+    air.update(this.track, surface, along, seconds)
+    if (air.flying) surface.grade = air.rise / Math.max(1, along)
+    return air.height - this.falls[seat].update(this.track, surface, car.boosting, seconds)
+  }
+
   private renderReplay(replay: ReplayState, frameSeconds: number): number {
     const seconds = replay.playing ? frameSeconds * replay.speed : 0
     replay.ms = Math.min(replay.durationMs, replay.ms + seconds * 1000)
     if (replay.ms >= replay.durationMs) replay.playing = false
     let own: ReplayFrame | null = null
-    let ownDrop = 0
+    let ownAbove = 0
     for (const seat of SEATS) {
       const recorded = this.recording?.tracks.get(seat)
       this.views[seat].setVisible(recorded !== undefined)
@@ -1185,14 +1199,15 @@ export class Game {
       const car = recorded.at(replay.ms)
       if (seat === 'p1') own = car
       const surface = this.track.nearest(car.x, car.z)
-      surface.y -= this.falls[seat].update(this.track, surface, car.boosting, seconds)
-      if (seat === 'p1') ownDrop = this.falls[seat].drop
+      const above = this.airborne(seat, car, surface, seconds)
+      surface.y += above
+      if (seat === 'p1') ownAbove = above
       this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, car.steer, seconds, surface.y, surface.grade, car.boosting, car.brake > 0)
       this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: car.x, y: surface.y, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, drift: car.drift, brake: car.brake, throttle: car.throttle, surface })
     }
     if (!own) return 0
     const surface = this.track.nearest(own.x, own.z)
-    const focus = { x: own.x, y: surface.y - ownDrop, z: own.z, yaw: own.yaw }
+    const focus = { x: own.x, y: surface.y + ownAbove, z: own.z, yaw: own.yaw }
     const speed = Math.hypot(own.vx, own.vz)
     const ratio = Math.min(1, speed / (this.carRules?.maxSpeed ?? 46))
     const lateral = own.vx * Math.cos(own.yaw) - own.vz * Math.sin(own.yaw)

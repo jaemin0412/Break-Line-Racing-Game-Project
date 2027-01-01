@@ -8,9 +8,9 @@ import type { VehicleCarRules } from './vehicles'
 /** `grip`은 코너에서 버티는 횡가속도, `pace`는 직선 최고 속도의 비율, `boostEvery`는 부스터를 다시 쓰기까지의 시간(초), `shortcuts`는 지름길 셋 중 타는 수. */
 type Skill = { grip: number; pace: number; brake: number; boostEvery: number; launch: boolean; shortcuts: number }
 const SKILLS: Record<AiLevel, Skill> = {
-  easy: { grip: 9, pace: 0.8, brake: 10, boostEvery: Infinity, launch: false, shortcuts: 0 },
-  normal: { grip: 14, pace: 0.92, brake: 14, boostEvery: 16, launch: false, shortcuts: 1 },
-  hard: { grip: 20, pace: 1, brake: 20, boostEvery: 8, launch: true, shortcuts: 2 },
+  easy: { grip: 11, pace: 0.8, brake: 10, boostEvery: Infinity, launch: false, shortcuts: 0 },
+  normal: { grip: 17, pace: 0.92, brake: 14, boostEvery: 16, launch: false, shortcuts: 1 },
+  hard: { grip: 24, pace: 1, brake: 20, boostEvery: 8, launch: true, shortcuts: 2 },
 }
 /** 같은 난이도의 세 대가 한 줄로 붙어 다니지 않게 하는 실력 차이. 첫 번째가 가장 빠르다. */
 const SPREAD = [1, 0.975, 0.95]

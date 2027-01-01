@@ -151,7 +151,8 @@ export function verifyRun(course, vehicle, totalMs, path) {
       if (segmentDistance(target.x, target.z, from.x, from.z, x, z).distance <= CHECKPOINT_REACH + REACH_MARGIN) passed += 1;
     }
     // 완주한 뒤에 더 달린 자취는 기록 시간과 맞지 않는다.
-    if (passed >= needed && i < last - 4) return 'finish';
+    // 게임이 완주로 보는 거리부터 따진다. 여유를 둔 거리로 따지면 결승선 앞에서 느린 차를 거르게 된다.
+    if (passed >= needed && i < last - 4 && Math.hypot(x - course.checkpoints[0].x, z - course.checkpoints[0].z) <= CHECKPOINT_REACH + 0.05) return 'finish';
   }
   return passed >= needed ? null : 'checkpoints';
 }

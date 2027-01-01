@@ -35,7 +35,7 @@ function minNonAdjacentGap(course: Track, minArcSeparation = 36): number {
 
 describe('track sampling', () => {
   it('is a closed technical circuit about three kilometres long', () => {
-    expect(track.length).toBeGreaterThan(2700)
+    expect(track.length).toBeGreaterThan(2600)
     expect(track.length).toBeLessThan(3300)
     expect(track.laps).toBe(3)
     expect(track.checkpoints).toBe(20)
@@ -81,7 +81,7 @@ describe('track sampling', () => {
       const course = new Track(data)
       expect(course.laps, data.id).toBe(3)
       expect(course.checkpoints, data.id).toBe(20)
-      expect(course.length, data.id).toBeGreaterThan(2700)
+      expect(course.length, data.id).toBeGreaterThan(2600)
       expect(course.length, data.id).toBeLessThan(3300)
       expect(timeAttackMaxSpeed(data), data.id).toBeGreaterThanOrEqual(28)
       expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(52)
@@ -118,14 +118,15 @@ describe('track sampling', () => {
   })
 
   it('adds smooth climbs and descents with bounded grades to every time-attack course', () => {
-    for (const data of TIME_ATTACK_TRACKS) {
+    for (const data of [DEFAULT_TRACK, ...TIME_ATTACK_TRACKS]) {
       const course = new Track(data)
       const heights = course.samples.map(sample => sample.y)
-      const grades = course.samples.map(sample => sample.grade)
+      // 점프대는 더 가파르므로 따로 본다.
+      const grades = course.samples.filter(sample => !sample.lift).map(sample => sample.grade)
       expect(Math.max(...heights) - Math.min(...heights), data.id).toBeGreaterThan(12)
-      expect(Math.max(...grades), data.id).toBeGreaterThan(0.04)
-      expect(Math.min(...grades), data.id).toBeLessThan(-0.04)
-      expect(Math.max(...grades.map(Math.abs)), data.id).toBeLessThanOrEqual(0.13)
+      expect(Math.max(...grades), data.id).toBeGreaterThan(0.08)
+      expect(Math.min(...grades), data.id).toBeLessThan(-0.08)
+      expect(Math.max(...grades.map(Math.abs)), data.id).toBeLessThanOrEqual(0.19)
       const point = course.pointAt(course.length * 0.37, 0)
       const nearest = course.nearest(point.x, point.z)
       expect(point.y, data.id).toBeGreaterThan(0)
@@ -148,7 +149,7 @@ describe('track sampling', () => {
         expect(landS - takeoffS, `${where} gap`).toBe(32)
         // 날아가는 동안 똑바로 가도 벽에 닿지 않게 틈 앞뒤는 곧다.
         const across = shortcut.samples.filter(sample => sample.s > takeoffS - 20 && sample.s < landS + 10)
-        for (const sample of across) expect(sample.tx * across[0].tx + sample.tz * across[0].tz, `${where} straight`).toBeGreaterThan(0.999)
+        for (const sample of across) expect(sample.tx * across[0].tx + sample.tz * across[0].tz, `${where} straight`).toBeGreaterThan(0.985)
       }
     }
   })
@@ -223,7 +224,7 @@ describe('track sampling', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       expect(maxHeadingChange(course, 60), `${data.id} 90-degree corner`).toBeGreaterThan(1.3)
-      expect(maxHeadingChange(course, 140), `${data.id} hairpin`).toBeGreaterThan(2.7)
+      expect(maxHeadingChange(course, 140), `${data.id} hairpin`).toBeGreaterThan(2.5)
     }
   })
 

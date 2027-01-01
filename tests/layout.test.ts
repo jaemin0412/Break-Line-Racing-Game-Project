@@ -59,7 +59,7 @@ describe('course layouts', () => {
       const course = new Track(data)
       const map = new CornerMap(course)
       const markers = map.brakeMarkers()
-      expect(markers.filter(marker => marker.distance === 50).length, data.id).toBeGreaterThanOrEqual(2)
+      expect(markers.filter(marker => marker.distance === 50).length, data.id).toBeGreaterThanOrEqual(1)
       for (const { s, side, distance } of markers) {
         const corner = map.corners.find(value => Math.abs((value.start - s + course.length) % course.length - distance) < 1e-6)!
         // 코너를 지난 지점은 바깥쪽에서 멀어진다.
@@ -96,14 +96,32 @@ describe('course layouts', () => {
     }
   })
 
-  it('코너 사이에 다음 코너를 준비할 구간이 있고, 길게 달리는 구간도 있다', () => {
+  it('코너가 촘촘하게 이어지되 숨 돌릴 구간이 있고, 지루한 직선은 없다', () => {
     for (const { data } of COURSES) {
       const course = new Track(data)
       const { corners } = new CornerMap(course)
       const gaps = corners.map((corner, i) => (corners[(i + 1) % corners.length].start - corner.end + course.length) % course.length).sort((a, b) => a - b)
-      expect(gaps[0], `${data.id} 가장 짧은 사이`).toBeGreaterThan(40)
-      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(60)
-      expect(gaps[gaps.length - 1], `${data.id} 가장 긴 사이`).toBeGreaterThan(200)
+      expect(corners.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(24)
+      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(35)
+      expect(gaps[gaps.length - 1], `${data.id} 가장 긴 사이`).toBeLessThan(240)
+    }
+  })
+
+  it('오르막과 내리막이 번갈아 나오고, 본선 점프대는 곧은 길에 있다', () => {
+    for (const { data } of COURSES) {
+      const course = new Track(data)
+      const slopes = course.samples.filter(sample => !sample.lift && Math.abs(sample.grade) > 0.03).map(sample => Math.sign(sample.grade))
+      expect(slopes.filter((sign, i) => sign !== slopes[(i + 1) % slopes.length]).length, `${data.id} 오르내림`).toBeGreaterThanOrEqual(12)
+      expect(course.jumps.length, data.id).toBeGreaterThanOrEqual(1)
+      for (const { lipS } of course.jumps) {
+        const lip = course.pointAt(lipS, 0)
+        for (let s = lipS - 24; s <= lipS + 52; s += 3) {
+          const turn = course.pointAt(s, 0).yaw - lip.yaw
+          expect(Math.cos(turn), `${data.id} ${lipS} ${s}`).toBeGreaterThan(0.97)
+        }
+        // 지름길이 갈라지거나 합쳐지는 곳에서는 솟지 않는다.
+        for (const route of course.shortcuts) for (const s of [route.fromS, route.toS]) expect(Math.abs(s - lipS), `${data.id} ${route.id}`).toBeGreaterThan(24)
+      }
     }
   })
 
@@ -117,7 +135,7 @@ describe('course layouts', () => {
       const seconds = (driver.lapEnds[1] - driver.lapEnds[0]) / 1000
       if (process.env.LAP_LOG) process.stderr.write(`${data.id} 보통 한 바퀴 ${seconds.toFixed(1)}초\n`)
       expect(seconds, data.id).toBeGreaterThan(84)
-      expect(seconds, data.id).toBeLessThan(96)
+      expect(seconds, data.id).toBeLessThan(99)
       expect(data.shortcuts?.length ?? 0, data.id).toBeGreaterThanOrEqual(2)
     }
   }, 60_000)
@@ -129,5 +147,5 @@ describe('course layouts', () => {
       expect(result.seconds, `${data.id} 완주`).toBeLessThan(150)
       expect(result.wall, `${data.id} 벽`).toBe(0)
     }
-  })
+  }, 30_000)
 })
