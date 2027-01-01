@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import rulesJson from '../shared/rules.json'
+import { CornerMap } from '../src/game/cornerPreview'
+import { IDLE_INPUT, OwnCar } from '../src/game/localCar'
+import { DEFAULT_TRACK, Track } from '../src/game/track'
+import { TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
+
+const COURSES = [
+  { data: DEFAULT_TRACK, maxSpeed: rulesJson.car.maxSpeed },
+  ...TIME_ATTACK_TRACKS.map(data => ({ data, maxSpeed: timeAttackMaxSpeed(data) })),
+]
+const STEP = 1 / 60
+const REACH = 5
+const DEGREE = Math.PI / 180
+
+/** 중앙선을 따라가며 코너 앞에서 미리 줄이는 단순한 운전자. */
+function lap(course: Track, maxSpeed: number, grip: number): { seconds: number; wall: number; slowest: number; fastest: number } {
+  const { samples } = course
+  const count = samples.length
+  const limit = samples.map((_, i) => {
+    const a = samples[(i - REACH + count) % count]
+    const b = samples[(i + REACH) % count]
+    const turn = Math.abs(Math.atan2(a.tx * b.tz - a.tz * b.tx, a.tx * b.tx + a.tz * b.tz))
+    return Math.sqrt(grip / Math.max(1e-4, turn / (REACH * 2)))
+  })
+  const rules = { ...rulesJson.car, maxSpeed }
+  const car = new OwnCar()
+  const start = course.pointAt(0, 0)
+  car.place(start.x, start.z, start.yaw)
+  let travelled = 0
+  let last = 0
+  let wall = 0
+  let slowest = Infinity
+  let fastest = 0
+  let seconds = 0
+  while (travelled < course.length && seconds < 240) {
+    const index = course.nearest(car.x, car.z).index
+    const moved = (index - last + count) % count
+    if (moved < count / 2) { travelled += moved * course.length / count; last = index }
+    let allowed = maxSpeed
+    for (let d = 0; d < 110; d += 2) allowed = Math.min(allowed, Math.sqrt(limit[(index + d) % count] ** 2 + 2 * 12 * Math.max(0, d - 4)))
+    const aim = samples[(index + Math.round(6 + car.forward * 0.3)) % count]
+    const error = Math.atan2(aim.x - car.x, aim.z - car.z) - car.yaw
+    const steer = Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5))
+    wall = Math.max(wall, car.step(STEP, { ...IDLE_INPUT, steer, throttle: car.forward < allowed ? 1 : car.forward > allowed + 1.5 ? -1 : 0 }, course, rules))
+    if (travelled > 120) { slowest = Math.min(slowest, car.forward); fastest = Math.max(fastest, car.forward) }
+    seconds += STEP
+  }
+  return { seconds, wall, slowest, fastest }
+}
+
+describe('course layouts', () => {
+  it('모든 코스에 90도 안팎 코너와 180도 코너가 섞여 있다', () => {
+    for (const { data } of COURSES) {
+      const turns = new CornerMap(new Track(data)).corners.map(corner => Math.abs(corner.turn) / DEGREE)
+      expect(turns.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(10)
+      expect(turns.filter(turn => turn >= 75 && turn <= 110).length, `${data.id} 90도`).toBeGreaterThanOrEqual(4)
+      expect(turns.filter(turn => turn >= 160).length, `${data.id} 180도`).toBeGreaterThanOrEqual(1)
+    }
+  })
+
+  it('모든 코스를 벽에 닿지 않고 한 바퀴 돌 수 있다', () => {
+    for (const { data, maxSpeed } of COURSES) {
+      const result = lap(new Track(data), maxSpeed, 16)
+      if (process.env.LAP_LOG) console.log(data.id, maxSpeed, JSON.stringify(result))
+      expect(result.seconds, `${data.id} 완주`).toBeLessThan(150)
+      expect(result.wall, `${data.id} 벽`).toBe(0)
+    }
+  })
+})

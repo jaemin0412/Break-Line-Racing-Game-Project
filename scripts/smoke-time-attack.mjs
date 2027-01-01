@@ -232,7 +232,7 @@ try {
       clockAfterOne,
       total: document.querySelector('[data-slot="result-total"]').textContent,
       best: document.querySelector('[data-slot="result-best"]').textContent,
-      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.bestTotalMs'),
+      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v2.bestTotalMs'),
     }
   })()`)
   await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === 'LAP 3/3' && document.querySelector('[data-slot=time]').textContent === '3:02.00'")
