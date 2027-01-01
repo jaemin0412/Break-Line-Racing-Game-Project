@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 
@@ -13,6 +13,14 @@ const WINDOW_MS = 10 * 60_000;
 const MAX_LOGINS_PER_ACCOUNT = 10;
 const MAX_LOGINS_PER_ADDRESS = 60;
 const MAX_SIGNUPS_PER_ADDRESS = 20;
+const DAY_MS = 86_400_000;
+const CODE_MINUTES = 10;
+const MAX_CODE_ATTEMPTS = 5;
+const MAX_MAILS_PER_RECIPIENT = 3;
+const MAX_MAILS_PER_RECIPIENT_DAY = 10;
+const MAX_MAILS_PER_ADDRESS = 15;
+// 무료 발송 한도(Brevo 300통, 개인 Gmail 500통)를 넘겨 발송 계정이 막히지 않게 한다.
+const MAX_MAILS_PER_DAY = 290;
 
 const scryptAsync = promisify(scrypt);
 const sha256 = value => createHash('sha256').update(value).digest();
@@ -48,23 +56,36 @@ function readCredentials(body) {
   return { username, password };
 }
 
+/** 메일을 보낼 수 있는 주소. 비어 있거나 형식이 다르면 오류. */
+export function readEmail(value) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(email)) throw new ApiError(400, 'invalid_email', 'email');
+  return email;
+}
+
+function checkPassword(password, username) {
+  if (!within(password, LIMITS.password)) throw new ApiError(400, 'invalid_password', 'password');
+  if (password.toLowerCase() === username || LIMITS.commonPasswords.includes(password.toLowerCase()) || /^(.)\1+$/u.test(password)) throw new ApiError(400, 'weak_password', 'password');
+}
+
 /** 회원가입 입력 검사. 잘못된 첫 항목을 field로 알려 준다. */
 export function readSignup(body) {
   const { username, password } = readCredentials(body);
   const nickname = typeof body.nickname === 'string' ? body.nickname.normalize('NFC').trim() : '';
   if (!within(username, LIMITS.username) || !/^[a-z0-9_]+$/.test(username)) throw new ApiError(400, 'invalid_username', 'username');
   if (!within(nickname, LIMITS.nickname) || !/^[\p{L}\p{N}_]+$/u.test(nickname)) throw new ApiError(400, 'invalid_nickname', 'nickname');
-  if (!within(password, LIMITS.password)) throw new ApiError(400, 'invalid_password', 'password');
-  if (password.toLowerCase() === username || LIMITS.commonPasswords.includes(password.toLowerCase()) || /^(.)\1+$/u.test(password)) throw new ApiError(400, 'weak_password', 'password');
-  return { username, nickname, password };
+  checkPassword(password, username);
+  const email = body.email ? readEmail(body.email) : null;
+  if (body.privacy !== LIMITS.privacyVersion) throw new ApiError(400, 'consent_required', 'consent');
+  return { username, nickname, password, email };
 }
 
 /** 고정 시간 창 안의 시도 횟수를 센다. 동시에 들어온 요청도 세도록 검사와 동시에 차감한다. */
 class AttemptLimiter {
   constructor() { this.windows = new Map(); }
-  take(key, max, now = Date.now()) {
+  take(key, max, windowMs = WINDOW_MS, now = Date.now()) {
     const current = this.windows.get(key);
-    if (!current || now >= current.resetAt) { this.windows.set(key, { count: 1, resetAt: now + WINDOW_MS }); return; }
+    if (!current || now >= current.resetAt) { this.windows.set(key, { count: 1, resetAt: now + windowMs }); return; }
     if (current.count >= max) throw new ApiError(429, 'too_many_attempts');
     current.count += 1;
   }
@@ -101,9 +122,11 @@ function sessionToken(request) {
  * DB가 꺼져 있어도 경주에는 영향을 주지 않는다.
  */
 export class Accounts {
-  /** `starters`는 가입하면 바로 받는 차량이다. */
-  constructor(database, { starters, allowOrigin, trustProxy = false, secureCookie = false }) {
-    Object.assign(this, { database, starters, allowOrigin, trustProxy, secureCookie });
+  /** `starters`는 가입하면 바로 받는 차량, `mailer`는 없으면 이메일 기능이 꺼진다. */
+  constructor(database, { starters, mailer = null, operator = {}, allowOrigin, trustProxy = false, secureCookie = false }) {
+    Object.assign(this, { database, starters, mailer, allowOrigin, trustProxy, secureCookie });
+    // 개인정보 안내에 보여 줄 운영자와 메일 위탁 업체.
+    this.service = { mail: Boolean(mailer), mailProvider: mailer?.provider ?? '', operator: operator.name ?? '', contact: operator.contact ?? '' };
     this.limiter = new AttemptLimiter();
     this.decoyHash = null;
     this.routes = {
@@ -111,6 +134,11 @@ export class Accounts {
       'POST /api/signup': this.signup,
       'POST /api/login': this.login,
       'POST /api/logout': this.logout,
+      'POST /api/password/forgot': this.forgotPassword,
+      'POST /api/password/reset': this.resetPassword,
+      'POST /api/account/email': this.changeEmail,
+      'POST /api/account/email/confirm': this.confirmEmail,
+      'POST /api/account/delete': this.deleteAccount,
       'PUT /api/garage/vehicle': this.selectVehicle,
       'PUT /api/garage/paint': this.paintVehicle,
     };
@@ -130,11 +158,11 @@ export class Accounts {
       const pool = await this.database.open();
       if (!pool) {
         // 첫 화면의 상태 확인은 오류가 아니다. 비회원으로 시작하면 된다.
-        if (route === this.me) { reply(200, { available: false, user: null }); return; }
+        if (route === this.me) { reply(200, { available: false, user: null, service: this.service }); return; }
         throw new ApiError(503, 'unavailable');
       }
       const { status = 200, user = null, cookie } = await route.call(this, { pool, request, body });
-      reply(status, { available: true, user }, cookie === undefined ? {} : { 'set-cookie': this.cookie(request, cookie) });
+      reply(status, { available: true, user, service: this.service }, cookie === undefined ? {} : { 'set-cookie': this.cookie(request, cookie) });
     } catch (error) {
       if (response.headersSent) { response.destroy(); return; }
       if (error instanceof ApiError) {
@@ -161,30 +189,36 @@ export class Accounts {
   async me({ pool, request }) { return { user: await this.currentUser(pool, request) }; }
 
   async signup({ pool, request, body }) {
-    const { username, nickname, password } = readSignup(body);
+    const { username, nickname, password, email } = readSignup(body);
     this.limiter.take(`signup:${this.address(request)}`, MAX_SIGNUPS_PER_ADDRESS);
     const vehicle = this.starters.includes(body.vehicle) ? body.vehicle : this.starters[0];
     const paints = Object.fromEntries(this.starters.filter(id => isPaint(body.paints?.[id])).map(id => [id, body.paints[id]]));
     const hash = await hashPassword(password);
     const token = randomBytes(32).toString('base64url');
-    const connection = await pool.getConnection();
+    let userId;
     try {
-      await connection.beginTransaction();
-      const [{ insertId }] = await connection.execute(
-        'INSERT INTO users (username, nickname, password_hash, selected_vehicle, created_at, last_login_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())',
-        [username, nickname, hash, vehicle]);
-      await this.grant(connection, insertId, this.starters, paints);
-      await this.openSession(connection, insertId, token);
-      await connection.commit();
+      await this.transaction(pool, async connection => {
+        const [{ insertId }] = await connection.execute(
+          'INSERT INTO users (username, nickname, password_hash, selected_vehicle, privacy_version, privacy_confirmed_at, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())',
+          [username, nickname, hash, vehicle, LIMITS.privacyVersion]);
+        userId = insertId;
+        await this.grant(connection, userId, this.starters, paints);
+        await this.openSession(connection, userId, token);
+      });
     } catch (error) {
-      await connection.rollback().catch(() => {});
       if (error.code !== 'ER_DUP_ENTRY') throw error;
       const field = error.sqlMessage.includes('uq_users_nickname') ? 'nickname' : 'username';
       throw new ApiError(409, `${field}_taken`, field);
-    } finally {
-      connection.release();
     }
-    return { status: 201, cookie: token, user: { username, nickname, selectedVehicle: vehicle, vehicles: [...this.starters], paints } };
+    // 메일이 늦거나 실패해도 가입은 끝난 것이다. 코드는 내 계정에서 다시 받을 수 있다.
+    if (email && this.mailer) {
+      try {
+        this.takeMail(request, email);
+        const send = await this.issueCode(pool, { userId, username, purpose: 'verify', email });
+        void send().catch(error => this.logMailError(error));
+      } catch (error) { this.logMailError(error); }
+    }
+    return { status: 201, cookie: token, user: await this.userByToken(pool, token) };
   }
 
   async login({ pool, request, body }) {
@@ -231,6 +265,162 @@ export class Accounts {
     return { user: { ...user, paints: body.paint ? { ...paints, [body.vehicle]: body.paint } : paints } };
   }
 
+  /** 아이디도 함께 알려 준다. 가입된 주소인지는 응답으로 알 수 없게 한다. */
+  async forgotPassword({ pool, request, body }) {
+    if (!this.mailer) throw new ApiError(503, 'mail_off');
+    const email = readEmail(body.email);
+    this.takeMail(request, email);
+    const [[row]] = await pool.execute('SELECT id, username FROM users WHERE email = ?', [email]);
+    // 기다리지 않는다. 응답이 늦어지면 가입된 주소라는 것이 드러난다.
+    if (row) void this.issueCode(pool, { userId: row.id, username: row.username, purpose: 'reset', email }).then(send => send()).catch(error => this.logMailError(error));
+    return { user: await this.currentUser(pool, request) };
+  }
+
+  async resetPassword({ pool, request, body }) {
+    const email = readEmail(body.email);
+    const password = typeof body.password === 'string' ? body.password : '';
+    this.limiter.take(`code:${this.address(request)}`, MAX_LOGINS_PER_ADDRESS);
+    checkPassword(password, null);
+    const code = await this.checkCode(pool, 'u.email = ?', email, 'reset', body.code);
+    checkPassword(password, code.username);
+    const hash = await hashPassword(password);
+    const token = randomBytes(32).toString('base64url');
+    await this.transaction(pool, async connection => {
+      await this.useCode(connection, code);
+      await connection.execute('UPDATE users SET password_hash = ?, last_login_at = UTC_TIMESTAMP() WHERE id = ?', [hash, code.user_id]);
+      // 비밀번호를 훔쳐 로그인한 사람이 있었다면 함께 내보낸다.
+      await connection.execute('DELETE FROM user_sessions WHERE user_id = ?', [code.user_id]);
+      await this.openSession(connection, code.user_id, token);
+    });
+    return { cookie: token, user: await this.userByToken(pool, token) };
+  }
+
+  /** 새 주소로 인증 코드를 보낸다. 빈 주소면 등록된 이메일을 지운다. */
+  async changeEmail({ pool, request, body }) {
+    const member = await this.confirmedMember(pool, request, body);
+    if (body.email === '') {
+      await this.transaction(pool, async connection => {
+        await connection.execute('UPDATE users SET email = NULL WHERE id = ?', [member.id]);
+        await connection.execute('DELETE FROM email_codes WHERE user_id = ?', [member.id]);
+      });
+    } else {
+      if (!this.mailer) throw new ApiError(503, 'mail_off');
+      const email = readEmail(body.email);
+      this.takeMail(request, email);
+      try {
+        const send = await this.issueCode(pool, { userId: member.id, username: member.username, purpose: 'verify', email });
+        await send();
+      } catch (error) {
+        this.logMailError(error);
+        throw new ApiError(502, 'mail_failed');
+      }
+    }
+    return { user: await this.currentUser(pool, request) };
+  }
+
+  async confirmEmail({ pool, request, body }) {
+    const member = await this.member(pool, request);
+    const code = await this.checkCode(pool, 'u.id = ?', member.id, 'verify', body.code);
+    try {
+      await this.transaction(pool, async connection => {
+        await this.useCode(connection, code);
+        await connection.execute('UPDATE users SET email = ? WHERE id = ?', [code.email, member.id]);
+        // 예전 주소로 보낸 비밀번호 코드는 더 쓸 수 없다.
+        await connection.execute("DELETE FROM email_codes WHERE user_id = ? AND purpose = 'reset'", [member.id]);
+      });
+    } catch (error) {
+      if (error.code !== 'ER_DUP_ENTRY') throw error;
+      throw new ApiError(409, 'email_taken', 'email');
+    }
+    return { user: await this.currentUser(pool, request) };
+  }
+
+  /** 회원 탈퇴. 차량, 세션, 코드는 외래 키로 함께 지워진다. */
+  async deleteAccount({ pool, request, body }) {
+    const member = await this.confirmedMember(pool, request, body);
+    await pool.execute('DELETE FROM users WHERE id = ?', [member.id]);
+    return { cookie: '' };
+  }
+
+  async member(pool, request) {
+    const token = sessionToken(request);
+    const [[row]] = token ? await pool.execute(
+      'SELECT u.id, u.username, u.password_hash FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()',
+      [sha256(token)]) : [[]];
+    if (!row) throw new ApiError(401, 'login_required');
+    return row;
+  }
+
+  /** 자리를 비운 사이 남이 이메일을 바꾸거나 탈퇴하지 못하게 비밀번호를 다시 확인한다. */
+  async confirmedMember(pool, request, body) {
+    const member = await this.member(pool, request);
+    const password = typeof body.password === 'string' ? body.password : '';
+    const key = `confirm:${member.id}`;
+    this.limiter.take(key, MAX_LOGINS_PER_ACCOUNT);
+    if (password.length > LIMITS.password.max * 2 || !await verifyPassword(password, member.password_hash)) throw new ApiError(403, 'wrong_password', 'password');
+    this.limiter.clear(key);
+    return member;
+  }
+
+  takeMail(request, email) {
+    this.limiter.take(`mail:${this.address(request)}`, MAX_MAILS_PER_ADDRESS);
+    this.limiter.take(`mail:${email}`, MAX_MAILS_PER_RECIPIENT);
+    this.limiter.take(`mail-day:${email}`, MAX_MAILS_PER_RECIPIENT_DAY, DAY_MS);
+  }
+
+  /** 코드를 저장하고, 그 코드를 메일로 보내는 함수를 돌려준다. */
+  async issueCode(pool, { userId, username, purpose, email }) {
+    this.limiter.take('mail-total', MAX_MAILS_PER_DAY, DAY_MS);
+    const code = String(randomInt(1_000_000)).padStart(6, '0');
+    await pool.execute(
+      `INSERT INTO email_codes (user_id, purpose, email, code_hash, attempts, expires_at) VALUES (?, ?, ?, ?, 0, UTC_TIMESTAMP() + INTERVAL ${CODE_MINUTES} MINUTE)
+       ON DUPLICATE KEY UPDATE email = VALUES(email), code_hash = VALUES(code_hash), attempts = 0, expires_at = VALUES(expires_at)`,
+      [userId, purpose, email, sha256(`${userId}:${purpose}:${code}`)]);
+    const reset = purpose === 'reset';
+    return () => this.mailer.send(email, reset ? '[브레이크라인] 비밀번호 재설정 코드' : '[브레이크라인] 이메일 인증 코드', [
+      reset ? '비밀번호를 다시 정하려면 게임 화면에 아래 코드를 입력하세요.' : '이메일을 등록하려면 게임 화면에 아래 코드를 입력하세요.',
+      '', `아이디: ${username}`, `코드: ${code}`, '',
+      `코드는 ${CODE_MINUTES}분 동안 쓸 수 있습니다. 다른 사람에게 알려 주지 마세요.`,
+      '직접 요청하지 않았다면 이 메일을 무시하세요. 코드를 입력하지 않으면 아무것도 바뀌지 않습니다.',
+    ].join('\n'));
+  }
+
+  /** 맞으면 코드 행을 돌려준다. 동시에 보낸 추측도 세도록 비교하기 전에 횟수부터 올린다. */
+  async checkCode(pool, where, value, purpose, input) {
+    const code = typeof input === 'string' ? input.replace(/\s/g, '') : '';
+    if (!/^\d{6}$/.test(code)) throw new ApiError(400, 'invalid_code', 'code');
+    const [{ affectedRows }] = await pool.execute(
+      `UPDATE email_codes c JOIN users u ON u.id = c.user_id SET c.attempts = c.attempts + 1 WHERE ${where} AND c.purpose = ? AND c.attempts < ${MAX_CODE_ATTEMPTS} AND c.expires_at > UTC_TIMESTAMP()`,
+      [value, purpose]);
+    const [[row]] = affectedRows ? await pool.execute(
+      `SELECT c.user_id, c.purpose, c.email, c.code_hash, u.username FROM email_codes c JOIN users u ON u.id = c.user_id WHERE ${where} AND c.purpose = ?`, [value, purpose]) : [[]];
+    if (!row || !timingSafeEqual(row.code_hash, sha256(`${row.user_id}:${purpose}:${code}`))) throw new ApiError(400, 'invalid_code', 'code');
+    return row;
+  }
+
+  /** 코드를 지운다. 같은 코드를 동시에 두 번 쓰면 한쪽만 성공한다. */
+  async useCode(connection, { user_id: userId, purpose, code_hash: hash }) {
+    const [{ affectedRows }] = await connection.execute('DELETE FROM email_codes WHERE user_id = ? AND purpose = ? AND code_hash = ?', [userId, purpose, hash]);
+    if (!affectedRows) throw new ApiError(400, 'invalid_code', 'code');
+  }
+
+  async transaction(pool, work) {
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      await work(connection);
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  /** SMTP 오류 문구에는 받는 주소가 들어 있을 수 있어 코드만 남긴다. */
+  logMailError(error) { console.error('메일을 보내지 못했습니다:', error.responseCode || error.code || error.name); }
+
   async currentUser(pool, request) {
     const token = sessionToken(request);
     return token ? this.userByToken(pool, token) : null;
@@ -238,7 +428,7 @@ export class Accounts {
 
   async userByToken(pool, token) {
     const [[row]] = await pool.execute(
-      'SELECT u.id, u.username, u.nickname, u.selected_vehicle FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()',
+      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
       [sha256(token)]);
     if (!row) return null;
     const [owned] = await pool.execute('SELECT vehicle_id, paint_color FROM user_vehicles WHERE user_id = ?', [row.id]);
@@ -247,7 +437,7 @@ export class Accounts {
     // 가입한 뒤에 기본 차량이 늘어나면 기존 회원에게도 준다.
     const missing = this.starters.filter(id => !vehicles.includes(id));
     if (missing.length) await this.grant(pool, row.id, missing);
-    return { username: row.username, nickname: row.nickname, selectedVehicle: row.selected_vehicle, vehicles: [...vehicles, ...missing], paints };
+    return { username: row.username, nickname: row.nickname, email: row.email, pendingEmail: row.pending_email, selectedVehicle: row.selected_vehicle, vehicles: [...vehicles, ...missing], paints };
   }
 
   async grant(connection, userId, vehicles, paints = {}) {
@@ -259,6 +449,9 @@ export class Accounts {
   }
 
   async deleteExpired() {
-    try { await this.database.pool?.execute('DELETE FROM user_sessions WHERE expires_at <= UTC_TIMESTAMP()'); } catch (error) { console.error('session cleanup failed:', error.code || error.message); }
+    try {
+      await this.database.pool?.execute('DELETE FROM user_sessions WHERE expires_at <= UTC_TIMESTAMP()');
+      await this.database.pool?.execute('DELETE FROM email_codes WHERE expires_at <= UTC_TIMESTAMP()');
+    } catch (error) { console.error('account cleanup failed:', error.code || error.message); }
   }
 }

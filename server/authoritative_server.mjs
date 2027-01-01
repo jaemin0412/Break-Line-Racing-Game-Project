@@ -8,6 +8,7 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Accounts, isPaint } from './accounts.mjs';
+import { createMailer } from './mail.mjs';
 import { Database, databaseConfig } from './db.mjs';
 import { checkpointPoints, sampleTrack } from './track.mjs';
 
@@ -472,7 +473,7 @@ function originAllowed(request) {
   return allowedOrigins.has(origin);
 }
 const database = new Database(databaseConfig());
-const accounts = new Accounts(database, { starters: [...VEHICLE_IDS], allowOrigin: originAllowed, trustProxy: process.env.TRUST_PROXY === '1', secureCookie: process.env.COOKIE_SECURE === '1' });
+const accounts = new Accounts(database, { mailer: createMailer(), operator: { name: process.env.OPERATOR_NAME, contact: process.env.OPERATOR_CONTACT }, starters: [...VEHICLE_IDS], allowOrigin: originAllowed, trustProxy: process.env.TRUST_PROXY === '1', secureCookie: process.env.COOKIE_SECURE === '1' });
 
 const httpServer = createServer(async (request, response) => {
   try {

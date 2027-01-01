@@ -2,16 +2,25 @@ import LIMITS from '../../shared/account.json'
 import { parsePaints, type VehiclePaints } from '../game/paint'
 import { isVehicleId, type VehicleId } from '../game/vehicles'
 
-export type AccountUser = { username: string; nickname: string; selectedVehicle: VehicleId; vehicles: VehicleId[]; paints: VehiclePaints }
+export type AccountUser = { username: string; nickname: string; selectedVehicle: VehicleId; vehicles: VehicleId[]; paints: VehiclePaints; email: string | null; /** 코드를 보냈지만 아직 인증하지 않은 주소. */ pendingEmail: string | null }
+/** 서버 설정. `mail`이 false면 이메일 등록과 비밀번호 찾기를 쓸 수 없다. 나머지는 개인정보 안내에 보여 준다. */
+export type ServiceInfo = { mail: boolean; mailProvider: string; operator: string; contact: string }
 /** `available`이 false면 회원 서버나 DB가 꺼져 있다. 비회원으로는 계속 할 수 있다. */
-export type AccountState = { available: boolean; user: AccountUser | null }
-export type AccountField = 'username' | 'nickname' | 'password' | 'confirm'
+export type AccountState = { available: boolean; user: AccountUser | null; service: ServiceInfo }
+export type AccountField = 'username' | 'nickname' | 'password' | 'confirm' | 'email' | 'code' | 'consent'
 export type AccountError = { code: string; field?: AccountField }
-export type SignupForm = { username: string; nickname: string; password: string; confirm: string }
+export type SignupForm = { username: string; nickname: string; password: string; confirm: string; email: string; consent: boolean }
+/** 비밀번호 재설정 입력. */
+export type ResetForm = { email: string; code: string; password: string; confirm: string }
 
 const TIMEOUT_MS = 10_000
+/** 메일을 다 보낼 때까지 기다리는 요청. */
+const MAIL_TIMEOUT_MS = 30_000
+export const PRIVACY_VERSION = LIMITS.privacyVersion
+export const NO_SERVICE: ServiceInfo = { mail: false, mailProvider: '', operator: '', contact: '' }
 /** 화면 문구(`account.error.*`)가 있는 서버 오류. 나머지는 일반 오류로 보여 준다. */
-const KNOWN_ERRORS = new Set(['invalid_username', 'invalid_nickname', 'invalid_password', 'weak_password', 'username_taken', 'nickname_taken', 'bad_credentials', 'too_many_attempts', 'login_required', 'vehicle_not_owned'])
+const KNOWN_ERRORS = new Set(['invalid_username', 'invalid_nickname', 'invalid_password', 'weak_password', 'username_taken', 'nickname_taken', 'bad_credentials', 'too_many_attempts', 'login_required', 'vehicle_not_owned', 'invalid_email', 'email_taken', 'invalid_code', 'consent_required', 'wrong_password', 'mail_failed', 'mail_off'])
+const FIELDS: readonly unknown[] = ['username', 'nickname', 'password', 'email', 'code', 'consent'] satisfies AccountField[]
 
 const within = (text: string, { min, max }: { min: number; max: number }) => {
   const length = [...text].length
@@ -20,7 +29,7 @@ const within = (text: string, { min, max }: { min: number; max: number }) => {
 
 /** 서버로 보내기 전 가입 입력 검사. 같은 규칙을 서버가 다시 확인한다. */
 export function validateSignup(form: SignupForm): AccountError | null {
-  for (const field of ['username', 'nickname', 'password', 'confirm'] as const) {
+  for (const field of ['username', 'nickname', 'password', 'confirm', 'email', 'consent'] as const) {
     const code = checkSignupField(form, field)
     if (code) return { code, field }
   }
@@ -35,25 +44,48 @@ export function checkSignupField(form: SignupForm, field: AccountField): string 
     const nickname = form.nickname.normalize('NFC').trim()
     return within(nickname, LIMITS.nickname) && /^[\p{L}\p{N}_]+$/u.test(nickname) ? null : 'invalid_nickname'
   }
+  if (field === 'email') return !form.email.trim() || isEmail(form.email) ? null : 'invalid_email'
+  if (field === 'consent') return form.consent ? null : 'consent_required'
   if (field === 'confirm') return form.password === form.confirm ? null : 'password_mismatch'
   if (!within(form.password, LIMITS.password)) return 'invalid_password'
   const password = form.password.toLowerCase()
   return password === username || LIMITS.commonPasswords.includes(password) || /^(.)\1+$/u.test(password) ? 'weak_password' : null
 }
 
+export function isEmail(value: string): boolean {
+  const email = value.trim()
+  return email.length <= 254 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(email)
+}
+
+export function validateReset(form: ResetForm): AccountError | null {
+  if (!/^\d{6}$/.test(form.code.replace(/\s/g, ''))) return { code: 'invalid_code', field: 'code' }
+  for (const field of ['password', 'confirm'] as const) {
+    const code = checkSignupField({ ...form, username: '', nickname: '', consent: true }, field)
+    if (code) return { code, field }
+  }
+  return null
+}
+
+function parseService(value: unknown): ServiceInfo {
+  if (typeof value !== 'object' || value === null) return NO_SERVICE
+  const raw = value as Record<string, unknown>
+  const text = (item: unknown) => typeof item === 'string' ? item : ''
+  return { mail: raw.mail === true, mailProvider: text(raw.mailProvider), operator: text(raw.operator), contact: text(raw.contact) }
+}
+
 export function parseUser(value: unknown): AccountUser | null {
   if (typeof value !== 'object' || value === null) return null
-  const { username, nickname, selectedVehicle, vehicles, paints } = value as Record<string, unknown>
+  const { username, nickname, selectedVehicle, vehicles, paints, email, pendingEmail } = value as Record<string, unknown>
   if (typeof username !== 'string' || typeof nickname !== 'string' || !Array.isArray(vehicles)) return null
   // 서버에만 있는 새 차종은 이 버전이 그릴 수 없으므로 뺀다.
   const owned = vehicles.filter(isVehicleId)
   const selected = isVehicleId(selectedVehicle) && owned.includes(selectedVehicle) ? selectedVehicle : owned[0]
-  return selected ? { username, nickname, selectedVehicle: selected, vehicles: owned, paints: parsePaints(paints) } : null
+  return selected ? { username, nickname, selectedVehicle: selected, vehicles: owned, paints: parsePaints(paints), email: typeof email === 'string' ? email : null, pendingEmail: typeof pendingEmail === 'string' ? pendingEmail : null } : null
 }
 
 /** 회원 API 호출. 로그인 상태는 브라우저의 HttpOnly 쿠키에만 있고 스크립트는 읽지 못한다. */
 export class AccountClient {
-  state: AccountState = { available: false, user: null }
+  state: AccountState = { available: false, user: null, service: NO_SERVICE }
 
   constructor(private readonly request: typeof fetch = (...args) => fetch(...args)) {}
 
@@ -63,8 +95,8 @@ export class AccountClient {
   }
 
   signup(form: SignupForm, vehicle: VehicleId, paints: VehiclePaints = {}): Promise<AccountError | null> {
-    const { username, nickname, password } = form
-    return this.call('POST', '/api/signup', { username, nickname, password, vehicle, paints })
+    const { username, nickname, password, email } = form
+    return this.call('POST', '/api/signup', { username, nickname, password, email: email.trim(), privacy: PRIVACY_VERSION, vehicle, paints })
   }
 
   login(username: string, password: string): Promise<AccountError | null> {
@@ -73,6 +105,27 @@ export class AccountClient {
 
   logout(): Promise<AccountError | null> {
     return this.call('POST', '/api/logout', {})
+  }
+
+  forgotPassword(email: string): Promise<AccountError | null> {
+    return this.call('POST', '/api/password/forgot', { email })
+  }
+
+  resetPassword({ email, code, password }: ResetForm): Promise<AccountError | null> {
+    return this.call('POST', '/api/password/reset', { email, code, password })
+  }
+
+  /** 새 주소로 인증 코드를 보낸다. 빈 문자열이면 등록된 이메일을 지운다. */
+  changeEmail(email: string, password: string): Promise<AccountError | null> {
+    return this.call('POST', '/api/account/email', { email: email.trim(), password }, MAIL_TIMEOUT_MS)
+  }
+
+  confirmEmail(code: string): Promise<AccountError | null> {
+    return this.call('POST', '/api/account/email/confirm', { code })
+  }
+
+  deleteAccount(password: string): Promise<AccountError | null> {
+    return this.call('POST', '/api/account/delete', { password })
   }
 
   selectVehicle(vehicle: VehicleId): Promise<AccountError | null> {
@@ -84,12 +137,12 @@ export class AccountClient {
     return this.call('PUT', '/api/garage/paint', { vehicle, paint })
   }
 
-  private async call(method: string, path: string, body?: unknown): Promise<AccountError | null> {
+  private async call(method: string, path: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<AccountError | null> {
     let response: Response
     let payload: Record<string, unknown> | null = null
     try {
       response = await this.request(path, {
-        method, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS),
+        method, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs),
         ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       })
       // 회원 서버 없이 정적 파일만 올린 곳은 JSON이 아닌 화면을 돌려준다.
@@ -99,12 +152,11 @@ export class AccountClient {
       return { code: 'unavailable' }
     }
     if (response.ok && typeof payload?.available === 'boolean') {
-      this.state = { available: payload.available, user: parseUser(payload.user) }
+      this.state = { available: payload.available, user: parseUser(payload.user), service: parseService(payload.service) }
       return null
     }
     const code = typeof payload?.error === 'string' && KNOWN_ERRORS.has(payload.error) ? payload.error : 'unavailable'
-    if (code === 'login_required') this.state = { available: true, user: null }
-    const field = payload?.field
-    return field === 'username' || field === 'nickname' || field === 'password' ? { code, field } : { code }
+    if (code === 'login_required') this.state = { ...this.state, user: null }
+    return FIELDS.includes(payload?.field) ? { code, field: payload!.field as AccountField } : { code }
   }
 }

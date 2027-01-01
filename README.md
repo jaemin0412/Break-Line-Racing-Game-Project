@@ -36,7 +36,8 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 ## 회원과 차고
 
 회원가입을 하면 차고에서 고른 차와 차량별 색이 MySQL에 저장되어 다른 PC에서도 이어집니다. DB가 없으면 회원 기능만
-꺼지고 비회원으로 그대로 플레이할 수 있습니다.
+꺼지고 비회원으로 그대로 플레이할 수 있습니다. 이메일 등록과 비밀번호 찾기는 메일 발송 설정(`server/.env`의 `SMTP_*`)이
+있을 때 켜지고, 탈퇴는 화면 오른쪽 위의 닉네임을 누르면 나오는 내 계정에서 합니다.
 
 1. MySQL 8을 켜고 `server/.env.example`을 `server/.env`로 복사해 `DB_USER`, `DB_PASSWORD`를 채웁니다.
 2. `pnpm dev:server`를 켭니다. 데이터베이스와 테이블은 처음 켤 때 자동으로 만들어집니다.
@@ -63,7 +64,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | 경로 | 역할 |
 | --- | --- |
 | `server/authoritative_server.mjs` | 방·좌석·단계·타이머, pose 중계, 차량 접촉 검증·충격량 계산, 체크포인트/랩 판정, 완주 순위 |
-| `server/accounts.mjs`, `db.mjs` | 회원가입·로그인·차량 저장 API, MySQL 연결과 마이그레이션 |
+| `server/accounts.mjs`, `db.mjs`, `mail.mjs` | 회원 API, MySQL 연결과 마이그레이션, 메일 발송 |
 | `server/track.mjs` | 클라이언트와 같은 Catmull-Rom 샘플링 (심판용) |
 | `shared/track.json` | 트랙 제어점·폭·랩·체크포인트 수 (클라이언트 번들 + 서버 읽기) |
 | `shared/rules.json` | 차량·충돌 수치·카운트다운·경주 제한 시간 |
@@ -76,7 +77,8 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | `src/game/carView.ts`, `world.ts` | 절차적 차량, 도로·가드레일·출발 게이트·환경 |
 | `src/game/camera.ts` | 추적 카메라, 타이틀 궤도, 충돌 흔들림 |
 | `src/game/garage.ts`, `src/ui/garagePanel.ts` | 차고의 3D 전시대와 차량 선택 화면 |
-| `src/net/account.ts`, `src/ui/accountPanel.ts` | 회원 API 호출, 회원가입·로그인 화면 |
+| `src/net/account.ts`, `src/ui/accountPanel.ts` | 회원 API 호출, 회원가입·로그인·비밀번호 찾기 화면 |
+| `src/ui/memberPanel.ts`, `src/ui/privacyPanel.ts` | 내 계정(이메일, 탈퇴)과 개인정보 안내 화면 |
 | `src/game/game.ts` | 단계·진행·순위·이벤트, HUD 게터 |
 | `src/main.ts` | 부트, 입력 매핑, 30Hz pose 발행, 1Hz ping |
 | `src/engine/*` | 루프, 렌더러, 입력, 오디오, 저장, i18n |

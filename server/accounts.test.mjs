@@ -1,26 +1,38 @@
 // 실제 MySQL로 회원 API를 검사한다. TEST_DB_USER가 없으면 DB가 필요한 검사는 건너뛴다.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import mysql from 'mysql2/promise';
 import { hashPassword, readSignup, verifyPassword } from './accounts.mjs';
+import { createServer as createTcpServer } from 'node:net';
+import { createMailer } from './mail.mjs';
 import { databaseConfig } from './db.mjs';
 
 const { TEST_DB_USER = '', TEST_DB_PASSWORD = '', TEST_DB_HOST = '127.0.0.1', TEST_DB_PORT = '3306' } = process.env;
+const PRIVACY = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8')).privacyVersion;
+const NO_MAIL = { mail: false, mailProvider: '', operator: '', contact: '' };
 const DB_NAME = `break_line_test_${process.pid}`;
 
 async function startServer(env) {
   const child = spawn(process.execPath, ['authoritative_server.mjs'], {
     cwd: import.meta.dirname,
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', ALLOWED_ORIGINS: '', ...env },
+    env: { ...process.env, SMTP_HOST: '', MAIL_TO_CONSOLE: '', OPERATOR_NAME: '', OPERATOR_CONTACT: '', HOST: '127.0.0.1', PORT: '0', ALLOWED_ORIGINS: '', ...env },
     stdio: ['ignore', 'pipe', 'ignore'],
   });
+  const mails = [];
   const port = await new Promise((resolve, reject) => {
     child.once('exit', code => reject(new Error(`server exit ${code}`)));
     let output = '';
     child.stdout.on('data', chunk => {
       output += chunk;
-      if (output.includes('\n')) resolve(JSON.parse(output.split('\n')[0]).port);
+      const lines = output.split('\n');
+      output = lines.pop();
+      for (const line of lines) {
+        const message = JSON.parse(line);
+        if (message.status === 'mail') mails.push(message);
+        if (message.port) resolve(message.port);
+      }
     });
   });
   const origin = `http://127.0.0.1:${port}`;
@@ -37,7 +49,16 @@ async function startServer(env) {
       return { status: response.status, body: await response.json(), setCookie, cookie };
     };
   };
-  return { browser, stop: () => new Promise(resolve => { child.once('exit', resolve); child.kill(); }) };
+  /** `to`에게 마지막으로 보낸 메일의 코드. */
+  const code = async to => {
+    for (let i = 0; i < 50; i += 1) {
+      const mail = mails.findLast(item => item.to === to);
+      if (mail) { mails.splice(mails.indexOf(mail), 1); return /코드: (\d{6})/.exec(mail.text)[1]; }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error(`no mail for ${to}`);
+  };
+  return { browser, code, mails, stop: () => new Promise(resolve => { child.once('exit', resolve); child.kill(); }) };
 }
 
 test('password hashes are salted and verifiable', async () => {
@@ -48,9 +69,10 @@ test('password hashes are salted and verifiable', async () => {
 });
 
 test('signup input names the first invalid field', () => {
-  const valid = { username: ' Racer_1 ', nickname: '번개', password: 'race-day-7' };
-  assert.deepEqual(readSignup(valid), { username: 'racer_1', nickname: '번개', password: 'race-day-7' });
-  for (const [patch, field] of [[{ username: 'abc' }, 'username'], [{ username: '한글아이디' }, 'username'], [{ nickname: '<b>x' }, 'nickname'], [{ nickname: 1 }, 'nickname'], [{ password: 'short' }, 'password'], [{ password: 'Password1' }, 'password'], [{ password: 'aaaaaaaa' }, 'password'], [{ username: 'racer_long', password: 'racer_long' }, 'password']]) {
+  const valid = { username: ' Racer_1 ', nickname: '번개', password: 'race-day-7', privacy: PRIVACY };
+  assert.deepEqual(readSignup(valid), { username: 'racer_1', nickname: '번개', password: 'race-day-7', email: null });
+  assert.equal(readSignup({ ...valid, email: ' Me@Example.com ' }).email, 'me@example.com');
+  for (const [patch, field] of [[{ username: 'abc' }, 'username'], [{ username: '한글아이디' }, 'username'], [{ nickname: '<b>x' }, 'nickname'], [{ nickname: 1 }, 'nickname'], [{ password: 'short' }, 'password'], [{ password: 'Password1' }, 'password'], [{ password: 'aaaaaaaa' }, 'password'], [{ username: 'racer_long', password: 'racer_long' }, 'password'], [{ email: 'me@localhost' }, 'email'], [{ email: 'a@example.com, b@example.com' }, 'email'], [{ privacy: undefined }, 'consent']]) {
     assert.throws(() => readSignup({ ...valid, ...patch }), error => error.status === 400 && error.field === field);
   }
 });
@@ -60,25 +82,25 @@ test('without a database the game still serves guests', async () => {
   try {
     const request = server.browser();
     const me = await request('GET', '/api/me');
-    assert.deepEqual([me.status, me.body], [200, { available: false, user: null }]);
+    assert.deepEqual([me.status, me.body], [200, { available: false, user: null, service: NO_MAIL }]);
     assert.equal((await request('POST', '/api/login', { username: 'racer', password: 'race-day-7' })).status, 503);
     assert.equal((await request('GET', '/healthz')).status, 200);
   } finally { await server.stop(); }
 });
 
 test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not set' }, async t => {
-  const env = { DB_HOST: TEST_DB_HOST, DB_PORT: TEST_DB_PORT, DB_USER: TEST_DB_USER, DB_PASSWORD: TEST_DB_PASSWORD, DB_NAME };
+  const env = { DB_HOST: TEST_DB_HOST, DB_PORT: TEST_DB_PORT, DB_USER: TEST_DB_USER, DB_PASSWORD: TEST_DB_PASSWORD, DB_NAME, MAIL_TO_CONSOLE: '1' };
   const { database: _, ...connection } = databaseConfig(env);
   const sql = await mysql.createConnection(connection);
   let server = await startServer(env);
   try {
     const owner = server.browser();
-    const member = { username: 'Racer_1', nickname: '번개', password: 'race-day-7', vehicle: 'bike', paints: { bike: '#2376ff', car: 'red', tank: '#000000' } };
+    const member = { username: 'Racer_1', nickname: '번개', password: 'race-day-7', privacy: PRIVACY, vehicle: 'bike', paints: { bike: '#2376ff', car: 'red', tank: '#000000' } };
 
     await t.test('signup creates the schema, grants vehicles and logs in', async () => {
       const result = await owner('POST', '/api/signup', member);
       assert.equal(result.status, 201);
-      assert.deepEqual(result.body.user, { username: 'racer_1', nickname: '번개', selectedVehicle: 'bike', vehicles: ['kart', 'bike', 'atv', 'car'], paints: { bike: '#2376ff' } });
+      assert.deepEqual(result.body.user, { username: 'racer_1', nickname: '번개', selectedVehicle: 'bike', vehicles: ['atv', 'bike', 'car', 'kart'], paints: { bike: '#2376ff' }, email: null, pendingEmail: null });
       assert.match(result.setCookie, /HttpOnly; SameSite=Lax/);
       const [[row]] = await sql.query(`SELECT password_hash FROM ${DB_NAME}.users`);
       assert.match(row.password_hash, /^scrypt\$/);
@@ -150,9 +172,116 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
       assert.deepEqual([statuses.filter(status => status === 401).length, statuses.filter(status => status === 429).length], [10, 2]);
       assert.equal((await browser('POST', '/api/login', { username: 'nobody_here', password: 'race-day-7' })).body.error, 'bad_credentials');
     });
+
+    await t.test('only a confirmed email is registered, and changing it needs the password', async () => {
+      const browser = server.browser();
+      const joined = await browser('POST', '/api/signup', { username: 'mail_user', nickname: '우체부', password: 'race-day-7', privacy: PRIVACY, email: 'Typo@example.com' });
+      assert.deepEqual([joined.body.user.email, joined.body.user.pendingEmail], [null, 'typo@example.com']);
+      const old = await server.code('typo@example.com');
+      assert.equal((await browser('POST', '/api/account/email', { email: 'me@example.com', password: 'nope' })).body.error, 'wrong_password');
+      assert.equal((await browser('POST', '/api/account/email', { email: 'me@example.com', password: 'race-day-7' })).body.user.pendingEmail, 'me@example.com');
+      const code = await server.code('me@example.com');
+      if (old !== code) assert.equal((await browser('POST', '/api/account/email/confirm', { code: old })).body.error, 'invalid_code');
+      const confirmed = await browser('POST', '/api/account/email/confirm', { code });
+      assert.deepEqual([confirmed.body.user.email, confirmed.body.user.pendingEmail], ['me@example.com', null]);
+      assert.equal((await browser('POST', '/api/account/email/confirm', { code })).body.error, 'invalid_code');
+
+      const thief = server.browser();
+      await thief('POST', '/api/signup', { username: 'mail_thief', nickname: '도둑', password: 'race-day-7', privacy: PRIVACY, email: 'me@example.com' });
+      assert.equal((await thief('POST', '/api/account/email/confirm', { code: await server.code('me@example.com') })).body.error, 'email_taken');
+    });
+
+    await t.test('a reset code sets a new password once and ends other logins', async () => {
+      const lost = server.browser();
+      const old = server.browser();
+      await old('POST', '/api/login', { username: 'mail_user', password: 'race-day-7' });
+      const unknown = await lost('POST', '/api/password/forgot', { email: 'nobody@example.com' });
+      const known = await lost('POST', '/api/password/forgot', { email: 'ME@example.com' });
+      assert.deepEqual([known.status, known.body], [unknown.status, unknown.body]);
+      const code = await server.code('me@example.com');
+      assert.equal(server.mails.some(mail => mail.to === 'nobody@example.com'), false);
+      const reset = body => lost('POST', '/api/password/reset', { email: 'me@example.com', code, password: 'new-race-8', ...body });
+      assert.equal((await reset({ email: 'nobody@example.com' })).body.error, 'invalid_code');
+      assert.equal((await reset({ password: 'password1' })).body.error, 'weak_password');
+      assert.equal((await reset({ password: 'mail_user' })).body.error, 'weak_password');
+      const results = await Promise.all([reset(), reset()]);
+      assert.deepEqual(results.map(result => result.status).sort(), [200, 400]);
+      assert.equal((await old('GET', '/api/me')).body.user, null);
+      assert.equal((await lost('POST', '/api/login', { username: 'mail_user', password: 'race-day-7' })).status, 401);
+      assert.equal((await lost('POST', '/api/login', { username: 'mail_user', password: 'new-race-8' })).body.user.email, 'me@example.com');
+    });
+
+    await t.test('five wrong or late guesses use up a reset code', async () => {
+      const browser = server.browser();
+      await sql.query(`UPDATE ${DB_NAME}.users SET email = 'guess@example.com' WHERE username = 'mail_user'`);
+      await browser('POST', '/api/password/forgot', { email: 'guess@example.com' });
+      const code = await server.code('guess@example.com');
+      const reset = value => browser('POST', '/api/password/reset', { email: 'guess@example.com', code: value, password: 'new-race-9' });
+      const wrong = code === '000000' ? '000001' : '000000';
+      await Promise.all(Array.from({ length: 5 }, () => reset(wrong)));
+      assert.equal((await reset(code)).body.error, 'invalid_code');
+      await browser('POST', '/api/password/forgot', { email: 'guess@example.com' });
+      const late = await server.code('guess@example.com');
+      await sql.query(`UPDATE ${DB_NAME}.email_codes SET expires_at = UTC_TIMESTAMP() - INTERVAL 1 SECOND`);
+      assert.equal((await reset(late)).body.error, 'invalid_code');
+      assert.equal((await browser('POST', '/api/password/forgot', { email: 'guess@example.com' })).status, 200);
+      assert.equal((await browser('POST', '/api/password/forgot', { email: 'guess@example.com' })).body.error, 'too_many_attempts');
+    });
+
+    await t.test('leaving deletes everything about the member and frees the name', async () => {
+      const browser = server.browser();
+      assert.equal((await browser('POST', '/api/account/delete', { password: 'new-race-8' })).body.error, 'login_required');
+      await browser('POST', '/api/login', { username: 'mail_user', password: 'new-race-8' });
+      const [[{ id }]] = await sql.query(`SELECT id FROM ${DB_NAME}.users WHERE username = 'mail_user'`);
+      assert.equal((await browser('POST', '/api/account/delete', { password: 'wrong' })).body.error, 'wrong_password');
+      const left = await browser('POST', '/api/account/delete', { password: 'new-race-8' });
+      assert.deepEqual([left.status, left.body.user], [200, null]);
+      assert.match(left.setCookie, /Max-Age=0/);
+      const [[{ count }]] = await sql.query(`SELECT (SELECT COUNT(*) FROM ${DB_NAME}.users WHERE id = ${id}) + ${['user_vehicles', 'user_sessions', 'email_codes'].map(table => `(SELECT COUNT(*) FROM ${DB_NAME}.${table} WHERE user_id = ${id})`).join(' + ')} AS count`);
+      assert.equal(count, 0);
+      assert.equal((await browser('POST', '/api/signup', { username: 'mail_user', nickname: '우체부', password: 'race-day-7', privacy: PRIVACY })).status, 201);
+    });
+
+    await t.test('without mail settings accounts still work', async () => {
+      const plain = await startServer({ ...env, MAIL_TO_CONSOLE: '', OPERATOR_NAME: '운영자' });
+      try {
+        const browser = plain.browser();
+        const joined = await browser('POST', '/api/signup', { username: 'no_mail', nickname: '편지없음', password: 'race-day-7', privacy: PRIVACY, email: 'x@example.com' });
+        assert.deepEqual([joined.status, joined.body.user.pendingEmail, joined.body.service], [201, null, { ...NO_MAIL, operator: '운영자' }]);
+        assert.equal((await browser('POST', '/api/password/forgot', { email: 'x@example.com' })).body.error, 'mail_off');
+      } finally { await plain.stop(); }
+    });
   } finally {
     await server.stop();
     await sql.query(`DROP DATABASE IF EXISTS ${DB_NAME}`);
     await sql.end();
   }
+});
+
+test('mail goes out over SMTP with the configured sender', async () => {
+  assert.equal(createMailer({}), null);
+  const commands = [];
+  let data = false;
+  const smtp = createTcpServer(socket => {
+    socket.write('220 test\r\n');
+    let buffer = '';
+    socket.on('data', chunk => {
+      buffer += chunk;
+      const lines = buffer.split('\r\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        commands.push(line);
+        if (data) { if (line === '.') { data = false; socket.write('250 ok\r\n'); } continue; }
+        if (line === 'DATA') { data = true; socket.write('354 go\r\n'); } else if (line.startsWith('EHLO')) socket.write('250-test\r\n250 AUTH PLAIN\r\n'); else if (line.startsWith('AUTH')) socket.write('235 ok\r\n'); else if (line === 'QUIT') socket.end('221 bye\r\n'); else socket.write('250 ok\r\n');
+      }
+    });
+    socket.on('error', () => {});
+  });
+  await new Promise(resolve => smtp.listen(0, '127.0.0.1', resolve));
+  try {
+    const mailer = createMailer({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_USER: 'login', SMTP_PASSWORD: 'secret', MAIL_FROM: 'game@example.com' });
+    await mailer.send('me@example.com', '제목', '코드: 123456');
+    assert.ok(commands.some(line => line.startsWith('MAIL FROM:<game@example.com>')));
+    assert.ok(commands.some(line => line.startsWith('RCPT TO:<me@example.com>')));
+  } finally { smtp.close(); }
 });

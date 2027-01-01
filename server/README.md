@@ -40,15 +40,23 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | 요청 | 본문 | 결과 |
 | --- | --- | --- |
 | `GET /api/me` | 없음 | 로그인한 회원 또는 `user: null`. DB가 없으면 `available: false` |
-| `POST /api/signup` | `username, nickname, password, vehicle, paints` | 가입하고 로그인한다. 기본 차량 네 대를 지급한다 |
+| `POST /api/signup` | `username, nickname, password, email, privacy, vehicle, paints` | 가입하고 로그인한다. `email`은 선택이며 인증 코드를 보낸다. `privacy`는 확인한 개인정보 안내의 시행일(`shared/account.json`의 `privacyVersion`). 기본 차량 네 대를 지급한다 |
 | `POST /api/login` | `username, password` | 로그인 |
 | `POST /api/logout` | `{}` | 로그아웃 |
+| `POST /api/password/forgot` | `email` | 등록된 주소면 아이디와 재설정 코드를 보낸다. 등록 여부와 관계없이 응답이 같다 |
+| `POST /api/password/reset` | `email, code, password` | 비밀번호를 바꾸고 다른 로그인을 모두 끊은 뒤 로그인한다 |
+| `POST /api/account/email` | `email, password` | 새 주소로 인증 코드를 보낸다. `email`이 빈 문자열이면 등록된 주소를 지운다 |
+| `POST /api/account/email/confirm` | `code` | 코드를 확인하고 이메일을 등록한다 |
+| `POST /api/account/delete` | `password` | 회원 탈퇴. 계정 정보를 바로 지운다 |
 | `PUT /api/garage/vehicle` | `vehicle` | 타는 차 변경. 보유한 차만 된다 |
 | `PUT /api/garage/paint` | `vehicle`, `paint` | 차체 색 변경. `#rrggbb` 소문자, `null`이면 기본색 |
 
-- 성공은 `{available, user}`, 실패는 `{error, field?}`다. 입력 길이 규칙은 `shared/account.json`을 클라이언트와 함께 쓴다.
+- 성공은 `{available, user, service}`(`service`는 메일 사용 여부와 개인정보 안내에 보여 줄 운영자 정보), 실패는 `{error, field?}`다. 입력 길이 규칙은 `shared/account.json`을 클라이언트와 함께 쓴다.
 - 비밀번호는 scrypt 해시로, 세션 토큰은 SHA-256 해시로만 저장한다. 브라우저에는 30일짜리 `HttpOnly; SameSite=Lax` 쿠키를 준다.
 - 쓰기 요청은 `Origin`과 JSON 형식을 확인한다. 로그인과 가입은 10분 단위로 횟수를 제한한다.
+- 메일은 `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`로 보낸다. 비우면 이메일 등록과 비밀번호 찾기만 꺼진다. 보내는 주소가 `SMTP_USER`와 다르면 `MAIL_FROM`을 쓴다. 내 PC에서 시험할 때는 `MAIL_TO_CONSOLE=1`로 메일 대신 서버 창에 코드를 출력한다.
+- 메일 코드는 6자리, 10분, 5회까지다. 한 주소로 10분에 3통, 하루 10통, 서버 전체로 하루 290통까지 보낸다.
+- 공개하기 전에 `OPERATOR_NAME`과 `OPERATOR_CONTACT`를 채운다. 게임의 개인정보 안내에 그대로 나온다.
 - 쿠키 때문에 게임 화면과 API는 같은 주소여야 한다. 인터넷에 배포할 때는 HTTPS를 쓰고 `TRUST_PROXY=1`, `COOKIE_SECURE=1`을 켠다. `TRUST_PROXY`는 프록시가 `X-Forwarded-For`를 덧붙일 때만 켠다.
 
 ## 프로토콜 `brakeline-v3`
