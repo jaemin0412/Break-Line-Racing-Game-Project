@@ -113,3 +113,20 @@ it('suggests a reset only after pushing without moving', () => {
   stuck.update(8, 1, 0.1)
   expect(stuck.active).toBe(false)
 })
+
+it('turns as tightly in a deep drift while boosting as without a boost', () => {
+  for (const vehicle of ['kart', 'formula', 'aero', 'turbo'] as const) {
+    const own = { ...vehicleRules(rulesJson as unknown as Rules, vehicle), maxSpeed: 50 }
+    /** 진행 방향이 90도 꺾일 때까지 앞으로 밀려 나간 거리. */
+    const reach = (boosting: boolean) => {
+      const car = carAt(boosting ? 55 : 47.5)
+      if (boosting) car.boostRemaining = 3
+      for (let t = 1; t <= 180 && car.vz > 0; t += 1) {
+        car.step(1 / 60, { ...gas, steer: -1, handbrake: true, handbrakeStrength: Math.min(1, 0.25 + 0.79 * t / 60) }, open, own)
+      }
+      expect(car.vz).toBeLessThanOrEqual(0)
+      return car.z
+    }
+    expect(reach(true), vehicle).toBeLessThan(reach(false) * 1.1)
+  }
+})
