@@ -37,7 +37,7 @@ describe('terrain', () => {
     })
 
     it(`${data.id} (${data.points.length}): 바다 쪽 끝은 수면 아래로 내려간다`, () => {
-      expect(terrain.heightAt(420, 270)).toBeLessThan(SEA_LEVEL)
+      expect(terrain.heightAt(terrain.xs[terrain.xs.length - 1], terrain.zs[terrain.zs.length - 1])).toBeLessThan(SEA_LEVEL)
     })
   }
 })

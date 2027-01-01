@@ -172,6 +172,8 @@ const ERROR_CODES: readonly string[] = ['invalid_message', 'room_exists', 'room_
 const VEHICLE_IDS: readonly string[] = Object.keys(RULES.vehicles)
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const WORLD_LIMIT = 500
+/** 가장 긴 코스(약 3km)의 제어점이 280개쯤이다. */
+const MAX_TRACK_POINTS = 512
 const SPEED_LIMIT = 200
 const MAX_LATENCY_MS = 1000
 
@@ -217,7 +219,7 @@ function validTrack(raw: unknown): raw is TrackRules {
   if (!within(width, 60) || width < 4) return false
   if (!isUint(laps) || laps < 1 || laps > 10) return false
   if (!isUint(checkpoints) || checkpoints < 2 || checkpoints > 32) return false
-  if (!Array.isArray(points) || points.length < 8 || points.length > 128) return false
+  if (!Array.isArray(points) || points.length < 8 || points.length > MAX_TRACK_POINTS) return false
   const validPoints = points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
   const validHeights = heights === undefined || (Array.isArray(heights) && heights.length === points.length && heights.every(height => within(height, 80) && height >= 0))
   return validPoints && validHeights

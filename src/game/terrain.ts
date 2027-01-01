@@ -22,6 +22,9 @@ const FLUSH_MARGIN = 8
 const INNER_STEP = 3
 const INNER_MARGIN = 42
 const OUTER_REACH = 340
+/** 도로 표본을 이만큼씩 묶어, 멀리 있는 묶음은 하나의 점으로 계산한다. */
+const CHUNK = 16
+const CHUNK_FAR = 60
 
 const smooth = (from: number, to: number, value: number) => {
   const t = Math.max(0, Math.min(1, (value - from) / (to - from)))
@@ -178,6 +181,19 @@ export class Terrain {
     const ry = Float64Array.from(roads, road => road.y)
     const half = Float64Array.from(roads, road => road.half)
     const raised = Uint8Array.from(roads, road => (road.raised ? 1 : 0))
+    const chunks = Array.from({ length: Math.ceil(count / CHUNK) }, (_, k) => {
+      const part = roads.slice(k * CHUNK, (k + 1) * CHUNK)
+      const level = part.filter(road => !road.raised)
+      const x = part.reduce((total, road) => total + road.x, 0) / part.length
+      const z = part.reduce((total, road) => total + road.z, 0) / part.length
+      return {
+        from: k * CHUNK, to: k * CHUNK + part.length, x, z, level: level.length,
+        // 묶음의 어느 도로 가장자리도 이보다 중심에서 멀지 않다.
+        reach: Math.max(...part.map(road => Math.hypot(road.x - x, road.z - z) + road.half)),
+        low: Math.min(...part.map(road => road.y)), sumY: level.reduce((total, road) => total + road.y, 0),
+      }
+    })
+    let guess = chunks[0]
 
     for (let iz = 0; iz < this.zs.length; iz += 1) {
       const z = this.zs[iz]
@@ -189,24 +205,41 @@ export class Terrain {
         let nearest = 0
         let sum = 0
         let weight = 0
-        for (let i = 0; i < count; i += 1) {
-          const dx = x - rx[i]
-          const dz = z - rz[i]
-          const square = dx * dx + dz * dz
-          const out = Math.sqrt(square) - half[i]
-          if (out < edgeAny) edgeAny = out
-          // 도로에서 멀어질수록 최대 높이를 풀어 주어 절개면이 경사로 이어진다.
-          const limit = ry[i] - ROAD_CLEARANCE + Math.max(0, out - 8.5) * 0.85
-          if (limit < cap) cap = limit
-          if (raised[i]) continue
-          if (out < edge) {
-            edge = out
-            nearest = i
+        // 바로 앞 격자점에서 가장 가까웠던 묶음부터 봐야 나머지를 많이 건너뛴다.
+        const first = guess
+        for (let k = -1; k < chunks.length; k += 1) {
+          const chunk = k < 0 ? first : chunks[k]
+          if (k >= 0 && chunk === first) continue
+          const cx = x - chunk.x
+          const cz = z - chunk.z
+          const far = cx * cx + cz * cz
+          const out = Math.sqrt(far) - chunk.reach
+          if (k >= 0 && out > CHUNK_FAR && out > edge && chunk.low - ROAD_CLEARANCE + (out - 8.5) * 0.85 >= cap) {
+            const w = 1 / ((far + 30) * (far + 30))
+            sum += chunk.sumY * w
+            weight += chunk.level * w
+            continue
           }
-          const w = 1 / ((square + 30) * (square + 30))
-          sum += ry[i] * w
-          weight += w
+          for (let i = chunk.from; i < chunk.to; i += 1) {
+            const dx = x - rx[i]
+            const dz = z - rz[i]
+            const square = dx * dx + dz * dz
+            const out = Math.sqrt(square) - half[i]
+            if (out < edgeAny) edgeAny = out
+            // 도로에서 멀어질수록 최대 높이를 풀어 주어 절개면이 경사로 이어진다.
+            const limit = ry[i] - ROAD_CLEARANCE + Math.max(0, out - 8.5) * 0.85
+            if (limit < cap) cap = limit
+            if (raised[i]) continue
+            if (out < edge) {
+              edge = out
+              nearest = i
+            }
+            const w = 1 / ((square + 30) * (square + 30))
+            sum += ry[i] * w
+            weight += w
+          }
         }
+        guess = chunks[Math.floor(nearest / CHUNK)]
         const road = roads[nearest]
         const along = Math.max(-1, Math.min(1, (x - road.x) * road.tx + (z - road.z) * road.tz))
         const flush = road.y + road.grade * along - ROAD_CLEARANCE
