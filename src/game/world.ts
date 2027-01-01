@@ -313,10 +313,13 @@ function shortcutTexture(name: string): THREE.CanvasTexture {
   return texture
 }
 
+type Lateral = number | readonly number[]
+const lateralAt = (value: Lateral, index: number): number => (typeof value === 'number' ? value : value[index])
+
 type StripOptions = {
   /** Lateral offsets from the centreline for the two edges, in metres. */
-  from: number
-  to: number
+  from: Lateral
+  to: Lateral
   /** Height of each edge. */
   yFrom?: number
   yTo?: number
@@ -342,8 +345,10 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
   const segmentCount = closed ? samples.length : samples.length - 1
   for (let i = 0; i < samples.length; i += 1) {
     const sample = samples[i]
-    positions.push(sample.x + sample.rx * from, sample.y + yFrom, sample.z + sample.rz * from)
-    positions.push(sample.x + sample.rx * to, sample.y + yTo, sample.z + sample.rz * to)
+    const left = lateralAt(from, i)
+    const right = lateralAt(to, i)
+    positions.push(sample.x + sample.rx * left, sample.y + yFrom, sample.z + sample.rz * left)
+    positions.push(sample.x + sample.rx * right, sample.y + yTo, sample.z + sample.rz * right)
     uvs.push(0, sample.s / uvLength, 1, sample.s / uvLength)
     if (color) {
       const value = color(sample, i)
@@ -351,11 +356,15 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
     }
     if (i >= segmentCount || omitRanges.some(([start, end]) => sample.s >= start && sample.s <= end)) continue
     const next = (i + 1) % samples.length
+    // 다른 도로에 가려 폭이 0이 된 구간은 그리지 않는다.
+    if (typeof from !== 'number' && Math.abs(lateralAt(to, i) - from[i]) + Math.abs(lateralAt(to, next) - from[next]) < 0.04) continue
     const a0 = i * 2
     const b0 = i * 2 + 1
     const a1 = next * 2
     const b1 = next * 2 + 1
-    indices.push(a0, a1, b0, b0, a1, b1)
+    // 오른쪽 띠는 안팎 순서가 반대라 그대로 두면 아래를 향해 보이지 않는다.
+    if (lateralAt(from, i) - lateralAt(to, i) > 0.2) indices.push(a0, b0, a1, b0, b1, a1)
+    else indices.push(a0, a1, b0, b0, a1, b1)
   }
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
@@ -367,10 +376,11 @@ function strip(track: Track, options: StripOptions): THREE.BufferGeometry {
 }
 
 /** 물결 단면 강판과 기둥으로 된 가드레일. 충돌선은 `offset` 그대로이고 강판만 도로 쪽으로 튀어나온다. */
-function guardRail(track: Track, offset: number, side: number, path: Pick<StripOptions, 'samples' | 'closed' | 'omitRanges'>, steel: THREE.Material, post: THREE.Material): THREE.Mesh[] {
+function guardRail(track: Track, offset: Lateral, side: number, path: Pick<StripOptions, 'samples' | 'closed' | 'omitRanges'>, steel: THREE.Material, post: THREE.Material): THREE.Mesh[] {
   const profile: [number, number][] = [[0.02, 0.36], [0.1, 0.43], [0.1, 0.52], [0.02, 0.62], [0.02, 0.68], [0.1, 0.78], [0.1, 0.87], [0.02, 0.94]]
+  const shifted = (by: number): Lateral => (typeof offset === 'number' ? offset + by : offset.map(value => value + by))
   const beam = mergeGeometries(profile.slice(1).map(([inset, height], index) => strip(track, {
-    ...path, from: offset - side * profile[index][0], to: offset - side * inset, yFrom: profile[index][1], yTo: height, uvLength: 6,
+    ...path, from: shifted(-side * profile[index][0]), to: shifted(-side * inset), yFrom: profile[index][1], yTo: height, uvLength: 6,
   })))
   const beamMesh = new THREE.Mesh(beam, steel)
   beamMesh.castShadow = beamMesh.receiveShadow = true
@@ -379,7 +389,8 @@ function guardRail(track: Track, offset: number, side: number, path: Pick<StripO
   for (let i = 0; i < samples.length; i += 4) {
     const sample = samples[i]
     if (path.omitRanges?.some(([start, end]) => sample.s >= start && sample.s <= end)) continue
-    posts.push(placed(sample.x + sample.rx * (offset + side * 0.08), sample.y + 0.2, sample.z + sample.rz * (offset + side * 0.08), Math.atan2(sample.tx, sample.tz), 0.12, 1.4, 0.16))
+    const lateral = lateralAt(offset, i) + side * 0.08
+    posts.push(placed(sample.x + sample.rx * lateral, sample.y + 0.2, sample.z + sample.rz * lateral, Math.atan2(sample.tx, sample.tz), 0.12, 1.4, 0.16))
   }
   return [beamMesh, instances(new THREE.BoxGeometry(1, 1, 1), post, posts, true)]
 }
@@ -397,13 +408,6 @@ function foldedRanges(track: Track, lateral: number): [number, number][] {
     if (track.samples.some(other => (x - other.x) ** 2 + (z - other.z) ** 2 < reach && Math.abs(other.y - sample.y) < 3)) ranges.push([sample.s, sample.s])
   }
   return ranges
-}
-
-type JoinGaps = {
-  mainDetails: Map<number, [number, number][]>
-  mainRails: Map<number, [number, number][]>
-  branchRails: Map<string, Map<number, [number, number][]>>
-  branchDetails: Map<string, [number, number][]>
 }
 
 function projectPath(samples: readonly TrackSample[], closed: boolean, length: number, x: number, z: number) {
@@ -436,74 +440,67 @@ function projectPath(samples: readonly TrackSample[], closed: boolean, length: n
   return { distance: bestDistance, lateral: bestLateral, y: bestY, s: bestS }
 }
 
-function arcRanges(stations: number[], length: number, closed: boolean, padding = 2.4): [number, number][] {
-  if (!stations.length) return []
-  const ranges: [number, number][] = []
-  for (const station of stations) {
-    const start = station - padding
-    const end = station + padding
-    if (closed && start < 0) ranges.push([0, end], [length + start, length])
-    else if (closed && end > length) ranges.push([start, length], [0, end - length])
-    else ranges.push([Math.max(0, start), Math.min(length, end)])
-  }
-  ranges.sort((a, b) => a[0] - b[0])
-  const merged: [number, number][] = []
-  for (const range of ranges) {
-    const previous = merged[merged.length - 1]
-    if (previous && range[0] <= previous[1] + 0.75) previous[1] = Math.max(previous[1], range[1])
-    else merged.push([...range])
-  }
-  return merged
+/** `outside`가 준 거리가 `margin`보다 작은 곳, 즉 띠가 다른 도로 안으로 들어가는 구간. */
+function coveredRanges(samples: readonly TrackSample[], lateral: Lateral, margin: number, outside: (x: number, z: number, y: number) => number): [number, number][] {
+  const covered = samples.map((sample, i) => {
+    const at = lateralAt(lateral, i)
+    return outside(sample.x + sample.rx * at, sample.z + sample.rz * at, sample.y) < margin
+  })
+  // 구간의 양 끝이 모두 가려질 때만 빼야 두 벽이 만나는 자리에 틈이 생기지 않는다.
+  return samples.flatMap((sample, i): [number, number][] => (covered[i] && covered[(i + 1) % samples.length] ? [[sample.s, sample.s]] : []))
 }
 
-/** Open only the actual same-level deck/rail overlap, not a guessed checkpoint-sized window. */
-function shortcutJoinGaps(track: Track): JoinGaps {
-  const mainDetailStations = new Map<number, number[]>([[-1, []], [1, []]])
-  const mainRailStations = new Map<number, number[]>([[-1, []], [1, []]])
-  const branchRails = new Map<string, Map<number, [number, number][]>>()
-  const branchDetails = new Map<string, [number, number][]>()
-  const mainLength = track.length
-  for (const shortcut of track.shortcuts) {
-    const detailStations: number[] = []
-    const branchRailStations = new Map<number, number[]>([[-1, []], [1, []]])
-    const branchHalfWidth = shortcut.width / 2
-    const stride = Math.max(1, Math.floor(shortcut.samples.length / 120))
-    for (let i = 0; i < shortcut.samples.length; i += stride) {
-      const sample = shortcut.samples[i]
-      const main = projectPath(track.samples, true, mainLength, sample.x, sample.z)
-      if (Math.abs(sample.y - main.y) > 1.25
-        || main.distance > track.halfWidth + branchHalfWidth + 4.2) continue
-      if (Math.abs(main.lateral) <= track.halfWidth + branchHalfWidth) detailStations.push(sample.s)
-      const centerOnSide = main.lateral
-      for (const side of [-1, 1]) {
-        const bandCenter = side * centerOnSide
-        const innerEdge = bandCenter - branchHalfWidth
-        const outerEdge = bandCenter + branchHalfWidth
-        const runoffStart = track.halfWidth - 0.34
-        const runoffEnd = track.halfWidth + 4.2
-        if (outerEdge >= runoffStart && innerEdge <= runoffEnd) mainDetailStations.get(side)!.push(main.s)
-        const mainRailCenter = track.halfWidth + GUARDRAIL_OFFSET
-        if (outerEdge >= mainRailCenter - 1 && innerEdge <= mainRailCenter + 1) mainRailStations.get(side)!.push(main.s)
-
-        const railX = sample.x + sample.rx * side * (branchHalfWidth + GUARDRAIL_OFFSET)
-        const railZ = sample.z + sample.rz * side * (branchHalfWidth + GUARDRAIL_OFFSET)
-        const mainAtRail = projectPath(track.samples, true, mainLength, railX, railZ)
-        if (Math.abs(mainAtRail.y - sample.y) <= 1.25
-          && mainAtRail.distance <= track.halfWidth + GUARDRAIL_OFFSET + 0.9
-          && Math.abs(mainAtRail.lateral) <= track.halfWidth + GUARDRAIL_OFFSET + 0.9) {
-          branchRailStations.get(side)!.push(sample.s)
-        }
-      }
+/** 띠의 `to` 쪽을 다른 도로의 가장자리(`margin`)에서 잘라 낸 가로 위치. */
+function trimmed(samples: readonly TrackSample[], from: Lateral, to: Lateral, margin: number, outside: (x: number, z: number, y: number) => number): number[] {
+  return samples.map((sample, i) => {
+    const start = lateralAt(from, i)
+    const end = lateralAt(to, i)
+    const clear = (t: number) => {
+      const at = start + (end - start) * t
+      return outside(sample.x + sample.rx * at, sample.z + sample.rz * at, sample.y) >= margin
     }
-    branchRails.set(shortcut.id, new Map([-1, 1].map(side => [side, arcRanges(branchRailStations.get(side)!, shortcut.length, false)])))
-    branchDetails.set(shortcut.id, arcRanges(detailStations, shortcut.length, false))
-  }
-  return {
-    mainDetails: new Map([-1, 1].map(side => [side, arcRanges(mainDetailStations.get(side)!, mainLength, true)])),
-    mainRails: new Map([-1, 1].map(side => [side, arcRanges(mainRailStations.get(side)!, mainLength, true)])),
-    branchRails,
-    branchDetails,
-  }
+    const steps = Math.max(4, Math.ceil(Math.abs(end - start) / 0.6))
+    for (let k = 0; k <= steps; k += 1) {
+      if (clear(k / steps)) continue
+      if (k === 0) return start
+      let low = (k - 1) / steps
+      let high = k / steps
+      for (let n = 0; n < 6; n += 1) {
+        const middle = (low + high) / 2
+        if (clear(middle)) low = middle
+        else high = middle
+      }
+      return start + (end - start) * low
+    }
+    return end
+  })
+}
+
+/** 지름길 포장. 본선과 겹치는 부분은 잘라 내고, 맞닿는 가장자리의 높이는 본선 노면에 맞춘다. */
+function branchRoad(track: Track, samples: readonly TrackSample[], from: readonly number[], to: readonly number[], width: number, y: number): THREE.BufferGeometry {
+  const columns = 8
+  const positions: number[] = []
+  const uvs: number[] = []
+  const indices: number[] = []
+  samples.forEach((sample, i) => {
+    for (let c = 0; c <= columns; c += 1) {
+      const lateral = from[i] + ((to[i] - from[i]) * c) / columns
+      const x = sample.x + sample.rx * lateral
+      const z = sample.z + sample.rz * lateral
+      positions.push(x, track.shortcutSurface(x, z, sample.y) + y, z)
+      uvs.push(lateral / width + 0.5, sample.s / 24)
+      if (i === samples.length - 1 || c === columns || Math.abs(to[i] - from[i]) + Math.abs(to[i + 1] - from[i + 1]) < 0.04) continue
+      const a = i * (columns + 1) + c
+      const b = a + columns + 1
+      indices.push(a, b, a + 1, a + 1, b, b + 1)
+    }
+  })
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+  return geometry
 }
 
 function pierOverlapsDriveableRoad(track: Track, x: number, z: number, height: number): boolean {
@@ -583,7 +580,10 @@ export class World {
     this.scene.add(this.roadsideLights())
     this.scene.add(grandstands(track, this.terrain, track.id === 'neon-jetty'))
 
-    const joinGaps = shortcutJoinGaps(track)
+    // 본선과 지름길의 띠는 서로의 도로 안으로 들어가는 부분만 뺀다.
+    const offMain = (x: number, z: number, y: number) => track.outsideMain(x, z, y)
+    const offBranch = (x: number, z: number, y: number) => track.outsideShortcuts(x, z, y)
+    const mainGaps = (lateral: number, margin = 0) => (track.shortcuts.length ? coveredRanges(track.samples, lateral, margin, offBranch) : [])
     const asphalt = roadMaterial(this.library, track.width, this.look.road, this.look.wetness)
     const road = new THREE.Mesh(
       strip(track, { from: -track.halfWidth, to: track.halfWidth, yFrom: 0.02, yTo: 0.02, uvLength: 24 }),
@@ -600,7 +600,7 @@ export class World {
         to: side * (track.halfWidth - 0.04),
         yFrom: 0.035,
         yTo: 0.035,
-        omitRanges: [...joinGaps.mainDetails.get(side)!, ...foldedRanges(track, side * (track.halfWidth - 0.19))],
+        omitRanges: [...mainGaps(side * (track.halfWidth - 0.04)), ...foldedRanges(track, side * (track.halfWidth - 0.19))],
       }), lineMaterial))
     }
 
@@ -616,8 +616,11 @@ export class World {
           : track.id === 'sunset-coast' ? '#baa27d'
             : track.id === 'neon-jetty' ? '#293954' : '#78847a'
       const runoffMaterial = roadMaterial(this.library, track.width, runoffColor, this.look.wetness * 0.6, false)
+      const runoffEdge = track.shortcuts.length
+        ? trimmed(track.samples, side * (track.halfWidth + 1.3), side * (track.halfWidth + 4.2), 0, offBranch)
+        : side * (track.halfWidth + 4.2)
       const runoff = new THREE.Mesh(
-        strip(track, { from: side * (track.halfWidth + 1.3), to: side * (track.halfWidth + 4.2), yFrom: 0.018, yTo: 0.018, uvLength: 14, omitRanges: joinGaps.mainDetails.get(side) }),
+        strip(track, { from: side * (track.halfWidth + 1.3), to: runoffEdge, yFrom: 0.018, yTo: 0.018, uvLength: 14, omitRanges: mainGaps(side * (track.halfWidth + 1.3)) }),
         runoffMaterial
       )
       runoff.receiveShadow = true
@@ -628,7 +631,7 @@ export class World {
         yFrom: 0.1,
         yTo: 0.1,
         color: (sample) => (Math.floor(sample.s / 4) % 2 ? white : red),
-        omitRanges: [...joinGaps.mainDetails.get(side)!, ...foldedRanges(track, side * (track.halfWidth + 0.65))],
+        omitRanges: [...mainGaps(side * (track.halfWidth + 0.65), 0.65), ...foldedRanges(track, side * (track.halfWidth + 0.65))],
       })
       const material = kerbMaterial
       const mesh = new THREE.Mesh(geometry, material)
@@ -643,35 +646,52 @@ export class World {
     const glowMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false, side: THREE.DoubleSide })
     for (const side of [-1, 1]) {
       const offset = side * (track.halfWidth + GUARDRAIL_OFFSET)
-      const omitRanges = [...joinGaps.mainRails.get(side)!, ...foldedRanges(track, offset)]
+      const omitRanges = [...mainGaps(offset, GUARDRAIL_OFFSET - 0.02), ...foldedRanges(track, offset)]
       this.scene.add(...guardRail(track, offset, side, { omitRanges }, railMaterial, postMaterial))
       this.scene.add(new THREE.Mesh(strip(track, { from: offset, to: offset, yFrom: 0.97, yTo: 1.03, uvLength: 6, omitRanges }), glowMaterial))
     }
 
-    const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false })
-    // Branches share a short pavement area with the main road at their fork/merge. Render the
-    // shortcut surface consistently on top there instead of allowing coplanar asphalt to flicker.
+    // 노면에 칠한 선은 멀리서 포장과 깊이가 구분되지 않아 사라지므로 카메라 쪽으로 당겨 그린다.
+    const shortcutEdge = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -4 })
+    // 지름길 포장은 본선 가장자리에서 잘라 아스팔트 두 장이 겹치지 않는다.
     for (const shortcut of track.shortcuts) {
       const raised = (shortcut.bridgeLift ?? 0) > 0
       const occlusionMaterials: THREE.Material[] = []
-      const openPath = { samples: shortcut.samples, closed: false }
+      const { samples } = shortcut
+      const openPath = { samples, closed: false }
       const branchHalfWidth = shortcut.width / 2
+      const halves = samples.map(sample => sample.half ?? branchHalfWidth)
+      const edgeAt = (side: number, offset: number) => halves.map(half => side * (half + offset))
       const branchMaterial = roadMaterial(this.library, shortcut.width, raised ? '#565d61' : '#4b5557', this.look.wetness)
       branchMaterial.polygonOffset = true
-      branchMaterial.polygonOffsetFactor = -4
-      branchMaterial.polygonOffsetUnits = -8
+      branchMaterial.polygonOffsetFactor = -1
+      branchMaterial.polygonOffsetUnits = -1
       if (raised) occlusionMaterials.push(branchMaterial)
-      const branchRoad = new THREE.Mesh(strip(track, {
-        ...openPath, from: -branchHalfWidth, to: branchHalfWidth, yFrom: 0.035, yTo: 0.035, uvLength: 24,
-      }), branchMaterial)
-      branchRoad.renderOrder = 1
-      branchRoad.receiveShadow = true
-      this.scene.add(branchRoad)
+      const outer = -shortcut.joinSide
+      // 본선에서 먼 쪽 가장자리에서 시작해 본선 가장자리를 만날 때까지만 깐다. 0.3m는 틈이 보이지 않게 겹친다.
+      const far = edgeAt(-outer, 0)
+      const near = trimmed(samples, far, edgeAt(outer, 0), -0.3, offMain)
+      const pavement = new THREE.Mesh(branchRoad(track, samples, outer > 0 ? far : near, outer > 0 ? near : far, shortcut.width, 0.03), branchMaterial)
+      pavement.renderOrder = 1
+      pavement.receiveShadow = true
+      this.scene.add(pavement)
+      const shoulderMaterial = roadMaterial(this.library, shortcut.width, raised ? '#4a5157' : '#6d736f', this.look.wetness * 0.6, false)
+      shoulderMaterial.side = THREE.DoubleSide
+      if (raised) occlusionMaterials.push(shoulderMaterial)
+      for (const side of [-1, 1]) {
+        const inner = edgeAt(side, 0)
+        const shoulder = new THREE.Mesh(strip(track, {
+          ...openPath, from: inner, to: trimmed(samples, inner, edgeAt(side, GUARDRAIL_OFFSET + 0.25), 1.3, offMain), yFrom: 0.024, yTo: 0.024, uvLength: 14,
+        }), shoulderMaterial)
+        shoulder.receiveShadow = true
+        this.scene.add(shoulder)
+      }
       if (raised) {
         const supportMaterial = new THREE.MeshStandardMaterial({ color: '#59616e', roughness: 0.86, metalness: 0.12 })
         occlusionMaterials.push(supportMaterial)
         for (let i = 18; i < shortcut.samples.length - 18; i += 26) {
           const sample = shortcut.samples[i]
+          if ((sample.lift ?? 0) < 0.6) continue
           const height = Math.max(0.5, sample.y - 0.3)
           for (const side of [-1, 1]) {
             const x = sample.x + sample.rx * side * (branchHalfWidth + 2.7)
@@ -693,18 +713,18 @@ export class World {
       for (const side of [-1, 1]) {
         this.scene.add(new THREE.Mesh(strip(track, {
           ...openPath,
-          from: side * (branchHalfWidth - 0.65), to: side * (branchHalfWidth - 0.35),
+          from: edgeAt(side, -0.65), to: edgeAt(side, -0.35),
           yFrom: 0.06, yTo: 0.06,
-          omitRanges: joinGaps.branchDetails.get(shortcut.id),
+          omitRanges: coveredRanges(samples, edgeAt(side, -0.65), 0.1, offMain),
         }), branchEdgeMaterial))
-        const railGaps = joinGaps.branchRails.get(shortcut.id)?.get(side)
-        const offset = side * (branchHalfWidth + GUARDRAIL_OFFSET)
+        const offset = edgeAt(side, GUARDRAIL_OFFSET)
+        const railGaps = coveredRanges(samples, offset, GUARDRAIL_OFFSET - 0.02, offMain)
         this.scene.add(...guardRail(track, offset, side, { ...openPath, omitRanges: railGaps }, branchRailMaterial, branchPostMaterial))
         this.scene.add(new THREE.Mesh(strip(track, {
           ...openPath, from: offset, to: offset, yFrom: 0.97, yTo: 1.03, uvLength: 6, omitRanges: railGaps,
         }), branchGlowMaterial))
       }
-      this.scene.add(this.guideArrows(shortcut.samples, shortcut.width, 24, '#39e6f2'))
+      this.scene.add(this.guideArrows(samples.filter(sample => sample.s > shortcut.clearFrom && sample.s < shortcut.clearTo), shortcut.width, 24, '#39e6f2'))
       if (raised) this.overpassVisuals.push({ shortcut, materials: occlusionMaterials })
       this.scene.add(this.shortcutSign(shortcut))
     }
@@ -786,12 +806,9 @@ export class World {
         if (shortcut.id === activePathId) continue
         const lateralLimit = shortcut.width / 2 + GUARDRAIL_OFFSET
         const lateralLimitSquared = lateralLimit * lateralLimit
-        const inverseLength = 1 / Math.max(1, shortcut.length)
         for (let sampleIndex = 0; sampleIndex < shortcut.samples.length; sampleIndex += 1) {
           const sample = shortcut.samples[sampleIndex]
-          const progress = sample.s * inverseLength
-          const lift = (shortcut.bridgeLift ?? 0) * Math.sin(Math.PI * progress) ** 2
-          if (lift < 1.2) continue
+          if ((sample.lift ?? 0) < 1.2) continue
           const vx = sample.x - origin.x
           const vy = sample.y + 0.035 - origin.y
           const vz = sample.z - origin.z
@@ -982,14 +999,21 @@ export class World {
     shape.lineTo(0, -arrowLength / 2)
     shape.closePath()
     const geometry = new THREE.ShapeGeometry(shape)
-    const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false })
+    const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -4 })
     const lastS = samples[samples.length - 1]?.s ?? 0
-    let nextS = spacing * 0.5
+    let nextS = (samples[0]?.s ?? 0) + spacing * 0.5
+    const right = new THREE.Vector3()
+    const back = new THREE.Vector3()
+    const up = new THREE.Vector3()
     for (const sample of samples) {
       if (sample.s + 1e-3 < nextS || sample.s > lastS - Math.min(5, spacing * 0.2)) continue
       const arrow = new THREE.Mesh(geometry, material)
       arrow.position.set(sample.x, sample.y + 0.085, sample.z)
-      arrow.rotation.set(-Math.PI / 2, Math.atan2(sample.tx, sample.tz), 0)
+      // 경사까지 반영해 노면에 그대로 눕힌다. 화살촉은 모양의 아래쪽(-Y)이므로 그쪽이 진행 방향이다.
+      back.set(-sample.tx, -sample.grade, -sample.tz).normalize()
+      right.set(-sample.rx, 0, -sample.rz)
+      up.crossVectors(right, back)
+      arrow.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, back, up))
       arrow.renderOrder = 3
       group.add(arrow)
       nextS += spacing
@@ -1055,8 +1079,9 @@ export class World {
 
   private shortcutSign(shortcut: TrackShortcut): THREE.Group {
     const group = new THREE.Group()
-    const sample = shortcut.samples[Math.min(7, shortcut.samples.length - 1)]
-    const span = shortcut.width / 2 + 1.1
+    // 본선에서 벌어진 뒤에 세워야 기둥이 본선 위에 서지 않는다.
+    const sample = shortcut.samples.find(item => item.s > shortcut.clearFrom + 6) ?? shortcut.samples[0]
+    const span = (sample.half ?? shortcut.width / 2) + 1.1
     group.position.set(sample.x, sample.y, sample.z)
     // 글자가 좌우로 뒤집히지 않도록 앞면을 진입하는 운전자 쪽으로 돌린다.
     group.rotation.y = Math.atan2(sample.tx, sample.tz) + Math.PI
@@ -1082,15 +1107,25 @@ export class World {
 
   private startLine(): THREE.Group {
     const group = new THREE.Group()
-    group.position.set(this.startPoint.x, this.startPoint.y, this.startPoint.z)
-    group.rotation.y = this.startPoint.yaw
-    group.rotation.x = -Math.atan(this.startPoint.grade)
+    const { track } = this
+    const { x, z, yaw } = this.startPoint
+    const reach = 1.4
+    // 평평한 판은 경사와 커브에서 한쪽이 노면에 묻히므로, 격자점마다 그 자리의 노면 높이에 맞춘다.
+    const geometry = new THREE.PlaneGeometry(track.width, reach * 2, 32, 6)
+    const position = geometry.attributes.position
+    for (let i = 0; i < position.count; i += 1) {
+      const lateral = -position.getX(i)
+      const along = position.getY(i)
+      const px = x + Math.cos(yaw) * lateral + Math.sin(yaw) * along
+      const pz = z - Math.sin(yaw) * lateral + Math.cos(yaw) * along
+      position.setXYZ(i, px, track.nearest(px, pz, track.id).y + 0.045, pz)
+    }
+    geometry.computeVertexNormals()
     const line = new THREE.Mesh(
-      new THREE.PlaneGeometry(this.track.width, 2.8),
-      new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.7 }),
+      geometry,
+      new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -4 }),
     )
-    line.rotation.x = -Math.PI / 2
-    line.position.y = 0.045
+    line.renderOrder = 2
     line.receiveShadow = true
     group.add(line)
     return group

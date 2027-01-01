@@ -61,6 +61,10 @@ export type HudView = {
   laps: number
   place: number
   timeMs: number
+  /** 끝낸 랩의 기록(ms). 알 수 없는 랩은 0. */
+  lapTimes: number[]
+  /** 지금 랩이 시작된 경주 시간(ms). 모르면 -1. */
+  lapStartMs: number
   bestTotalMs: number
   driftCharge: number
   boostCharge: number
@@ -75,6 +79,7 @@ export type HudView = {
 const ICON = {
   flag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 4h11l-1.6 3.5L16 11H5z" fill="currentColor"/><path d="M5 12h9l-1.4 3.2L14 18H5z" fill="currentColor" opacity=".55"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="16" width="16" height="3" rx="1.5" fill="currentColor"/></svg>',
+  keys: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h1.5M10 10h1.5M14 10h1.5M17.5 10h.5M6 14h1M9.5 14h5M17 14h1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 }
 
 /** 안내 한 줄을 보여 주는 시간. */
@@ -89,6 +94,18 @@ const GLYPH = {
   keyboard: { keys: '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', select: '<kbd>Enter</kbd>', back: '<kbd>Esc</kbd>' },
   gamepad: { keys: '<kbd class="round">L</kbd>', select: '<kbd class="round a">A</kbd>', back: '<kbd class="round b">B</kbd>' },
 }
+
+/** 키 가이드 창의 줄. [키보드, 게임패드, 설명]. 빈 칸이면 그 입력 방식에서는 보이지 않는다. */
+const GUIDE_ROWS: [string[], string[], string][] = [
+  [['W', '↑'], ['L↑'], 'guide.accelerate'],
+  [['S', '↓'], ['L↓'], 'guide.brake'],
+  [['A', 'D', '←', '→'], ['L←', 'L→'], 'guide.steer'],
+  [['Shift'], ['LT', 'A'], 'guide.drift'],
+  [['Z'], ['RB'], 'guide.boost'],
+  [['R'], ['Y'], 'guide.reset'],
+  [['Esc'], ['Start'], 'guide.menu'],
+  [['H'], ['Back'], 'guide.toggle'],
+]
 
 const formatTime = (ms: number): string => {
   const total = Math.max(0, ms)
@@ -114,6 +131,9 @@ export class Ui {
   private splitUntil = 0
   private splitDelta = 0
   private copiedUntil = 0
+  /** 키 가이드를 직접 열거나 닫았으면 그 상태를 따르고, 아니면 출발 전후에만 보여 준다. */
+  private guideChoice: boolean | null = null
+  private guideShown = false
   private noticeUntil = 0
   private noticeKey = ''
   private selectedTrackId = ''
@@ -255,6 +275,11 @@ export class Ui {
     this.audio.play('go')
   }
 
+  toggleGuide(open = !this.guideShown): void {
+    this.guideChoice = open
+    this.audio.play('ui')
+  }
+
   /** 최고 기록과의 구간 차이(ms). 음수면 앞서고 있다. */
   split(deltaMs: number): void {
     this.splitDelta = deltaMs
@@ -271,13 +296,24 @@ export class Ui {
     this.copiedUntil = performance.now() + 1500
   }
 
-  showTimeAttackResults(trackId: string, totalMs: number, bestTotalMs: number): void {
+  showTimeAttackResults(trackId: string, totalMs: number, bestTotalMs: number, lapTimes: readonly number[]): void {
     const track = this.tracks.find(item => item.id === trackId) ?? this.tracks[0]
     this.selectedTrackId = track.id
     this.q('.result-track').textContent = track.name
     this.q('.result-stars').textContent = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
     this.set('result-total', formatTime(totalMs))
     this.set('result-best', bestTotalMs > 0 ? formatTime(bestTotalMs) : this.i18n.t('hud.noBest'))
+    const fastest = Math.min(...lapTimes)
+    this.q('.result-laps').replaceChildren(...lapTimes.map((time, i) => {
+      const row = document.createElement('li')
+      row.classList.toggle('is-fastest', time === fastest)
+      const label = document.createElement('span')
+      label.textContent = this.i18n.t('hud.lap.row', { lap: i + 1 })
+      const value = document.createElement('b')
+      value.textContent = formatTime(time)
+      row.append(label, value)
+      return row
+    }))
     this.show('results')
   }
 
@@ -388,8 +424,9 @@ export class Ui {
     wrongWayAlert.setAttribute('aria-hidden', String(!view.wrongWay))
     this.set('room', timeAttack ? t('hud.timeAttack') : t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
-    this.set('lap', t(timeAttack ? 'hud.lap.solo' : 'hud.lap', { lap: view.lap, laps: view.laps }))
+    this.set('lap', t('hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
+    this.updateLaps(view)
     const splitVisible = timeAttack && performance.now() < this.splitUntil
     this.set('best', splitVisible ? `${this.splitDelta < 0 ? '−' : '+'}${(Math.abs(this.splitDelta) / 1000).toFixed(2)}`
       : timeAttack ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
@@ -468,8 +505,31 @@ export class Ui {
     const arcadeText = banner !== '' ? '' : view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    const showHint = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
-    this.q('.hint').classList.toggle('is-active', showHint)
+    const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
+    this.guideShown = this.guideChoice ?? autoGuide
+    this.q('.key-guide').classList.toggle('is-active', this.guideShown)
+    this.q('[data-action="guide"]').setAttribute('aria-pressed', String(this.guideShown))
+  }
+
+  /** 끝낸 랩은 기록으로 굳히고, 달리는 랩은 계속 올라가는 시간을 보여 준다. */
+  private updateLaps(view: HudView): void {
+    const list = this.q('.hud-laps')
+    if (list.children.length !== view.laps) {
+      list.innerHTML = Array.from({ length: view.laps }, (_, i) => `<li><span data-slot="lap-name-${i}"></span><b data-slot="lap-time-${i}"></b></li>`).join('')
+      for (let i = 0; i < view.laps; i += 1) for (const slot of [`lap-name-${i}`, `lap-time-${i}`]) this.hudCache.delete(slot)
+    }
+    const done = view.lapTimes.filter(time => time > 0)
+    const fastest = done.length > 1 ? Math.min(...done) : 0
+    for (let i = 0; i < view.laps; i += 1) {
+      const time = view.lapTimes[i] ?? 0
+      const current = i === view.lap - 1 && i >= view.lapTimes.length && view.lapStartMs >= 0
+      this.set(`lap-name-${i}`, this.i18n.t('hud.lap.row', { lap: i + 1 }))
+      this.set(`lap-time-${i}`, time > 0 ? formatTime(time) : current ? formatTime(view.timeMs - view.lapStartMs) : '-:--.--')
+      const row = list.children[i]
+      row.classList.toggle('is-done', time > 0)
+      row.classList.toggle('is-current', current)
+      row.classList.toggle('is-fastest', time > 0 && time === fastest)
+    }
   }
 
   private updateCorner(corner: CornerPreview | null): void {
@@ -482,10 +542,10 @@ export class Ui {
     this.set('corner', `${Math.max(10, Math.round(corner.distance / 10) * 10)} m`)
   }
 
-  private renderHint(): void {
-    const method = this.input.method
-    const glyph = method === 'gamepad' ? GLYPH.gamepad : GLYPH.keyboard
-    this.q('.hint span').innerHTML = this.i18n.t('hint.move', { keys: glyph.keys })
+  private renderGuide(): void {
+    const pad = this.input.method === 'gamepad'
+    this.q('.key-guide ul').innerHTML = GUIDE_ROWS.map(([keys, buttons, label]) =>
+      `<li><span>${(pad ? buttons : keys).map(key => `<kbd>${key}</kbd>`).join('')}</span><em>${this.i18n.t(label)}</em></li>`).join('')
   }
 
   // ─── settings ───────────────────────────────────────────────────────────
@@ -559,6 +619,8 @@ export class Ui {
       case 'time-attack': this.actions.timeAttack(this.selectedTrackId); break
       case 'retry': this.actions.timeAttack(this.selectedTrackId); break
       case 'menu': this.actions.menu(true); break
+      case 'guide': this.toggleGuide(); break
+      case 'guide-close': this.toggleGuide(false); break
       case 'close-menu': this.actions.menu(false); break
       case 'leave': this.actions.leave(); break
       case 'invite': this.actions.invite(); break
@@ -680,7 +742,7 @@ export class Ui {
     if (this.input.method !== this.lastMethod) {
       this.lastMethod = this.input.method
       this.renderPrompts()
-      this.renderHint()
+      this.renderGuide()
     }
     if (this.screen === 'hud' || this.screen === 'boot') return
     if (this.input.method !== 'gamepad') {
@@ -748,7 +810,7 @@ export class Ui {
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-i18n-label]')) el.setAttribute('aria-label', this.i18n.t(el.dataset.i18nLabel!))
     for (const el of this.root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]')) el.placeholder = this.i18n.t(el.dataset.i18nPlaceholder!)
     this.renderPrompts()
-    this.renderHint()
+    this.renderGuide()
     this.renderTrackOptions()
     this.renderVehicle()
     this.garage.render()
@@ -926,6 +988,7 @@ ${PRIVACY_TEMPLATE}
       <div><span data-i18n="result.total"></span><b data-slot="result-total"></b></div>
       <div><span data-i18n="result.bestTotal"></span><b data-slot="result-best"></b></div>
     </div>
+    <ol class="result-laps"></ol>
     <section class="track-record-board result-record-board" aria-labelledby="result-track-records-heading">
       <h2 id="result-track-records-heading" data-i18n="menu.track.records"></h2>
       <ul class="track-record-list result-record-list"></ul>
@@ -940,22 +1003,26 @@ ${PRIVACY_TEMPLATE}
 
 <section class="screen screen-hud" data-screen="hud">
   <div class="hud-top-left">
-    <div class="hud-panel hud-room"><span class="hud-status" data-status="offline"></span><b data-slot="room"></b></div>
-    <button class="btn btn-small hud-invite" data-action="invite"><span data-slot="invite"></span></button>
-  </div>
-  <div class="hud-top-center">
-    <div class="hud-lap" data-slot="lap"></div>
-    <div class="hud-time" data-slot="time"></div>
-    <div class="hud-best" data-slot="best"></div>
+    <div class="hud-room-row">
+      <div class="hud-panel hud-room"><span class="hud-status" data-status="offline"></span><b data-slot="room"></b></div>
+      <button class="btn btn-small hud-invite" data-action="invite"><span data-slot="invite"></span></button>
+    </div>
+    <div class="hud-times">
+      <div class="hud-lap" data-slot="lap"></div>
+      <div class="hud-time" data-slot="time"></div>
+      <ol class="hud-laps"></ol>
+      <div class="hud-best" data-slot="best"></div>
+    </div>
+    <div class="hud-standings">${SEATS.map(driver).join('')}</div>
   </div>
   <div class="hud-corner" data-direction="left" data-severity="1" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path d="M19 20v-6a5 5 0 0 0-5-5H6m5-5L6 9l5 5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><b data-slot="corner"></b>
   </div>
   <div class="hud-top-right">
     <div class="hud-place" data-slot="place"></div>
+    <button class="hud-pause hud-guide" data-action="guide" aria-pressed="false" data-i18n-label="guide.title">${ICON.keys}</button>
     <button class="hud-pause" data-action="menu" data-i18n-label="menu.title">${ICON.menu}</button>
   </div>
-  <div class="hud-standings">${SEATS.map(driver).join('')}</div>
   <div class="hud-minimap" aria-label="Track minimap">
     <svg viewBox="0 0 100 100" role="img" aria-hidden="true">
       <g class="minimap-routes"></g><path class="minimap-finish-casing" d=""></path><path class="minimap-finish" d=""></path>
@@ -982,7 +1049,11 @@ ${PRIVACY_TEMPLATE}
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
   <div class="hud-wrong-way" role="status" aria-live="assertive" aria-hidden="true"><b data-i18n="status.wrongWay"></b></div>
   <div class="hud-arcade-pop"><span data-slot="arcade-pop"></span></div>
-  <div class="hint"><span></span></div>
+  <aside class="key-guide" aria-labelledby="key-guide-title">
+    <header><b id="key-guide-title" data-i18n="guide.title"></b><button type="button" data-action="guide-close" data-i18n-label="guide.close">×</button></header>
+    <ul></ul>
+    <p data-i18n="guide.tip"></p>
+  </aside>
 </section>
 
 <section class="screen screen-menu screen-modal" data-screen="menu">

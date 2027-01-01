@@ -4,22 +4,23 @@
  *
  * Call `endFrame()` once per rendered frame after gameplay consumed edge-triggered presses.
  */
-export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'confirm' | 'back'
+export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'guide' | 'confirm' | 'back'
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
 const KEY_BINDINGS: Record<Action, string[]> = {
   handbrake: ['ShiftLeft', 'ShiftRight'],
   // Ctrl은 W와 함께 누르면 브라우저 탭이 닫히므로(Ctrl+W) 주행 키로 쓰지 않는다.
-  boost: ['Space'],
+  boost: ['KeyZ'],
   reset: ['KeyR'],
   pause: ['Escape', 'KeyP'],
+  guide: ['KeyH'],
   confirm: ['Enter', 'NumpadEnter'],
   // Menus handle Escape/Backspace themselves via DOM keydown; `back` is the gamepad B button.
   back: [],
 }
 const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] }
-// Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, RT=7, Start=9, L3=10.
-const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 6], boost: [5], reset: [3], pause: [9], confirm: [0], back: [1] }
+// Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, RT=7, Back=8, Start=9, L3=10.
+const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 6], boost: [5], reset: [3], pause: [9], guide: [8], confirm: [0], back: [1] }
 const DRIFT_RAMP_MS = 400
 const smoothstep = (value: number): number => {
   const t = Math.max(0, Math.min(1, value))

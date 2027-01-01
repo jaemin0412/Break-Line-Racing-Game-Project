@@ -65,7 +65,7 @@ describe('keyboard controls', () => {
     expect(input.move.x).toBe(1)
   })
 
-  it('uses Shift to drift and Space to activate boost', () => {
+  it('uses Shift to drift and Z to activate boost', () => {
     const { input, key } = makeInput()
     key('keydown', 'ShiftLeft')
     input.update()
@@ -73,7 +73,7 @@ describe('keyboard controls', () => {
     expect(input.held('boost')).toBe(false)
 
     key('keyup', 'ShiftLeft')
-    key('keydown', 'Space')
+    key('keydown', 'KeyZ')
     input.update()
     expect(input.held('handbrake')).toBe(false)
     expect(input.held('boost')).toBe(true)

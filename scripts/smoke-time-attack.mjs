@@ -113,7 +113,7 @@ try {
     }
   })()`)
   if (shortcut.count !== 1 || shortcut.pathId !== shortcut.id || shortcut.distance > 0.5
-    || shortcut.span < 2 || shortcut.span > 3 || shortcut.ratio >= 0.8 || shortcut.width >= shortcut.mainWidth) {
+    || shortcut.span < 2 || shortcut.span > 4 || shortcut.ratio >= 0.8 || shortcut.width >= shortcut.mainWidth) {
     throw new Error(`time-attack shortcut was not loaded as a driveable path: ${JSON.stringify(shortcut)}`)
   }
   const branchProgress = await page.evaluate(`(() => {
@@ -123,14 +123,20 @@ try {
     const middle = route.samples[Math.floor(route.samples.length / 2)]
     game.progress = { lap: 0, cp: route.fromCheckpoint }
     game.activeTimeAttackShortcut = null
-    game.own.x = middle.x
-    game.own.z = middle.z
-    game.updateTimeAttackProgress()
+    // 입구부터 이어서 달려야 인정되므로 표본을 차례로 밟는다.
+    for (const sample of route.samples) {
+      if (sample.s > middle.s) break
+      game.own.x = sample.x
+      game.own.z = sample.z
+      game.updateTimeAttackProgress()
+    }
     const cpAfterEntering = game.progress.cp
-    const exit = route.samples[route.samples.length - 1]
-    game.own.x = exit.x
-    game.own.z = exit.z
-    game.updateTimeAttackProgress()
+    for (const sample of route.samples) {
+      if (sample.s <= middle.s) continue
+      game.own.x = sample.x
+      game.own.z = sample.z
+      game.updateTimeAttackProgress()
+    }
     const result = { from: route.fromCheckpoint, to: route.toCheckpoint, cpAfterEntering, cpAtExit: game.progress.cp, lap: game.progress.lap }
     game.own.place(original.x, original.z, original.yaw)
     game.progress = original.progress
@@ -206,7 +212,7 @@ try {
     game.timeAttackStartCrossed = false
     let lapAfterOne = 0
     let clockAfterOne = 0
-    for (let i = 0; i <= game.track.checkpoints * 2; i += 1) {
+    for (let i = 0; i <= game.track.checkpoints * 3; i += 1) {
       const next = (game.progress.cp + 1) % game.track.checkpoints
       const checkpoint = game.track.checkpoint(next)
       game.own.x = checkpoint.x
@@ -226,35 +232,38 @@ try {
       clockAfterOne,
       total: document.querySelector('[data-slot="result-total"]').textContent,
       best: document.querySelector('[data-slot="result-best"]').textContent,
-      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.bestTotalMs'),
+      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.bestTotalMs'),
     }
   })()`)
-  await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === '2LAP' && document.querySelector('[data-slot=time]').textContent === '2:02.00'")
+  await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === 'LAP 3/3' && document.querySelector('[data-slot=time]').textContent === '3:02.00'")
   const finishDisplay = await page.evaluate(`(() => ({
     lapLabel: document.querySelector('[data-slot="lap"]').textContent,
     hudTime: document.querySelector('[data-slot="time"]').textContent,
+    hudLaps: [...document.querySelectorAll('.hud-laps b')].map(item => item.textContent).join(' '),
+    resultLaps: [...document.querySelectorAll('.result-laps b')].map(item => item.textContent).join(' '),
     trackBest: document.querySelector('.track-best').textContent,
     sunsetOption: [...document.querySelector('.track-select').options].find(option => option.value === 'sunset-coast').textContent,
     otherOption: [...document.querySelector('.track-select').options].find(option => option.value === 'neon-jetty').textContent,
     titleRows: [...document.querySelectorAll('.screen-title .track-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent })),
     resultRows: [...document.querySelectorAll('.result-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent, current: row.classList.contains('is-current') })),
   }))()`)
-  if (!finish.finished || finish.screen !== 'results' || finish.lap !== 2 || finish.lapAfterOne !== 2
-    || finish.clockAfterOne !== 62_000 || finish.total !== '2:02.00' || finish.best !== '2:02.00'
-    || finishDisplay.lapLabel !== '2LAP' || finishDisplay.hudTime !== '2:02.00' || finish.storedTotal !== '122000'
-    || !finishDisplay.trackBest.includes('2:02.00') || !finishDisplay.sunsetOption.includes('2:02.00') || !finishDisplay.otherOption.includes('기록 없음')
+  if (!finish.finished || finish.screen !== 'results' || finish.lap !== 3 || finish.lapAfterOne !== 2
+    || finish.clockAfterOne !== 62_000 || finish.total !== '3:02.00' || finish.best !== '3:02.00'
+    || finishDisplay.lapLabel !== 'LAP 3/3' || finishDisplay.hudTime !== '3:02.00' || finish.storedTotal !== '182000'
+    || finishDisplay.hudLaps !== '1:02.00 1:00.00 1:00.00' || finishDisplay.resultLaps !== finishDisplay.hudLaps
+    || !finishDisplay.trackBest.includes('3:02.00') || !finishDisplay.sunsetOption.includes('3:02.00') || !finishDisplay.otherOption.includes('기록 없음')
     || finishDisplay.titleRows.length !== 5 || finishDisplay.resultRows.length !== 5
-    || finishDisplay.titleRows.find(row => row.track === 'sunset-coast')?.time !== '2:02.00'
-    || finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.time !== '2:02.00'
+    || finishDisplay.titleRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
+    || finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
     || !finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.current) {
-    throw new Error(`two-lap finish/results failed: ${JSON.stringify({ finish, finishDisplay })}`)
+    throw new Error(`three-lap finish/results failed: ${JSON.stringify({ finish, finishDisplay })}`)
   }
   await page.click('[data-action="retry"]')
   await page.waitForFunction("window.__game?.game?.timeAttackFinished === false && window.__game?.ui?.screen === 'hud'")
   const retryTrack = await page.evaluate('window.__game.game.track.id')
   if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
   if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
-  console.log('time-attack smoke: OK — shortcut savings/skip progression, screen-direction steering, offline two-lap results and retry passed')
+  console.log('time-attack smoke: OK — shortcut savings/skip progression, screen-direction steering, offline three-lap results and retry passed')
 } finally {
   await browser?.close().catch(() => {})
   await new Promise(resolveClose => server.close(() => resolveClose()))

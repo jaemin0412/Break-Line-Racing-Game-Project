@@ -24,8 +24,13 @@ export type TrackShortcutData = {
   name: string
   fromCheckpoint: number
   toCheckpoint: number
-  /** Optional approach/exit tangent handle in metres; defaults to 8. */
+  /** Optional approach/exit tangent handle in metres; defaults to 12. */
   handle?: number
+  /** 합류 쪽 핸들 길이. 없으면 `handle`과 같다. */
+  exitHandle?: number
+  /** 체크포인트에서 갈림목, 합류점까지의 거리(m). 음수면 체크포인트보다 앞. */
+  fromOffset?: number
+  toOffset?: number
   /** Optional road width in metres; narrower than the main circuit by default. */
   width?: number
   /** Raised centre span for a grade-separated overpass, returning smoothly to both joins. */
@@ -68,14 +73,69 @@ export type TrackSample = {
   rz: number
   /** Horizontal distance from the start/finish line, in metres. */
   s: number
+  /** 지름길은 본선에서 갈라지고 합쳐지는 곳이 좁다. 그 지점의 도로 반폭. */
+  half?: number
+  /** 지름길 다리가 이 지점에서 더 솟은 높이. */
+  lift?: number
 }
 
-export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number; joinSide: -1 | 1; joinOffset: number }
+export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number; joinSide: -1 | 1; joinOffset: number; fromS: number; toS: number; clearFrom: number; clearTo: number }
 
 export const DEFAULT_TRACK = trackJson as TrackData
 
 const SAMPLES_PER_SEGMENT = 48
-const JOIN_SELECTION_WINDOW = 32
+/** 지름길이 본선에 붙는 끝의 반폭. 바깥 가장자리를 본선 가장자리에 맞추고 여기서부터 넓어진다. */
+const JOIN_HALF_WIDTH = 2.6
+const JOIN_TAPER = 26
+/** 두 도로의 높이 차이가 이보다 작으면 한 노면으로 이어진 것으로 본다. */
+const LEVEL_GAP = 1.5
+/** 본선 가장자리에서 이 거리까지 지름길 노면을 본선 높이에 맞춰 이어 붙인다. */
+const SURFACE_BLEND = 5
+/** 본선과 지름길의 경계에서 경로가 매 프레임 바뀌지 않게 지금 경로에 주는 여유. */
+const PATH_HYSTERESIS = 0.5
+
+const smoothstep = (value: number): number => {
+  const t = Math.max(0, Math.min(1, value))
+  return t * t * (3 - 2 * t)
+}
+
+/** 한 경로의 중심선에 투영한 결과. */
+type PathProjection = { distance: number; lateral: number; index: number; t: number; x: number; z: number; tx: number; tz: number; s: number; y: number; grade: number; half: number }
+
+function project(samples: readonly TrackSample[], closed: boolean, length: number, halfWidth: number, x: number, z: number): PathProjection {
+  let best = 0
+  let bestT = 0
+  let bestSquared = Infinity
+  const count = closed ? samples.length : samples.length - 1
+  for (let i = 0; i < count; i += 1) {
+    const a = samples[i]
+    const b = samples[i + 1 === samples.length ? 0 : i + 1]
+    const dx = b.x - a.x
+    const dz = b.z - a.z
+    const squared = dx * dx + dz * dz
+    const t = squared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / squared)) : 0
+    const ox = x - a.x - dx * t
+    const oz = z - a.z - dz * t
+    const distance = ox * ox + oz * oz
+    if (distance >= bestSquared) continue
+    bestSquared = distance
+    best = i
+    bestT = t
+  }
+  const a = samples[best]
+  const wrap = best + 1 === samples.length
+  const b = samples[wrap ? 0 : best + 1]
+  const span = Math.max(1e-9, Math.hypot(b.x - a.x, b.z - a.z))
+  const tx = (b.x - a.x) / span
+  const tz = (b.z - a.z) / span
+  const px = a.x + (b.x - a.x) * bestT
+  const pz = a.z + (b.z - a.z) * bestT
+  const mix = (from: number, to: number) => from + (to - from) * bestT
+  return {
+    distance: Math.sqrt(bestSquared), lateral: (x - px) * tz - (z - pz) * tx, index: best, t: bestT, x: px, z: pz, tx, tz,
+    s: mix(a.s, wrap ? length : b.s), y: mix(a.y, b.y), grade: mix(a.grade, b.grade), half: mix(a.half ?? halfWidth, b.half ?? halfWidth),
+  }
+}
 
 type DensePoint = TrackPoint & { y: number }
 
@@ -266,145 +326,94 @@ export class Track {
     this.shortcuts = (data.shortcuts ?? []).map(shortcut => this.buildShortcut(shortcut))
   }
 
-  /** Closest point on any usable road centreline, including shortcut branches. */
+  /**
+   * Closest point on any usable road centreline, including shortcut branches. With a preferred
+   * path, the main road and a shortcut act as one surface only where they really share a level;
+   * elsewhere the car stays on its own layer, so a bridge never captures the road below it.
+   */
   nearest(x: number, z: number, preferredPathId?: string): TrackNearest {
-    const paths = [
-      { id: this.id, samples: this.samples, closed: true, halfWidth: this.halfWidth, length: this.length, shortcut: false },
-      ...this.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, halfWidth: shortcut.width / 2, length: shortcut.length, shortcut: true })),
-    ]
-    let bestSamples = this.samples
-    let bestClosed = true
-    let pathId = this.id
-    let best = 0
-    let bestX = this.samples[0].x
-    let bestZ = this.samples[0].z
-    let bestRx = this.samples[0].rx
-    let bestRz = this.samples[0].rz
-    let bestTx = this.samples[0].tx
-    let bestTz = this.samples[0].tz
-    let bestLateral = 0
-    let bestHalfWidth = this.halfWidth
-    let bestT = 0
-    let bestPathS = 0
-    let bestDistance = Infinity
-    let bestScore = Infinity
-    let mainProjection: { distance: number; lateral: number } | null = null
-    for (const path of paths) {
-      const segmentCount = path.closed ? path.samples.length : path.samples.length - 1
-      for (let i = 0; i < segmentCount; i += 1) {
-        const a = path.samples[i]
-        const nextIndex = (i + 1) % path.samples.length
-        const b = path.samples[nextIndex]
-        const dx = b.x - a.x
-        const dz = b.z - a.z
-        const lengthSquared = dx * dx + dz * dz
-        const t = lengthSquared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0
-        const cx = a.x + dx * t
-        const cz = a.z + dz * t
-        const segmentLength = Math.max(1e-9, Math.sqrt(lengthSquared))
-        const tx = dx / segmentLength
-        const tz = dz / segmentLength
-        const rx = tz
-        const rz = -tx
-        const ox = x - cx
-        const oz = z - cz
-        const distance = ox * ox + oz * oz
-        const arcSpan = path.closed && nextIndex === 0 ? path.length - a.s : b.s - a.s
-        const pathS = a.s + arcSpan * t
-        const distanceFromJoin = Math.min(pathS, path.length - pathS)
-        // While the main route is active, a shortcut is selectable only in its real fork/merge
-        // apron. This prevents an X-Z-only query from switching layers at a distant overpass.
-        if (preferredPathId === this.id && path.shortcut && distanceFromJoin > JOIN_SELECTION_WINDOW) continue
-        if (preferredPathId === this.id && path.shortcut) {
-          if (distance > (this.halfWidth + path.halfWidth + 2) ** 2) continue
-          mainProjection ??= this.projectMain(x, z)
-          const route = this.shortcuts.find(shortcut => shortcut.id === path.id)
-          if (!route || !mainProjection || mainProjection.lateral * route.joinSide < this.halfWidth * 0.24) continue
-        }
-        // Keep a modest main-road bias so the car can leave through an apron, but strongly retain
-        // an already-entered shortcut across a grade-separated crossing.
-        const preference = path.id === preferredPathId ? (path.shortcut ? 8 : 0.35) : 0
-        // Do not clamp to zero: a flat preference plateau can select a far segment on the same path.
-        const score = Math.sqrt(distance) - preference
-        // The route list starts with the main road, so a strict comparison made exact shared-endpoint
-        // ties jump back to the main road even when the car is already committed to a shortcut.
-        const preferredTie = Math.abs(score - bestScore) <= 1e-6
-          && path.id === preferredPathId
-          && pathId !== preferredPathId
-        if (score < bestScore - 1e-6 || preferredTie) {
-          bestScore = score
-          bestDistance = distance
-          bestSamples = path.samples
-          bestClosed = path.closed
-          pathId = path.id
-          best = i
-          bestX = cx
-          bestZ = cz
-          bestRx = rx
-          bestRz = rz
-          bestTx = tx
-          bestTz = tz
-          bestLateral = ox * rx + oz * rz
-          bestHalfWidth = path.halfWidth
-          bestT = t
-          bestPathS = pathS
-        }
+    const main = this.projectMain(x, z)
+    let chosen = main
+    let route: TrackShortcut | null = null
+    for (const shortcut of this.shortcuts) {
+      const branch = this.projectShortcut(shortcut, x, z)
+      if (preferredPathId === undefined) {
+        if (branch.distance >= chosen.distance - 1e-6) continue
+      } else {
+        const active = preferredPathId === shortcut.id
+        // 도로 안쪽으로 더 깊이 들어온 쪽을 고른다. 음수면 그 도로 위에 있다.
+        const mainExcess = main.distance - main.half
+        const branchExcess = branch.distance - branch.half
+        if (Math.abs(branch.y - main.y) < LEVEL_GAP) {
+          if (branchExcess + (active ? -PATH_HYSTERESIS : PATH_HYSTERESIS) >= mainExcess) continue
+        } else if (!active || (branchExcess > GUARDRAIL_OFFSET + 4 && mainExcess < branchExcess)) continue
       }
+      chosen = branch
+      route = shortcut
     }
-    const next = bestClosed ? (best + 1) % bestSamples.length : Math.min(best + 1, bestSamples.length - 1)
-    const index = bestT < 0.5 ? best : next
-    const a = bestSamples[best]
-    const b = bestSamples[next]
+    const samples = route ? route.samples : this.samples
+    const next = route ? Math.min(chosen.index + 1, samples.length - 1) : (chosen.index + 1) % samples.length
     return {
-      index,
-      distance: Math.sqrt(bestDistance),
-      lateral: bestLateral,
-      cx: bestX,
-      cz: bestZ,
-      rx: bestRx,
-      rz: bestRz,
-      tx: bestTx,
-      tz: bestTz,
-      y: a.y + (b.y - a.y) * bestT,
-      grade: a.grade + (b.grade - a.grade) * bestT,
-      halfWidth: bestHalfWidth,
-      pathId,
-      pathS: bestPathS,
+      index: chosen.t < 0.5 ? chosen.index : next,
+      distance: chosen.distance,
+      lateral: chosen.lateral,
+      cx: chosen.x,
+      cz: chosen.z,
+      rx: chosen.tz,
+      rz: -chosen.tx,
+      tx: chosen.tx,
+      tz: chosen.tz,
+      y: route ? this.blendedHeight(main, chosen.y) : chosen.y,
+      grade: chosen.grade,
+      halfWidth: chosen.half,
+      pathId: route ? route.id : this.id,
+      pathS: chosen.s,
     }
+  }
+
+  /** 지름길 노면의 높이. 본선과 이어지는 곳에서는 본선 노면을 그대로 따른다. */
+  shortcutSurface(x: number, z: number, y: number): number {
+    return this.blendedHeight(this.projectMain(x, z), y)
+  }
+
+  private blendedHeight(main: PathProjection, y: number): number {
+    const apart = smoothstep((main.distance - main.half) / SURFACE_BLEND)
+    const raised = smoothstep((Math.abs(y - main.y) - LEVEL_GAP * 0.8) / LEVEL_GAP)
+    return main.y + (y - main.y) * Math.max(apart, raised)
+  }
+
+  /** 본선 가장자리에서 밖으로 나간 거리. 안쪽이면 음수, 높이가 다른 층이면 Infinity. */
+  outsideMain(x: number, z: number, y: number): number {
+    const main = this.projectMain(x, z)
+    return Math.abs(main.y - y) < LEVEL_GAP ? main.distance - main.half : Infinity
+  }
+
+  /** 같은 높이의 지름길 가장자리에서 밖으로 나간 거리. */
+  outsideShortcuts(x: number, z: number, y: number): number {
+    let outside = Infinity
+    for (const shortcut of this.shortcuts) {
+      const branch = this.projectShortcut(shortcut, x, z)
+      if (Math.abs(branch.y - y) < LEVEL_GAP) outside = Math.min(outside, branch.distance - branch.half)
+    }
+    return outside
   }
 
   /** 주 코스나 지름길의 도로 위인지. `margin`만큼 도로 바깥까지 포함한다. */
   overRoad(x: number, z: number, margin = 0): boolean {
     const near = (samples: readonly TrackSample[], reach: number) => samples.some(sample => Math.hypot(x - sample.x, z - sample.z) < reach)
-    return near(this.samples, this.halfWidth + margin) || this.shortcuts.some(route => near(route.samples, route.width / 2 + margin))
+    return near(this.samples, this.halfWidth + margin) || this.shortcuts.some(route => route.samples.some(sample => Math.hypot(x - sample.x, z - sample.z) < (sample.half ?? route.width / 2) + margin))
   }
 
   distanceToCenter(x: number, z: number): number {
     return this.nearest(x, z).distance
   }
 
-  /** Closest signed lateral projection on the main circuit, used to qualify a fork entry. */
-  private projectMain(x: number, z: number): { distance: number; lateral: number } {
-    let bestDistanceSquared = Infinity
-    let bestLateral = 0
-    for (let i = 0; i < this.samples.length; i += 1) {
-      const a = this.samples[i]
-      const b = this.samples[(i + 1) % this.samples.length]
-      const dx = b.x - a.x
-      const dz = b.z - a.z
-      const lengthSquared = dx * dx + dz * dz
-      const t = lengthSquared > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0
-      const ox = x - (a.x + dx * t)
-      const oz = z - (a.z + dz * t)
-      const distanceSquared = ox * ox + oz * oz
-      if (distanceSquared >= bestDistanceSquared) continue
-      const length = Math.max(1e-9, Math.sqrt(lengthSquared))
-      const rx = dz / length
-      const rz = -dx / length
-      bestDistanceSquared = distanceSquared
-      bestLateral = ox * rx + oz * rz
-    }
-    return { distance: Math.sqrt(bestDistanceSquared), lateral: bestLateral }
+  private projectMain(x: number, z: number): PathProjection {
+    return project(this.samples, true, this.length, this.halfWidth, x, z)
+  }
+
+  private projectShortcut(shortcut: TrackShortcut, x: number, z: number): PathProjection {
+    return project(shortcut.samples, false, shortcut.length, shortcut.width / 2, x, z)
   }
 
   /** A point on the track at horizontal arc length `s` and lateral offset, with heading and grade. */
@@ -434,26 +443,31 @@ export class Track {
   private buildShortcut(shortcut: TrackShortcutData): TrackShortcut {
     const { id, name, fromCheckpoint, toCheckpoint, points } = shortcut
     const handle = shortcut.handle ?? 12
+    const exitHandle = shortcut.exitHandle ?? handle
+    const fromOffset = shortcut.fromOffset ?? 0
+    const toOffset = shortcut.toOffset ?? 0
+    const spacing = this.length / this.checkpoints
     const width = shortcut.width ?? this.width * 0.78
     const bridgeLift = shortcut.bridgeLift ?? 0
     if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
       || !Number.isInteger(toCheckpoint) || toCheckpoint < 0 || toCheckpoint >= this.checkpoints || toCheckpoint === fromCheckpoint || points.length > 4
-      || !Number.isFinite(handle) || handle < 0 || handle > 24
+      || [handle, exitHandle].some(value => !Number.isFinite(value) || value < 0 || value > 110)
+      || [fromOffset, toOffset].some(offset => !Number.isFinite(offset) || Math.abs(offset) > spacing)
       || !Number.isFinite(width) || width < 6 || width > this.width
       || !Number.isFinite(bridgeLift) || bridgeLift < 0 || bridgeLift > 18
       || (shortcut.joinSide !== undefined && shortcut.joinSide !== -1 && shortcut.joinSide !== 1)
       || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
       throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
     }
-    const fromS = (fromCheckpoint / this.checkpoints) * this.length
-    const toS = (toCheckpoint / this.checkpoints) * this.length
+    const fromS = fromCheckpoint * spacing + fromOffset
+    const toS = toCheckpoint * spacing + toOffset
     const fromCenter = this.pointAt(fromS, 0)
     const toCenter = this.pointAt(toS, 0)
     const chordSide = (toCenter.x - fromCenter.x) * Math.cos(fromCenter.yaw) - (toCenter.z - fromCenter.z) * Math.sin(fromCenter.yaw)
     const joinSide = shortcut.joinSide ?? (chordSide < 0 ? -1 : 1)
-    // Put the branch centreline at the outer road edge. Its inner pavement overlaps the main
-    // road just enough to form a driveable apron, instead of laying two full-width decks on top.
-    const joinOffset = this.halfWidth + width * 0.3
+    // 끝에서는 좁은 지름길의 바깥 가장자리가 본선 가장자리와 정확히 겹친다. 그래서 벽과 노면이
+    // 끊기지 않고, 본선에서 벌어지면서 원래 폭으로 넓어진다.
+    const joinOffset = this.halfWidth - JOIN_HALF_WIDTH
     const edgePointAt = (s: number) => this.pointAt(s, joinSide * joinOffset)
     const from = edgePointAt(fromS)
     const to = edgePointAt(toS)
@@ -465,47 +479,62 @@ export class Track {
     }
     const fromTangent = tangentAt(fromS)
     const toTangent = tangentAt(toS)
-    const controls: [number, number][] = [
-      [from.x, from.z],
-      [from.x + fromTangent[0] * handle, from.z + fromTangent[1] * handle],
-      ...points,
-      [to.x - toTangent[0] * handle, to.z - toTangent[1] * handle],
-      [to.x, to.z],
-    ]
-    const controlDistances = [0]
-    for (let i = 1; i < controls.length; i += 1) controlDistances.push(controlDistances[i - 1] + Math.hypot(controls[i][0] - controls[i - 1][0], controls[i][1] - controls[i - 1][1]))
-    const controlLength = controlDistances[controlDistances.length - 1]
-    const heights = controlDistances.map(distance => {
-      const t = distance / Math.max(1e-6, controlLength)
-      const t2 = t * t
-      const t3 = t2 * t
-      const h00 = 2 * t3 - 3 * t2 + 1
-      const h10 = t3 - 2 * t2 + t
-      const h01 = -2 * t3 + 3 * t2
-      const h11 = t3 - t2
-      return h00 * from.y + h10 * controlLength * from.grade + h01 * to.y + h11 * controlLength * to.grade
-    })
-    const samples = openSamples(controls, heights)
-    if (bridgeLift > 0) {
-      const routeLength = samples[samples.length - 1].s
-      const joinFade = Math.min(32, routeLength * 0.38)
-      const smooth = (value: number) => {
-        const t = Math.max(0, Math.min(1, value))
-        return t * t * (3 - 2 * t)
+    const leaveAt: [number, number] = [from.x + fromTangent[0] * handle, from.z + fromTangent[1] * handle]
+    const joinAt: [number, number] = [to.x - toTangent[0] * exitHandle, to.z - toTangent[1] * exitHandle]
+    // 경유점이 없으면 두 갈림목을 한 번에 잇는 베지어로 그려 급하게 꺾이는 곳이 없게 한다.
+    const controls: [number, number][] = points.length > 0
+      ? [[from.x, from.z], leaveAt, ...points, joinAt, [to.x, to.z]]
+      : Array.from({ length: 25 }, (_, i) => {
+          const t = i / 24
+          const u = 1 - t
+          const at = (axis: 0 | 1, a: number, b: number) => u ** 3 * a + 3 * u * u * t * leaveAt[axis] + 3 * u * t * t * joinAt[axis] + t ** 3 * b
+          return [at(0, from.x, to.x), at(1, from.z, to.z)] as [number, number]
+        })
+    const samples = openSamples(controls, controls.map(() => 0))
+    const routeEnd = samples[samples.length - 1].s
+    for (const sample of samples) {
+      const fromJoin = Math.min(sample.s, routeEnd - sample.s)
+      sample.half = JOIN_HALF_WIDTH + (width / 2 - JOIN_HALF_WIDTH) * smoothstep(fromJoin / Math.min(JOIN_TAPER, routeEnd * 0.3))
+    }
+    // 본선에서 완전히 벌어진 뒤에만 솟아오르게 한다.
+    const clear = samples.map(sample => this.projectMain(sample.x, sample.z).distance > this.halfWidth + sample.half!)
+    const enterS = samples[Math.max(0, clear.indexOf(true))].s
+    const leaveS = samples[Math.max(0, clear.lastIndexOf(true))].s
+    // 본선과 겹치는 구간은 본선 높이 그대로, 그 사이는 양 끝의 경사를 이어받아 부드럽게 잇는다.
+    const heightAt = (s: number) => {
+      const sample = samples[Math.max(0, Math.min(samples.length - 1, Math.round((s / routeEnd) * (samples.length - 1))))]
+      return this.projectMain(sample.x, sample.z).y
+    }
+    const gap = Math.max(1, leaveS - enterS)
+    const enterY = heightAt(enterS)
+    const leaveY = heightAt(leaveS)
+    const enterGrade = (enterY - heightAt(enterS - 4)) / 4
+    const leaveGrade = (heightAt(leaveS + 4) - leaveY) / 4
+    for (const sample of samples) {
+      const t = (sample.s - enterS) / gap
+      if (t <= 0 || t >= 1) {
+        sample.y = heightAt(sample.s)
+        continue
       }
+      sample.y = (2 * t ** 3 - 3 * t * t + 1) * enterY + (t ** 3 - 2 * t * t + t) * gap * enterGrade
+        + (3 * t * t - 2 * t ** 3) * leaveY + (t ** 3 - t * t) * gap * leaveGrade
+    }
+    if (bridgeLift > 0) {
+      const joinFade = Math.min(32, (leaveS - enterS) * 0.48)
       for (const sample of samples) {
         // Keep the deck at the main road's exact height throughout the real join apron;
         // the bridge lift plateaus only after both ramps have smoothly cleared the roadway.
-        const enter = smooth(sample.s / Math.max(1e-6, joinFade))
-        const leave = smooth((routeLength - sample.s) / Math.max(1e-6, joinFade))
-        sample.y += bridgeLift * Math.min(enter, leave)
-      }
-      for (let i = 0; i < samples.length; i += 1) {
-        const previous = samples[Math.max(0, i - 1)]
-        const next = samples[Math.min(samples.length - 1, i + 1)]
-        samples[i].grade = (next.y - previous.y) / Math.max(1e-6, next.s - previous.s)
+        const enter = smoothstep((sample.s - enterS) / Math.max(1e-6, joinFade))
+        const leave = smoothstep((leaveS - sample.s) / Math.max(1e-6, joinFade))
+        sample.lift = bridgeLift * Math.min(enter, leave)
+        sample.y += sample.lift
       }
     }
-    return { ...shortcut, width, samples, length: samples[samples.length - 1].s, joinSide, joinOffset }
+    for (let i = 0; i < samples.length; i += 1) {
+      const previous = samples[Math.max(0, i - 1)]
+      const next = samples[Math.min(samples.length - 1, i + 1)]
+      samples[i].grade = (next.y - previous.y) / Math.max(1e-6, next.s - previous.s)
+    }
+    return { ...shortcut, width, samples, length: samples[samples.length - 1].s, joinSide, joinOffset, fromS, toS, clearFrom: enterS, clearTo: leaveS }
   }
 }

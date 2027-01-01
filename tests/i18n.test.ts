@@ -42,7 +42,7 @@ describe('lookup', () => {
     const i18n = new I18n()
     expect(i18n.t('hud.room', { room: 'ABC123' })).toContain('ABC123')
     expect(i18n.t('hud.lap', { lap: 2, laps: 3 })).toContain('2')
-    expect(i18n.t('hud.lap.solo', { lap: 2, laps: 2 })).toBe('2LAP')
+    expect(i18n.t('hud.lap', { lap: 2, laps: 3 })).toBe('LAP 2/3')
     expect(i18n.t('hud.room', {})).toContain('{room}')
   })
 

@@ -150,8 +150,7 @@ export class Terrain {
     for (const s of track.samples) roads.push({ x: s.x, z: s.z, y: s.y, tx: s.tx, tz: s.tz, grade: s.grade, half: track.halfWidth, raised: false })
     for (const route of track.shortcuts) {
       for (const s of route.samples) {
-        const lift = (route.bridgeLift ?? 0) * Math.sin((Math.PI * s.s) / Math.max(1, route.length)) ** 2
-        roads.push({ x: s.x, z: s.z, y: s.y, tx: s.tx, tz: s.tz, grade: s.grade, half: route.width / 2, raised: lift > 0.4 })
+        roads.push({ x: s.x, z: s.z, y: s.y, tx: s.tx, tz: s.tz, grade: s.grade, half: s.half ?? route.width / 2, raised: (s.lift ?? 0) > 0.4 })
       }
     }
     let minX = Infinity
