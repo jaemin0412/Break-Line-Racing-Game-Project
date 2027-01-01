@@ -1,6 +1,6 @@
 import LIMITS from '../../shared/account.json'
 import type { I18n } from '../engine/i18n'
-import { validateSignup, type AccountError, type AccountField, type AccountState, type SignupForm } from '../net/account'
+import { checkSignupField, validateSignup, type AccountError, type AccountField, type AccountState, type SignupForm } from '../net/account'
 
 export type AccountActions = {
   signup(form: SignupForm): Promise<AccountError | null>
@@ -10,11 +10,12 @@ export type AccountActions = {
 export type AccountMode = 'login' | 'signup'
 
 const field = (name: AccountField, type: string, autocomplete: string, max: number, signupOnly = false, hint = false) => `
-      <label class="account-field${signupOnly ? ' signup-only' : ''}" data-field="${name}">
-        <span data-i18n="account.${name}"></span>
-        <input data-nav name="${name}" type="${type}" maxlength="${max}" autocomplete="${autocomplete}" autocapitalize="off" spellcheck="false" aria-describedby="account-${name}-note">
+      <div class="account-field${signupOnly ? ' signup-only' : ''}" data-field="${name}">
+        <label for="account-${name}" data-i18n="account.${name}"></label>
+        <input data-nav id="account-${name}" name="${name}" type="${type}" maxlength="${max}" autocomplete="${autocomplete}" autocapitalize="off" spellcheck="false" aria-describedby="account-${name}-note">
+        ${name === 'password' ? '<button class="account-reveal" type="button" data-action="account-reveal" aria-pressed="false"></button>' : ''}
         <small id="account-${name}-note" data-hint="${hint ? `account.${name}.hint` : ''}"></small>
-      </label>`
+      </div>`
 
 export const ACCOUNT_TEMPLATE = /* html */ `
 <section class="screen screen-account screen-modal" data-screen="account">
@@ -41,6 +42,7 @@ export const ACCOUNT_TEMPLATE = /* html */ `
 export class AccountPanel {
   private mode: AccountMode = 'login'
   private busy = false
+  private revealed = false
   private available = true
   private readonly form: HTMLFormElement
 
@@ -50,12 +52,29 @@ export class AccountPanel {
       e.preventDefault()
       void this.submit()
     })
-    this.form.addEventListener('input', () => this.showError(null))
+    this.form.addEventListener('input', e => {
+      const name = (e.target as HTMLInputElement).name as AccountField
+      this.setNote(name, null)
+      if (name === 'password') this.setNote('confirm', null)
+      this.setMessage(null)
+    })
+    // 다 적은 칸은 제출하기 전에 바로 알려 준다. 빈칸을 지나칠 때는 재촉하지 않는다.
+    this.form.addEventListener('focusout', e => {
+      const input = e.target as HTMLInputElement
+      if (this.mode !== 'signup' || this.busy || !input.matches('.account-field input') || !input.value) return
+      const name = input.name as AccountField
+      this.setNote(name, checkSignupField(this.values(), name))
+      if (name === 'password' && this.input('confirm').value) this.setNote('confirm', checkSignupField(this.values(), 'confirm'))
+    })
+    this.form.addEventListener('keydown', e => {
+      if ((e.target as HTMLElement).matches('[name="password"], [name="confirm"]') && !this.revealed) this.setMessage(e.getModifierState('CapsLock') ? 'account.capsLock' : null)
+    })
   }
 
   open(mode: AccountMode): void {
     this.mode = mode
     this.form.reset()
+    this.setRevealed(false)
     this.render()
   }
 
@@ -65,6 +84,20 @@ export class AccountPanel {
     this.open(this.mode === 'login' ? 'signup' : 'login')
     this.input('username').value = username
     this.input('username').focus()
+  }
+
+  /** 비밀번호를 눈으로 확인할 수 있게 한다. */
+  reveal(): void {
+    this.setRevealed(!this.revealed)
+    this.input('password').focus()
+  }
+
+  private setRevealed(revealed: boolean): void {
+    this.revealed = revealed
+    for (const name of ['password', 'confirm'] as const) this.input(name).type = revealed ? 'text' : 'password'
+    const button = this.form.querySelector<HTMLButtonElement>('.account-reveal')!
+    button.setAttribute('aria-pressed', String(revealed))
+    button.textContent = this.i18n.t(revealed ? 'account.hide' : 'account.show')
   }
 
   setState(state: AccountState): void {
@@ -81,14 +114,13 @@ export class AccountPanel {
     this.form.querySelector('.account-switch')!.textContent = t(signup ? 'account.toLogin' : 'account.toSignup')
     // 비밀번호 관리자가 새 비밀번호와 저장된 비밀번호를 구분하게 한다.
     this.input('password').autocomplete = signup ? 'new-password' : 'current-password'
-    for (const note of this.form.querySelectorAll<HTMLElement>('[data-hint]')) note.textContent = signup && note.dataset.hint ? t(note.dataset.hint) : ''
+    this.setRevealed(this.revealed)
     this.showError(this.available ? null : { code: 'unavailable' })
   }
 
   private async submit(): Promise<void> {
     if (this.busy) return
-    const value = (name: AccountField) => this.input(name).value
-    const form: SignupForm = { username: value('username'), nickname: value('nickname'), password: value('password'), confirm: value('confirm') }
+    const form = this.values()
     const signup = this.mode === 'signup'
     const invalid = signup ? validateSignup(form) : !form.username.trim() ? { code: 'username_required', field: 'username' as const } : !form.password ? { code: 'password_required', field: 'password' as const } : null
     if (invalid) {
@@ -101,6 +133,7 @@ export class AccountPanel {
     this.showError(error)
     if (error) return
     this.form.reset()
+    this.setRevealed(false)
     this.done()
   }
 
@@ -112,13 +145,35 @@ export class AccountPanel {
   }
 
   private showError(error: AccountError | null): void {
-    this.form.querySelector('.account-error')!.textContent = error ? this.i18n.t(`account.error.${error.code}`) : ''
-    for (const label of this.form.querySelectorAll<HTMLElement>('.account-field')) {
-      const wrong = label.dataset.field === error?.field
-      label.classList.toggle('is-invalid', wrong)
-      label.querySelector('input')!.setAttribute('aria-invalid', String(wrong))
-    }
+    for (const name of ['username', 'nickname', 'password', 'confirm'] as const) this.setNote(name, error?.field === name ? error.code : null)
+    this.setMessage(error && !error.field ? `account.error.${error.code}` : null)
     if (error?.field) this.input(error.field).focus()
+    else if (error?.code === 'bad_credentials') {
+      this.input('password').focus()
+      this.input('password').select()
+    }
+  }
+
+  /** 칸 아래의 한 줄. 오류가 없으면 가입할 때만 입력 규칙을 보여 준다. */
+  private setNote(name: AccountField, code: string | null): void {
+    const field = this.form.querySelector<HTMLElement>(`[data-field="${name}"]`)
+    if (!field) return
+    const note = field.querySelector('small')!
+    const hint = this.mode === 'signup' ? note.dataset.hint : ''
+    note.textContent = code ? this.i18n.t(`account.error.${code}`) : hint ? this.i18n.t(hint) : ''
+    if (code) note.setAttribute('role', 'alert')
+    else note.removeAttribute('role')
+    field.classList.toggle('is-invalid', code !== null)
+    this.input(name).setAttribute('aria-invalid', String(code !== null))
+  }
+
+  private setMessage(key: string | null): void {
+    this.form.querySelector('.account-error')!.textContent = key ? this.i18n.t(key) : ''
+  }
+
+  private values(): SignupForm {
+    const value = (name: AccountField) => this.input(name).value
+    return { username: value('username'), nickname: value('nickname'), password: value('password'), confirm: value('confirm') }
   }
 
   private input(name: AccountField): HTMLInputElement {

@@ -40,10 +40,11 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | 요청 | 본문 | 결과 |
 | --- | --- | --- |
 | `GET /api/me` | 없음 | 로그인한 회원 또는 `user: null`. DB가 없으면 `available: false` |
-| `POST /api/signup` | `username, nickname, password, vehicle` | 가입하고 로그인한다. 기본 차량 네 대를 지급한다 |
+| `POST /api/signup` | `username, nickname, password, vehicle, paints` | 가입하고 로그인한다. 기본 차량 네 대를 지급한다 |
 | `POST /api/login` | `username, password` | 로그인 |
 | `POST /api/logout` | `{}` | 로그아웃 |
 | `PUT /api/garage/vehicle` | `vehicle` | 타는 차 변경. 보유한 차만 된다 |
+| `PUT /api/garage/paint` | `vehicle`, `paint` | 차체 색 변경. `#rrggbb` 소문자, `null`이면 기본색 |
 
 - 성공은 `{available, user}`, 실패는 `{error, field?}`다. 입력 길이 규칙은 `shared/account.json`을 클라이언트와 함께 쓴다.
 - 비밀번호는 scrypt 해시로, 세션 토큰은 SHA-256 해시로만 저장한다. 브라우저에는 30일짜리 `HttpOnly; SameSite=Lax` 쿠키를 준다.
@@ -62,11 +63,11 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 ### 준비와 라운드 잠금
 
-대기실에서 좌석 클라이언트가 `{type:"room:ready", marker, room, ready, vehicle}`를 보낸다. 차량은 `kart`, `bike`, `atv` 중 하나이며 준비할 때 고른 차종은 준비부터 해당 라운드 종료까지 고정된다. `room:start`는 호스트만 요청할 수 있고, 대기 단계에서 두 명 이상의 연결된 좌석이 모두 준비됐을 때만 카운트다운을 시작한다. 자동 시작은 없다. 준비·시작 명령은 올바른 `marker`와 `room`이 필요하다.
+대기실에서 좌석 클라이언트가 `{type:"room:ready", marker, room, ready, vehicle, paint}`를 보낸다. 차량은 `kart`, `bike`, `atv` 중 하나이며 준비할 때 고른 차종과 차체 색(`paint`, 생략 가능)은 준비부터 해당 라운드 종료까지 고정된다. `room:start`는 호스트만 요청할 수 있고, 대기 단계에서 두 명 이상의 연결된 좌석이 모두 준비됐을 때만 카운트다운을 시작한다. 자동 시작은 없다. 준비·시작 명령은 올바른 `marker`와 `room`이 필요하다.
 
 연결 좌석을 즉시 비우려면 `{type:"room:leave", marker, room}`을 보낸다. 라운드 중 자리를 비운 차량은 이후 스냅샷에서 빠진다. 카운트다운 참가자가 두 명 미만으로 줄면 카운트다운이 취소된다. 경기가 끝난 뒤에는 대기실로 돌아오며, 다시 준비하고 호스트가 시작해야 다음 라운드가 열린다. 경주 중 참가자가 모두 퇴장하거나 재접속 유예가 끝나면 결과 없이 바로 대기실로 돌아온다.
 
-`room` 상태 메시지는 변경 시 전송되며 `seq`, `round`, `phase`, phase 제한시간, 호스트, 최대 좌석 수, `seats`와 심판 이벤트가 포함된다. 각 좌석 상태에는 `connected`, `ready`, `playing`, `lap`, `cp`, `finished`, 서버 순위 `place`, `time_ms`가 있다.
+`room` 상태 메시지는 변경 시 전송되며 `seq`, `round`, `phase`, phase 제한시간, 호스트, 최대 좌석 수, `seats`와 심판 이벤트가 포함된다. 각 좌석 상태에는 `connected`, `ready`, `playing`, `lap`, `cp`, `finished`, 서버 순위 `place`, `time_ms`, `vehicle`, `paint`(`#rrggbb` 또는 `null`)가 있다.
 
 ### Pose, snapshot, 진행 심판
 

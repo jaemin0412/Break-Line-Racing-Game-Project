@@ -74,7 +74,7 @@ async function client(url, room, { action = '', resume = '', options = {} } = {}
   let seq = 0;
   const send = payload => openedClient.ws.send(JSON.stringify({ marker: MARKER, room, ...payload }));
   const pose = fields => send({ type: 'pose', round: openedClient.welcome?.round ?? 1, seq: ++seq, x: 0, z: 0, vx: 0, vz: 0, yaw: 0, lap: 0, cp: TRACK.checkpoints - 1, lat: 10, steer: 0, throttle: 0.5, brake: 0, drifting: false, boosting: false, vehicle: 'kart', ...fields });
-  const ready = (value = true, vehicle = 'kart') => send({ type: 'room:ready', ready: value, vehicle });
+  const ready = (value = true, vehicle = 'kart', paint) => send({ type: 'room:ready', ready: value, vehicle, paint });
   const latestRoom = () => [...openedClient.messages].reverse().find(value => value.type === 'room');
   return { ...openedClient, welcome, send, pose, ready, latestRoom, get seq() { return seq; } };
 }
@@ -315,11 +315,12 @@ test('heavier vehicles are pushed less, and the room announces each chosen vehic
   try {
     for (let i = 0; i < 2; i += 1) players.push(await client(url, 'MASS', { action: i ? 'room:join' : 'room:create' }));
     const { vehicles } = players[0].welcome.rules;
-    players[0].ready(true, 'bike');
-    players[1].ready(true, 'atv');
+    players[0].ready(true, 'bike', '#2376ff');
+    players[1].ready(true, 'atv', 'url(x)');
     const lobby = await players[0].wait(value => value.type === 'room' && value.seats.p1.ready && value.seats.p2.ready);
     assert.equal(lobby.seats.p1.vehicle, 'bike');
     assert.equal(lobby.seats.p2.vehicle, 'atv');
+    assert.deepEqual([lobby.seats.p1.paint, lobby.seats.p2.paint], ['#2376ff', null], 'only #rrggbb paint is announced');
     players[0].send({ type: 'room:start' });
     const round = (await players[0].wait(roomMessage('live'))).round;
     const center = CHECKPOINTS[4];

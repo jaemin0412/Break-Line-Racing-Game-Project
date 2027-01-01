@@ -230,7 +230,7 @@ export class Rider {
     mesh.receiveShadow = true
     // 경계가 T자 자세 기준이라 화면 밖 판정에 쓸 수 없다.
     mesh.frustumCulled = false
-    SHARED.add(mesh.geometry).add(material)
+    SHARED.add(mesh.geometry)
     this.group.clear()
     this.group.add(model)
     // 뼈의 크기가 모델(키 1)을 차체 좌표로 키운다.
@@ -245,7 +245,7 @@ export class Rider {
     return true
   }
 
-  /** 뼈 행렬 텍스처는 드라이버마다 따로 있다. 형상과 재질은 나눠 쓰므로 남긴다. */
+  /** 뼈 행렬 텍스처는 드라이버마다 따로 있다. 형상은 나눠 쓰므로 남긴다. */
   dispose(): void {
     this.skeleton?.skin.skeleton.dispose()
   }

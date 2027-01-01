@@ -20,6 +20,7 @@ import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
 import { TrackEffects, type EffectCar } from './trackEffects'
 import { VEHICLE_MODELS } from './vehicleModels'
+import { readPaints, type VehiclePaints } from './paint'
 import { DEFAULT_VEHICLE_ID, vehicleRules, type VehicleCarRules } from './vehicles'
 import rulesJson from '../../shared/rules.json'
 
@@ -94,6 +95,9 @@ export class Game {
     track: null as unknown as Track, localSeat: null, players: { p1: null, p2: null, p3: null, p4: null },
   }
   private localVehicle: VehicleId
+  private paints: VehiclePaints = readPaints()
+  /** 상대가 준비할 때 고른 차체 색. 고르지 않았으면 null. */
+  private readonly remotePaints: Record<Seat, string | null> = { p1: null, p2: null, p3: null, p4: null }
   private grid: Record<Seat, GridPoint>
   private progress = { lap: 0, cp: 0 }
   private readonly progressReconciler = new ProgressReconciler()
@@ -230,8 +234,38 @@ export class Game {
   setVehicle(vehicle: VehicleId): void {
     this.localVehicle = vehicle
     this.refreshCarRules()
-    const seat = this.mode === 'online' && this.role !== 'spectator' ? this.role : 'p1'
-    this.replaceView(seat, vehicle)
+    this.replaceView(this.ownSeat ?? 'p1', vehicle)
+  }
+
+  setPaints(paints: VehiclePaints): void {
+    this.paints = paints
+    this.refreshPaint()
+  }
+
+  /** 내 차가 앉은 자리. 관전 중이면 null. */
+  private get ownSeat(): Seat | null {
+    if (this.mode !== 'online') return 'p1'
+    return this.role === 'spectator' ? null : this.role
+  }
+
+  /** 플레이어가 고른 색. 고르지 않았으면 null. */
+  private chosenPaint(seat: Seat, vehicle: VehicleId): string | null {
+    return (seat === this.ownSeat ? this.paints[vehicle] : this.remotePaints[seat]) ?? null
+  }
+
+  private applyPaint(seat: Seat, view: CarView): void {
+    const chosen = this.chosenPaint(seat, view.vehicleId)
+    view.setColor(chosen ?? SEAT_COLORS[seat], chosen !== null)
+    view.setMarker(this.mode === 'online' && seat !== this.ownSeat ? SEAT_COLORS[seat] : null)
+  }
+
+  private refreshPaint(): void {
+    for (const seat of SEATS) this.applyPaint(seat, this.views[seat])
+  }
+
+  private clearRemotePaints(): void {
+    for (const seat of SEATS) this.remotePaints[seat] = null
+    this.refreshPaint()
   }
 
   startTimeAttack(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[] = []): void {
@@ -239,6 +273,7 @@ export class Game {
     this.role = 'p1'
     this.replaceView('p1', this.localVehicle)
     for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
+    this.clearRemotePaints()
     this.state = null
     this.rules = timeAttackRules(trackData)
     this.refreshCarRules()
@@ -274,6 +309,7 @@ export class Game {
     this.timeAttackLaunchTiming.clear()
     this.wrongWayDetector.reset()
     for (const seat of SEATS) this.replaceView(seat, seat === message.role ? this.localVehicle : DEFAULT_VEHICLE_ID)
+    this.clearRemotePaints()
     this.state = null
     this.rules = message.rules
     this.refreshCarRules()
@@ -335,6 +371,8 @@ export class Game {
       this.placeAll()
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
     }
+    for (const seat of SEATS) this.remotePaints[seat] = state.seats[seat].paint ?? null
+    this.refreshPaint()
     if (state.phase !== 'live') {
       for (const seat of SEATS) {
         const vehicle = state.seats[seat].vehicle
@@ -453,6 +491,7 @@ export class Game {
     this.role = 'spectator'
     this.replaceView('p1', this.localVehicle)
     for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
+    this.clearRemotePaints()
     this.state = null
     this.rules = null
     this.refreshCarRules()
@@ -794,6 +833,7 @@ export class Game {
     const visible = current.root.visible
     current.dispose()
     const next = new CarView(SEAT_COLORS[seat], vehicle, SEATS.indexOf(seat) + 1)
+    this.applyPaint(seat, next)
     next.root.position.copy(position)
     next.root.rotation.copy(rotation)
     next.setVisible(visible)

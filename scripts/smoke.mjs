@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline'
 import { chromium } from 'playwright'
 
 const ROOM = 'SMOKE1'
+const PAINTS = ['#2376ff', '#f4f6f8']
 const out = process.env.SHOTS_DIR ?? 'shots'
 const captureScreenshots = process.env.SMOKE_SCREENSHOTS === '1'
 if (captureScreenshots) mkdirSync(out, { recursive: true })
@@ -101,6 +102,9 @@ try {
     await until(page, "document.querySelector('.screen-garage').classList.contains('is-active')", `${name} garage`)
     await press(`[data-garage-vehicle="${choice}"]`)
     await until(page, `window.__game.garage.shown === '${choice}'`, `${name} garage preview of ${choice}`, 30000)
+    const paint = PAINTS[index]
+    await press(`[data-paint="${paint}"]`)
+    await until(page, `window.__game.garage.slots.get('${choice}').view.paintHex === '${paint}'`, `${name} garage paint`)
     await press('[data-action="garage-select"]')
     await until(page, "document.querySelector('.screen-title').classList.contains('is-active')", `${name} back on the title`)
     const storedVehicle = await page.evaluate(() => localStorage.getItem('brakeline.vehicle'))
@@ -126,6 +130,11 @@ try {
   const ownVehicles = await Promise.all(players.map(page => page.evaluate('({ seat: window.__game.game.role, vehicle: window.__game.game.views[window.__game.game.role].vehicleId })')))
   if (ownVehicles[0].seat !== 'p1' || ownVehicles[0].vehicle !== 'bike' || ownVehicles[1].seat !== 'p2' || ownVehicles[1].vehicle !== 'atv') {
     await fail(`selected vehicle was not applied to each player's car: ${JSON.stringify(ownVehicles)}`)
+  }
+  // 고른 차체 색이 상대 화면에도 보이고, 상대 차에만 좌석 표식이 뜨는지.
+  const painted = await Promise.all(players.map(page => page.evaluate("['p1', 'p2'].map(seat => [window.__game.game.views[seat].paintHex, window.__game.game.views[seat].marker.visible])")))
+  if (JSON.stringify(painted) !== JSON.stringify([[[PAINTS[0], false], [PAINTS[1], true]], [[PAINTS[0], true], [PAINTS[1], false]]])) {
+    await fail(`paint or seat markers were not applied: ${JSON.stringify(painted)}`)
   }
 
   await p1.keyboard.down('Shift')

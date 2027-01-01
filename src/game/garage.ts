@@ -82,7 +82,7 @@ export class Garage {
     return this.current && this.slots.get(this.current)?.ready ? this.current : null
   }
 
-  render(vehicle: VehicleId, seconds: number, reducedMotion: boolean): void {
+  render(vehicle: VehicleId, color: string | undefined, seconds: number, reducedMotion: boolean): void {
     if (!this.open) {
       this.open = true
       this.environment ??= studioEnvironment(this.renderer.gl)
@@ -97,6 +97,7 @@ export class Garage {
       this.load(vehicle)
     }
     const slot = this.slots.get(vehicle)!
+    slot.view.setColor(color ?? SEAT_COLORS.p1, color !== undefined)
     for (const other of this.slots.values()) other.holder.visible = other === slot && slot.ready
     this.idle += seconds
     if (!this.drag && !reducedMotion && this.idle > 1.2) this.angle += seconds * TURN_SPEED

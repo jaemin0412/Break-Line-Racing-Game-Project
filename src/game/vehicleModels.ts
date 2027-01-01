@@ -21,6 +21,8 @@ export type VehicleModelSpec = {
   length: number
   width: number
   paint: PaintKey | null
+  /** 원본 차체가 흰색이라, 고른 색을 포인트가 아닌 차체 전체에 칠하는 차. */
+  paintShell?: boolean
   /** 핸들. `node`는 함께 돌릴 GLB 노드이고, 손도 `pivot`과 `axis`를 중심으로 따라 돈다. */
   steering: { node?: string; pivot: Point; axis: Point; ratio: number }
   /** 앞바퀴가 조향 노드에 달려 함께 도는지. */
@@ -80,6 +82,7 @@ export const VEHICLE_MODELS: Record<VehicleId, VehicleModelSpec> = {
   car: {
     length: 4.4, width: 2.05,
     paint: { from: 0.3, to: 0.55, keepWhite: 1 },
+    paintShell: true,
     steering: { pivot: [0, 0.8, 0.4], axis: [0, 0.9, -0.4], ratio: 1 },
     lean: 0,
     rider: null,
