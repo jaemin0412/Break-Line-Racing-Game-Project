@@ -3,6 +3,7 @@ import type { I18n } from '../engine/i18n'
 import { DRIVERS, type DriverId } from '../game/drivers'
 import { PAINT_PRESETS, type VehiclePaints } from '../game/paint'
 import { SEAT_COLORS } from '../game/carView'
+import { COINS_PER_SECOND, nextVehicle, SHOP_VEHICLES, type Wallet } from '../game/shop'
 import { VEHICLE_MODELS } from '../game/vehicleModels'
 import { VEHICLES, vehicleStats, type VehicleId, type VehicleStat } from '../game/vehicles'
 
@@ -21,7 +22,7 @@ export function renderStats(container: HTMLElement, vehicle: VehicleId, i18n: I1
 
 export const GARAGE_TEMPLATE = /* html */ `
 <section class="screen screen-garage" data-screen="garage">
-  <header class="garage-head"><h2 data-i18n="garage.title"></h2><p class="garage-owner"></p></header>
+  <header class="garage-head"><h2 data-i18n="garage.title"></h2><p class="garage-coins" role="status"><i class="coin" aria-hidden="true"></i><span></span></p><p class="garage-owner"></p></header>
   <p class="garage-hint" data-i18n="garage.hint"></p>
   <div class="garage-dock">
     <div class="garage-cards" style="--count:${VEHICLES.length}" role="group" data-i18n-label="garage.title">
@@ -43,6 +44,11 @@ export const GARAGE_TEMPLATE = /* html */ `
       </div>
       <p class="driver-note" data-i18n="driver.hidden"></p>
     </div>
+    <div class="garage-price is-hidden">
+      <h4><i class="coin" aria-hidden="true"></i><span></span></h4>
+      <div class="garage-progress" aria-hidden="true"><u></u></div>
+      <p></p>
+    </div>
     <div class="garage-paint">
       <h4 data-i18n="paint.title"></h4>
       <div class="paint-swatches" role="group" data-i18n-label="paint.title">
@@ -59,15 +65,21 @@ export const GARAGE_TEMPLATE = /* html */ `
 export class GaragePanel {
   preview: VehicleId
   private selected: VehicleId
-  private owned: readonly VehicleId[] = VEHICLES.map(vehicle => vehicle.id)
+  private busy = false
   private nickname: string | null = null
 
-  constructor(private readonly root: HTMLElement, private readonly i18n: I18n, initial: VehicleId, private paints: VehiclePaints, private driver: DriverId) {
+  constructor(private readonly root: HTMLElement, private readonly i18n: I18n, initial: VehicleId, private paints: VehiclePaints, private driver: DriverId, private wallet: Wallet) {
     this.selected = this.preview = initial
   }
 
   get canSelect(): boolean {
-    return this.owned.includes(this.preview)
+    return this.wallet.vehicles.includes(this.preview)
+  }
+
+  /** 지금 보는 차가 다음 순서이고 코인이 충분한지. */
+  get canBuy(): boolean {
+    const next = nextVehicle(this.wallet.vehicles)
+    return !this.busy && next?.id === this.preview && this.wallet.coins >= next.price
   }
 
   setSelected(vehicle: VehicleId): void {
@@ -75,10 +87,19 @@ export class GaragePanel {
     this.render()
   }
 
-  /** 비회원은 모든 차를 쓸 수 있고, 회원은 서버에 기록된 차만 쓸 수 있다. */
-  setOwner(nickname: string | null, owned?: readonly VehicleId[]): void {
+  setOwner(nickname: string | null): void {
     this.nickname = nickname
-    this.owned = owned ?? VEHICLES.map(vehicle => vehicle.id)
+    this.render()
+  }
+
+  setWallet(wallet: Wallet): void {
+    this.wallet = wallet
+    this.render()
+  }
+
+  /** 구입 요청이 끝날 때까지 버튼을 막는다. */
+  setBusy(busy: boolean): void {
+    this.busy = busy
     this.render()
   }
 
@@ -106,6 +127,8 @@ export class GaragePanel {
     const screen = this.root.querySelector<HTMLElement>('.screen-garage')!
     const vehicle = VEHICLES.find(item => item.id === this.preview)!
     const t = (key: string, vars?: Record<string, string>) => this.i18n.t(key, vars)
+    const { coins, vehicles: owned } = this.wallet
+    screen.querySelector('.garage-coins span')!.textContent = t('garage.coins', { coins: coins.toLocaleString('ko-KR') })
     screen.querySelector('.garage-owner')!.textContent = this.nickname ? t('garage.owner', { name: this.nickname }) : t('garage.guest')
     screen.querySelector('.garage-name')!.textContent = t(vehicle.label)
     screen.querySelector('.garage-description')!.textContent = t(vehicle.description)
@@ -113,7 +136,10 @@ export class GaragePanel {
     for (const card of screen.querySelectorAll<HTMLElement>('[data-garage-vehicle]')) {
       const id = card.dataset.garageVehicle as VehicleId
       card.setAttribute('aria-pressed', String(id === this.preview))
-      card.querySelector('small')!.textContent = t(id === this.selected ? 'garage.inUse' : this.owned.includes(id) ? 'garage.owned' : 'garage.locked')
+      card.querySelector('small')!.textContent = owned.includes(id)
+        ? t(id === this.selected ? 'garage.inUse' : 'garage.owned')
+        : t('garage.price', { price: this.price(id).toLocaleString('ko-KR') })
+      card.classList.toggle('is-locked', !owned.includes(id))
       card.classList.toggle('is-selected', id === this.selected)
     }
     // 좁은 화면에서는 차량 목록이 옆으로 밀리므로 고른 차가 보이게 한다.
@@ -131,7 +157,28 @@ export class GaragePanel {
     custom.querySelector('input')!.value = color || SEAT_COLORS.p1
     screen.querySelector('.paint-note')!.textContent = color === '' ? t('paint.default.note') : t(this.nickname ? 'paint.saved.account' : 'paint.saved.browser', { name: preset ? t(`paint.${preset.id}`) : color })
     const button = screen.querySelector<HTMLButtonElement>('[data-action="garage-select"]')!
-    button.disabled = !this.canSelect
-    button.querySelector('span')!.textContent = t(!this.canSelect ? 'garage.locked' : this.preview === this.selected ? 'garage.keep' : 'garage.select')
+    const label = button.querySelector('span')!
+    screen.querySelector('.garage-price')!.classList.toggle('is-hidden', this.canSelect)
+    screen.querySelector('.garage-paint')!.classList.toggle('is-hidden', !this.canSelect)
+    button.disabled = !this.canSelect && !this.canBuy
+    if (this.canSelect) {
+      label.textContent = t(this.preview === this.selected ? 'garage.keep' : 'garage.select')
+      return
+    }
+    const price = this.price(this.preview)
+    const left = Math.max(0, price - coins)
+    const isNext = nextVehicle(owned)?.id === this.preview
+    const number = (value: number) => value.toLocaleString('ko-KR')
+    screen.querySelector('.garage-price h4 span')!.textContent = t('garage.price', { price: number(price) })
+    screen.querySelector<HTMLElement>('.garage-progress u')!.style.transform = `scaleX(${Math.min(1, coins / price).toFixed(3)})`
+    const before = SHOP_VEHICLES[SHOP_VEHICLES.findIndex(item => item.id === this.preview) - 1]
+    screen.querySelector('.garage-price p')!.textContent = !isNext && before
+      ? t('garage.order', { name: t(`vehicle.${before.id}`) })
+      : left > 0 ? t('garage.earn', { left: number(left), rate: String(COINS_PER_SECOND) }) : t('garage.ready')
+    label.textContent = !isNext ? t('garage.locked') : left > 0 ? t('garage.short', { left: number(left) }) : t('garage.buy', { price: number(price) })
+  }
+
+  private price(id: VehicleId): number {
+    return SHOP_VEHICLES.find(item => item.id === id)?.price ?? 0
   }
 }

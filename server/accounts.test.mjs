@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import mysql from 'mysql2/promise';
-import { Accounts, hashPassword, readSignup, verifyPassword } from './accounts.mjs';
+import { Accounts, hashPassword, readGuestWallet, readSignup, verifyPassword } from './accounts.mjs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { createMailer } from './mail.mjs';
@@ -14,7 +14,8 @@ import { Database, databaseConfig } from './db.mjs';
 
 const { TEST_DB_USER = '', TEST_DB_PASSWORD = '', TEST_DB_HOST = '127.0.0.1', TEST_DB_PORT = '3306' } = process.env;
 const PRIVACY = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8')).privacyVersion;
-const VEHICLES = Object.keys(JSON.parse(readFileSync(new URL('../shared/rules.json', import.meta.url), 'utf8')).vehicles).sort();
+const SHOP = JSON.parse(readFileSync(new URL('../shared/shop.json', import.meta.url), 'utf8'));
+const VEHICLES = [SHOP.starter, ...SHOP.vehicles.map(vehicle => vehicle.id)];
 const NO_MAIL = { mail: false, mailProvider: '', operator: '', contact: '' };
 const DB_NAME = `break_line_test_${process.pid}`;
 
@@ -81,6 +82,15 @@ test('signup input names the first invalid field', () => {
   }
 });
 
+test('a guest wallet keeps only vehicles bought in order and a bounded amount of coins', () => {
+  const total = SHOP.vehicles.reduce((sum, vehicle) => sum + vehicle.price, 0);
+  assert.deepEqual(readGuestWallet({}), { coins: 0, vehicles: ['kart'] });
+  assert.deepEqual(readGuestWallet({ coins: 250, vehicles: VEHICLES.slice(0, 3) }), { coins: 250, vehicles: VEHICLES.slice(0, 3) });
+  assert.deepEqual(readGuestWallet({ coins: 1e9, vehicles: ['car', 'tank'] }), { coins: total, vehicles: ['kart'] });
+  for (const coins of [-5, 1.5, '300', null]) assert.equal(readGuestWallet({ coins }).coins, 0);
+  assert.deepEqual(readGuestWallet({ vehicles: VEHICLES }).vehicles, VEHICLES);
+});
+
 test('without a database the game still serves guests', async () => {
   const server = await startServer({ DB_USER: '' });
   try {
@@ -99,12 +109,12 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
   let server = await startServer(env);
   try {
     const owner = server.browser();
-    const member = { username: 'Racer_1', nickname: '번개', password: 'race-day-7', privacy: PRIVACY, vehicle: 'bike', paints: { bike: '#2376ff', car: 'red', tank: '#000000' } };
+    const member = { username: 'Racer_1', nickname: '번개', password: 'race-day-7', privacy: PRIVACY, vehicle: 'bike', vehicles: VEHICLES, coins: 40, paints: { bike: '#2376ff', car: 'red', tank: '#000000' } };
 
     await t.test('signup creates the schema, grants vehicles and logs in', async () => {
       const result = await owner('POST', '/api/signup', member);
       assert.equal(result.status, 201);
-      assert.deepEqual(result.body.user, { username: 'racer_1', nickname: '번개', selectedVehicle: 'bike', selectedDriver: 'racer', vehicles: VEHICLES, paints: { bike: '#2376ff' }, email: null, pendingEmail: null });
+      assert.deepEqual(result.body.user, { username: 'racer_1', nickname: '번개', selectedVehicle: 'bike', selectedDriver: 'racer', coins: 40, vehicles: VEHICLES, paints: { bike: '#2376ff' }, email: null, pendingEmail: null });
       assert.match(result.setCookie, /HttpOnly; SameSite=Lax/);
       const [[row]] = await sql.query(`SELECT password_hash FROM ${DB_NAME}.users`);
       assert.match(row.password_hash, /^scrypt\$/);
@@ -150,11 +160,31 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
       assert.equal((await server.browser()('PUT', '/api/garage/vehicle', { vehicle: 'kart' })).status, 401);
     });
 
-    await t.test('existing members receive starter vehicles added later', async () => {
-      await sql.query(`DELETE FROM ${DB_NAME}.user_vehicles WHERE vehicle_id = 'atv'`);
-      assert.ok((await owner('GET', '/api/me')).body.user.vehicles.includes('atv'));
-      const [[{ count }]] = await sql.query(`SELECT COUNT(*) AS count FROM ${DB_NAME}.user_vehicles`);
-      assert.equal(count, VEHICLES.length);
+    await t.test('vehicles granted before the shop existed are locked but keep their paint', async () => {
+      await sql.query(`UPDATE ${DB_NAME}.user_vehicles SET owned = 0`);
+      const { user } = (await owner('GET', '/api/me')).body;
+      assert.deepEqual([user.vehicles, user.selectedVehicle, user.paints], [['kart'], 'kart', { car: '#16181c' }]);
+      assert.equal((await owner('PUT', '/api/garage/vehicle', { vehicle: 'car' })).status, 403);
+      await sql.query(`UPDATE ${DB_NAME}.user_vehicles SET owned = 1`);
+    });
+
+    await t.test('vehicles are bought in order, once, and only with enough coins', async () => {
+      const buyer = server.browser();
+      const [first, second] = SHOP.vehicles;
+      const buy = vehicle => buyer('POST', '/api/garage/buy', { vehicle });
+      assert.equal((await buy(first.id)).status, 401);
+      const joined = await buyer('POST', '/api/signup', { username: 'buyer_1', nickname: '손님', password: 'race-day-7', privacy: PRIVACY, coins: first.price - 1, paints: { [first.id]: '#2376ff' } });
+      assert.deepEqual([joined.body.user.coins, joined.body.user.vehicles], [first.price - 1, ['kart']]);
+      assert.equal((await buy(first.id)).body.error, 'not_enough_coins');
+      await sql.query(`UPDATE ${DB_NAME}.users SET coins = ? WHERE username = 'buyer_1'`, [first.price + second.price + 7]);
+      for (const vehicle of [second.id, 'kart', 'tank', undefined]) assert.equal((await buy(vehicle)).body.error, 'not_next_vehicle');
+      // 동시에 눌러도 한 번만 산다.
+      const results = await Promise.all([buy(first.id), buy(first.id), buy(first.id)]);
+      assert.deepEqual(results.map(result => result.status).sort(), [200, 409, 409]);
+      const { user } = (await buy(second.id)).body;
+      assert.deepEqual([user.coins, user.vehicles, user.paints], [7, ['kart', first.id, second.id], { [first.id]: '#2376ff' }]);
+      assert.equal((await buyer('PUT', '/api/garage/vehicle', { vehicle: second.id })).body.user.selectedVehicle, second.id);
+      await buyer('POST', '/api/account/delete', { password: 'race-day-7' });
     });
 
     await t.test('requests from another site are refused', async () => {
@@ -348,7 +378,7 @@ test('기록은 검사를 통과한 것만 순위표에 오르고, 더 빠른 �
   const database = new Database(databaseConfig({ DB_HOST: TEST_DB_HOST, DB_PORT: TEST_DB_PORT, DB_USER: TEST_DB_USER, DB_PASSWORD: TEST_DB_PASSWORD, DB_NAME: name }));
   // 몇 분을 기다리지 않도록 시계를 손으로 돌린다.
   let clock = 1_000_000;
-  const accounts = new Accounts(database, { starters: ['kart'], allowOrigin: () => true, now: () => clock });
+  const accounts = new Accounts(database, { allowOrigin: () => true, now: () => clock });
   const http = createHttpServer((request, response) => void accounts.handle(request, response, new URL(request.url, 'http://localhost').pathname));
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
   const browser = () => {
@@ -378,6 +408,24 @@ test('기록은 검사를 통과한 것만 순위표에 오르고, 더 빠른 �
     assert.deepEqual([(await run(member, slow, 10_000)).status, (await run(member, { ...slow, totalMs: slow.totalMs - 9000 })).status, (await run(member, { ...slow, vehicle: 'constructor' })).status], [422, 422, 422]);
     assert.equal((await member('POST', '/api/records', { ticket: 'x', ...slow, splits: [] })).status, 409);
     assert.deepEqual((await guest('GET', `/api/records?course=${course}`)).body.top, []);
+
+    // 사지 않은 차로 달린 기록도 받지 않는다.
+    assert.equal((await run(member, { ...slow, vehicle: 'car' })).status, 422);
+
+    // 코인은 실제로 흐른 시간까지만 받고, 오래 쉬어도 한 번에 받는 양에는 한도가 있다.
+    const play = async (user, seconds) => { const { status, body } = await user('POST', '/api/play', { seconds }); return status === 200 ? body.coins : status; };
+    assert.equal(await play(guest, 30), 401);
+    for (const seconds of [0, -3, 1.5, '30']) assert.equal(await play(member, seconds), 400);
+    assert.equal(await play(member, 30), 30);
+    assert.equal(await play(member, 9999), SHOP.maxReportSeconds);
+    assert.equal(await play(member, 30), SHOP.maxReportSeconds);
+    clock += 29_990;
+    assert.equal(await play(member, 30), SHOP.maxReportSeconds + 29);
+    clock += 30_000;
+    assert.equal(await play(member, 30), SHOP.maxReportSeconds + 59);
+    clock += 10_000;
+    assert.equal((await Promise.all([play(member, 10), play(member, 10), play(member, 10)])).reduce((a, b) => Math.max(a, b)), SHOP.maxReportSeconds + 69);
+    assert.equal((await member('GET', '/api/me')).body.user.coins, SHOP.maxReportSeconds + 69);
 
     const first = await run(member, slow);
     assert.deepEqual([first.status, first.body.mine.rank, first.body.mine.totalMs], [200, 1, slow.totalMs]);

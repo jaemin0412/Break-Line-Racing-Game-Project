@@ -18,6 +18,7 @@ import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from
 import { readGhost, recordGhost, type Ghost } from './game/ghost'
 import { readDriverPreference, writeDriverPreference, type DriverId } from './game/drivers'
 import { readPaints, writePaints, type VehiclePaints } from './game/paint'
+import { buyVehicle, COINS_PER_SECOND, emptyWallet, MAX_REPORT_SECONDS, readWallet, REPORT_SECONDS, STARTER_VEHICLE, writeWallet, type Wallet } from './game/shop'
 import { readVehiclePreference, writeVehiclePreference, type VehicleId } from './game/vehicles'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
@@ -28,6 +29,8 @@ const PAINT_SAVE_DELAY_MS = 400
 /** A ping per second measures latency and keeps a quiet room's connection active. */
 const PING_INTERVAL_MS = 1000
 const MAX_LATENCY_MS = 1000
+/** 이보다 느리면(km/h) 멈춰 있는 것으로 보고 코인을 주지 않는다. */
+const COIN_MIN_SPEED = 5
 
 async function boot(): Promise<void> {
   const canvas = document.querySelector<HTMLCanvasElement>('#game')!
@@ -58,6 +61,16 @@ async function boot(): Promise<void> {
   let showResults: (() => void) | null = null
   /** 지금 주행의 서버 표. 완주했을 때 기록과 함께 낸다. */
   let runTicket: Promise<string | null> = Promise.resolve(null)
+  /** 아직 1초가 안 된 주행 시간. */
+  let playTime = 0
+  /** 회원이 달렸지만 서버가 아직 코인으로 바꾸지 않은 시간(초). */
+  let unpaidSeconds = 0
+  let paying = false
+  /** `unpaidSeconds`를 모은 회원. 비회원은 null. */
+  let coinOwner: string | null = null
+  /** 이번 경주에서 얻은 코인. */
+  let runCoins = 0
+  let wasRacing = false
   let lastSeq = -1
   let poseSeq = 0
   let lastPoseAt = 0
@@ -225,6 +238,28 @@ async function boot(): Promise<void> {
     game?.setPaints(next)
     ui.setPaints(next)
   }
+  /** 지금 쓸 수 있는 코인과 차량. 회원은 계정, 비회원은 이 브라우저의 것이다. */
+  const wallet = (): Wallet => {
+    const { user } = account.state
+    return user ? { coins: user.coins + unpaidSeconds * COINS_PER_SECOND, vehicles: user.vehicles } : readWallet()
+  }
+  const showWallet = () => {
+    const current = wallet()
+    ui.setWallet(current)
+    ui.setRunCoins(runCoins, current.coins)
+  }
+  /** 아직 사지 않은 차를 고른 상태라면 기본 차로 바꾼다. 경주 중에는 바꾸지 않는다. */
+  const keepOwnedVehicle = () => {
+    if (!active && !wallet().vehicles.includes(selectedVehicle)) applyVehicle(STARTER_VEHICLE)
+  }
+  const showAccount = () => {
+    const owner = account.state.user?.username ?? null
+    if (owner !== coinOwner) unpaidSeconds = 0
+    coinOwner = owner
+    ui.setAccount(account.state)
+    showWallet()
+    keepOwnedVehicle()
+  }
   // 저장 요청이 겹치면 늦게 도착한 옛 색이 남을 수 있어 차례로 보낸다.
   let garageSave: Promise<unknown> = Promise.resolve()
   const saveGarage = (send: () => Promise<AccountError | null>) => {
@@ -234,9 +269,69 @@ async function boot(): Promise<void> {
       if (account.state.user?.username !== owner) return
       const error = await send()
       if (!error) return
-      ui.setAccount(account.state)
+      showAccount()
       ui.toast(error.code === 'login_required' ? 'account.expired' : 'garage.saveFailed')
     })
+  }
+  /** 달린 시간을 서버에 알려 코인으로 바꾼다. 실패하면 남겨 두었다가 다음에 함께 보낸다. */
+  const sendPlay = () => {
+    const owner = account.state.user?.username
+    if (!owner || unpaidSeconds === 0 || paying) return
+    paying = true
+    garageSave = garageSave.then(async () => {
+      if (account.state.user?.username === owner) {
+        const seconds = Math.min(unpaidSeconds, MAX_REPORT_SECONDS)
+        const result = await account.addPlay(seconds)
+        if (result === 'ok' && account.state.user?.username === owner) unpaidSeconds -= seconds
+        if (result === 'login_required') {
+          showAccount()
+          ui.toast('account.expired')
+        }
+      }
+      paying = false
+      showWallet()
+    })
+  }
+  const countPlay = (seconds: number) => {
+    const racing = active && ui.screen === 'hud' && game!.racing
+    if (racing && game!.speedKmh >= COIN_MIN_SPEED) playTime += seconds
+    if (playTime >= 1) {
+      playTime -= 1
+      runCoins += COINS_PER_SECOND
+      if (account.state.user) {
+        unpaidSeconds += 1
+        if (unpaidSeconds % REPORT_SECONDS === 0) sendPlay()
+      } else {
+        const saved = readWallet()
+        writeWallet({ ...saved, coins: saved.coins + COINS_PER_SECOND })
+      }
+    }
+    // 완주하거나 멈추거나 나가면 남은 시간을 바로 정산한다.
+    if (wasRacing && !racing) {
+      sendPlay()
+      showWallet()
+    }
+    wasRacing = racing
+  }
+  const buy = async (id: VehicleId) => {
+    const owner = account.state.user?.username
+    if (owner) {
+      sendPlay()
+      let error: AccountError | null = { code: 'login_required' }
+      garageSave = garageSave.then(async () => { if (account.state.user?.username === owner) error = await account.buyVehicle(id) })
+      await garageSave
+      showAccount()
+      if (error) {
+        ui.toast(`account.error.${error.code}`)
+        return
+      }
+    } else {
+      const next = buyVehicle(readWallet(), id)
+      if (!next) return
+      writeWallet(next)
+      showWallet()
+    }
+    ui.toast('garage.bought', { name: i18n.t(`vehicle.${id}`) })
   }
   const cancelPaintSaves = () => {
     for (const timer of paintTimers.values()) window.clearTimeout(timer)
@@ -255,6 +350,7 @@ async function boot(): Promise<void> {
   const startSolo = (): boolean => {
     if (!game) return false
     showResults = null
+    runCoins = 0
     // 출발 버튼을 누른 입력이 코스 소개를 곧바로 건너뛰지 않게 한다.
     input.endFrame()
     connection.stop()
@@ -293,7 +389,7 @@ async function boot(): Promise<void> {
 
   /** 로그인 상태가 바뀌면 화면에 알리고, 회원이면 서버에 저장된 차로 바꾼다. */
   const syncAccount = () => {
-    ui.setAccount(account.state)
+    showAccount()
     syncRecords()
     if (!account.state.user) return
     applyPaints(account.state.user.paints)
@@ -310,7 +406,7 @@ async function boot(): Promise<void> {
   }
 
   const afterMember = (error: AccountError | null) => {
-    ui.setAccount(account.state)
+    showAccount()
     return error
   }
 
@@ -323,6 +419,7 @@ async function boot(): Promise<void> {
       applyVehicle(id)
       saveGarage(() => account.selectVehicle(id))
     },
+    buy,
     driver: id => {
       applyDriver(id)
       saveGarage(() => account.selectDriver(id))
@@ -336,12 +433,17 @@ async function boot(): Promise<void> {
         saveGarage(() => account.paintVehicle(id, paints[id] ?? null))
       }, PAINT_SAVE_DELAY_MS))
     },
-    signup: form => account.signup(form, selectedVehicle, paints, selectedDriver).then(afterAuth),
+    signup: async form => {
+      const error = await account.signup(form, selectedVehicle, paints, selectedDriver, readWallet())
+      // 계정으로 옮겼으므로 비운다. 남겨 두면 다른 계정을 만들 때 또 옮겨진다.
+      if (!error) writeWallet(emptyWallet())
+      return afterAuth(error)
+    },
     login: (username, password) => account.login(username, password).then(afterAuth),
     logout: () => {
       cancelPaintSaves()
       void account.logout().then(error => {
-        ui.setAccount(account.state)
+        showAccount()
         syncRecords()
         ui.toast(error ? 'account.error.unavailable' : 'account.loggedOut')
       })
@@ -353,7 +455,7 @@ async function boot(): Promise<void> {
     deleteAccount: async password => {
       cancelPaintSaves()
       const error = await account.deleteAccount(password)
-      ui.setAccount(account.state)
+      showAccount()
       if (!error) syncRecords()
       if (!error) ui.toast('member.deleted')
       return error
@@ -410,6 +512,7 @@ async function boot(): Promise<void> {
       welcomed = false
       showResults = null
       game?.leave()
+      keepOwnedVehicle()
       audio.stopEngine()
       ui.show('title')
     },
@@ -424,7 +527,7 @@ async function boot(): Promise<void> {
       applySettings(save.data)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
-  }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints, selectedDriver)
+  }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints, selectedDriver, wallet())
   ui.show('boot')
   ui.setRoom(room)
   applySettings(save.data)
@@ -448,7 +551,10 @@ async function boot(): Promise<void> {
   const renderer = new Renderer(canvas, save.data.quality)
   game = new Game(renderer, audio, {
     event: (kind, state) => {
-      if (kind === 'start') ui.go()
+      if (kind === 'start') {
+        runCoins = 0
+        ui.go()
+      }
       if (kind === 'race' && active && state.phase === 'finished') ui.show('hud')
     },
     contact: (round, target) => { connection.send(JSON.stringify({ type: 'contact', marker: BUILD, room, round, target })) },
@@ -505,6 +611,8 @@ async function boot(): Promise<void> {
     if (active && ui.screen !== 'results' && ui.screen !== 'replay') event.preventDefault()
   })
 
+  window.addEventListener('pagehide', sendPlay)
+
   let stepped = false
   const loop = new GameLoop({
     begin: () => {
@@ -518,6 +626,7 @@ async function boot(): Promise<void> {
       g.setTimeAttackPaused(active && (ui.screen !== 'hud' || ui.needsRotation))
       g.setInput(driving())
       g.step(dt)
+      countPlay(dt)
     },
     render: (alpha, frameSeconds) => {
       if (g.cinematic && ui.screen === 'hud' && (g.cinematic === 'intro' ? input.anyPressed : input.pressed('confirm') || input.pressed('pause') || input.pointerPressed)) {
@@ -583,7 +692,7 @@ async function boot(): Promise<void> {
   // 회원 서버를 기다리지 않고 시작한다. 그 사이 경주에 들어갔다면 타고 있는 차는 바꾸지 않는다.
   void account.refresh().then(() => {
     if (active) {
-      ui.setAccount(account.state)
+      showAccount()
       syncRecords()
       sendName()
     }

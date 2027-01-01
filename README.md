@@ -50,6 +50,10 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 꺼지고 비회원으로 그대로 플레이할 수 있습니다. 이메일 등록과 비밀번호 찾기는 메일 발송 설정(`server/.env`의 `SMTP_*`)이
 있을 때 켜지고, 탈퇴는 화면 오른쪽 위의 닉네임을 누르면 나오는 내 계정에서 합니다.
 
+기본 카트만 처음부터 쓸 수 있고, 나머지 차량은 달린 시간으로 얻은 코인으로 차례대로 구입합니다. 순서, 가격, 적립 속도는
+`shared/shop.json`에 있고 서버와 클라이언트가 함께 씁니다. 출발한 뒤 움직이는 동안만 세며 메뉴를 열거나 멈춰 있으면 세지
+않습니다. 비회원의 코인과 차량은 브라우저에 저장되고, 회원가입하면 계정으로 한 번 옮겨집니다.
+
 1. MySQL 8을 켜고 `server/.env.example`을 `server/.env`로 복사해 `DB_USER`, `DB_PASSWORD`를 채웁니다.
 2. `pnpm dev:server`를 켭니다. 데이터베이스와 테이블은 처음 켤 때 자동으로 만들어집니다.
    `"status":"accounts-ready"`가 출력되면 연결된 것입니다.
@@ -96,6 +100,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | `src/game/remoteCar.ts` | 상대 차량 지연 투영·오프셋 페이드·요 스무딩 |
 | `src/game/carView.ts`, `world.ts` | 절차적 차량, 도로·가드레일·출발 게이트·환경 |
 | `src/game/camera.ts` | 추적 카메라, 타이틀 궤도, 충돌 흔들림 |
+| `shared/shop.json`, `src/game/shop.ts` | 차량 구입 순서와 가격, 비회원 지갑 |
 | `src/game/garage.ts`, `src/ui/garagePanel.ts` | 차고의 3D 전시대와 차량 선택 화면 |
 | `src/net/account.ts`, `src/ui/accountPanel.ts` | 회원 API 호출, 회원가입·로그인·비밀번호 찾기 화면 |
 | `src/ui/memberPanel.ts`, `src/ui/privacyPanel.ts` | 내 계정(이메일, 탈퇴)과 개인정보 안내 화면 |
