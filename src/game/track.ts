@@ -35,6 +35,9 @@ export type TrackShortcutData = {
   width?: number
   /** Raised centre span for a grade-separated overpass, returning smoothly to both joins. */
   bridgeLift?: number
+  /** 점프대의 높이와 끊긴 틈의 길이(m). 틈이 있으면 입구가 오르막이 되고, 부스터를 켠 차만 건널 수 있다. */
+  jumpRise?: number
+  jumpGap?: number
   /** Side of the main road used by both fork/merge aprons; defaults from the route direction. */
   joinSide?: -1 | 1
   /** Interior world-space control points; endpoints and tangent handles come from the main route. */
@@ -79,14 +82,20 @@ export type TrackSample = {
   lift?: number
 }
 
-export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number; joinSide: -1 | 1; joinOffset: number; fromS: number; toS: number; clearFrom: number; clearTo: number }
+export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number; joinSide: -1 | 1; joinOffset: number; fromS: number; toS: number; clearFrom: number; clearTo: number; /** 점프대 끝과 착지대 시작. */ jump: { takeoffS: number; landS: number } | null }
 
-export const DEFAULT_TRACK = trackJson as TrackData
+export const DEFAULT_TRACK = trackJson as unknown as TrackData
 
 const SAMPLES_PER_SEGMENT = 48
 /** 지름길이 본선에 붙는 끝의 반폭. 바깥 가장자리를 본선 가장자리에 맞추고 여기서부터 넓어진다. */
 const JOIN_HALF_WIDTH = 2.6
 const JOIN_TAPER = 26
+/** 점프대 오르막과 착지대 내리막의 길이, 착지대가 점프대보다 낮은 높이(m). */
+const JUMP_RAMP = 36
+const JUMP_LANDING = 32
+const JUMP_STEP_DOWN = 1.6
+/** 점프 지름길을 건너지 못했을 때 본선으로 돌아오는 자리. 갈림목에서 이만큼 앞(m). */
+const JUMP_RETRY = 12
 /** 두 도로의 높이 차이가 이보다 작으면 한 노면으로 이어진 것으로 본다. */
 const LEVEL_GAP = 1.5
 /** 본선 가장자리에서 이 거리까지 지름길 노면을 본선 높이에 맞춰 이어 붙인다. */
@@ -440,6 +449,21 @@ export class Track {
     return Math.hypot(x - point.x, z - point.z)
   }
 
+  /** 점프대 끝과 착지대 사이의 끊긴 틈 위인지. 길의 높이는 부스터로 날아가는 차의 높이다. */
+  gapAt(near: Pick<TrackNearest, 'pathId' | 'pathS'>): TrackShortcut | null {
+    if (near.pathId === this.id) return null
+    const route = this.shortcuts.find(shortcut => shortcut.id === near.pathId)
+    return route?.jump && near.pathS > route.jump.takeoffS && near.pathS < route.jump.landS ? route : null
+  }
+
+  /** 트랙으로 복귀할 자리. 점프 지름길에서 아직 틈을 건너지 못했으면 본선의 갈림목 앞이다. */
+  respawnAt(near: TrackNearest): { x: number; z: number; tx: number; tz: number; pathId: string } {
+    const route = this.shortcuts.find(shortcut => shortcut.id === near.pathId)
+    if (!route?.jump || near.pathS >= route.jump.landS) return { x: near.cx, z: near.cz, tx: near.tx, tz: near.tz, pathId: near.pathId }
+    const { x, z, yaw } = this.pointAt(route.fromS - JUMP_RETRY, 0)
+    return { x, z, tx: Math.sin(yaw), tz: Math.cos(yaw), pathId: this.id }
+  }
+
   private buildShortcut(shortcut: TrackShortcutData): TrackShortcut {
     const { id, name, fromCheckpoint, toCheckpoint, points } = shortcut
     const handle = shortcut.handle ?? 12
@@ -449,12 +473,15 @@ export class Track {
     const spacing = this.length / this.checkpoints
     const width = shortcut.width ?? this.width * 0.78
     const bridgeLift = shortcut.bridgeLift ?? 0
+    const jumpRise = shortcut.jumpRise ?? 5
+    const jumpGap = shortcut.jumpGap ?? 0
     if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
       || !Number.isInteger(toCheckpoint) || toCheckpoint < 0 || toCheckpoint >= this.checkpoints || toCheckpoint === fromCheckpoint || points.length > 4
       || [handle, exitHandle].some(value => !Number.isFinite(value) || value < 0 || value > 110)
       || [fromOffset, toOffset].some(offset => !Number.isFinite(offset) || Math.abs(offset) > spacing)
       || !Number.isFinite(width) || width < 6 || width > this.width
       || !Number.isFinite(bridgeLift) || bridgeLift < 0 || bridgeLift > 18
+      || [jumpRise, jumpGap].some(value => !Number.isFinite(value) || value < 0) || jumpRise > 10 || jumpGap > 60
       || (shortcut.joinSide !== undefined && shortcut.joinSide !== -1 && shortcut.joinSide !== 1)
       || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
       throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
@@ -530,11 +557,31 @@ export class Track {
         sample.y += sample.lift
       }
     }
+    let jump: TrackShortcut['jump'] = null
+    if (jumpGap > 0) {
+      const takeoffS = enterS + JUMP_RAMP
+      const landS = takeoffS + jumpGap
+      if (landS + JUMP_LANDING > leaveS) throw new Error(`Shortcut ${id} on track ${this.id} is ${Math.ceil(landS + JUMP_LANDING - leaveS)} m too short to jump`)
+      jump = { takeoffS, landS }
+      // 오르막은 완만하게 시작해 끝까지 같은 경사로 오르고, 그 경사로 떠올라 조금 낮은 착지대에 내려앉는다.
+      const lipGrade = jumpRise * 1.25 / JUMP_RAMP
+      const landing = jumpRise - JUMP_STEP_DOWN
+      const fall = (jumpRise + lipGrade * jumpGap - landing) / jumpGap ** 2
+      for (const sample of samples) {
+        const climb = (sample.s - enterS) / JUMP_RAMP
+        const air = sample.s - takeoffS
+        sample.lift = climb <= 0 ? 0
+          : climb <= 1 ? jumpRise * 1.25 * (climb < 0.4 ? climb * climb / 0.8 : climb - 0.2)
+            : sample.s < landS ? jumpRise + lipGrade * air - fall * air * air
+              : landing * (1 - smoothstep((sample.s - landS) / JUMP_LANDING))
+        sample.y += sample.lift
+      }
+    }
     for (let i = 0; i < samples.length; i += 1) {
       const previous = samples[Math.max(0, i - 1)]
       const next = samples[Math.min(samples.length - 1, i + 1)]
       samples[i].grade = (next.y - previous.y) / Math.max(1e-6, next.s - previous.s)
     }
-    return { ...shortcut, width, samples, length: samples[samples.length - 1].s, joinSide, joinOffset, fromS, toS, clearFrom: enterS, clearTo: leaveS }
+    return { ...shortcut, width, samples, length: samples[samples.length - 1].s, joinSide, joinOffset, fromS, toS, clearFrom: enterS, clearTo: leaveS, jump }
   }
 }

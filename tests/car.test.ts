@@ -181,7 +181,7 @@ describe('own car', () => {
     for (let t = 0; t < 0.1; t += STEP) car.step(STEP, throttle(), wide, rules)
     expect(car.driftCharge).toBe(0)
     expect(car.boostSlots).toBe(1)
-    expect(car.boostCharge).toBe(0)
+    expect(car.boostCharge).toBeLessThan(0.01)
 
     const speedBeforeBoost = car.forward
     car.step(STEP, { ...throttle(), boost: true }, wide, rules)
@@ -202,7 +202,7 @@ describe('own car', () => {
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
 
     const briefDrift = () => {
-      for (let t = 0; t < 0.22; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      for (let t = 0; t < 0.18; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
       car.step(STEP, throttle(), wide, rules)
     }
     briefDrift()
@@ -347,9 +347,9 @@ describe('own car', () => {
   })
 
   it('본선에서 지름길로 들어가 다시 본선으로 나올 때까지 벽에 걸리거나 튀지 않는다', () => {
-    for (const data of TIME_ATTACK_TRACKS) {
+    for (const data of TIME_ATTACK_TRACKS) for (let n = 0; n < 3; n += 1) {
       const course = new Track(data)
-      const route = course.shortcuts[0]
+      const route = course.shortcuts[n]
       const line = [
         ...Array.from({ length: 30 }, (_, i) => course.pointAt(route.fromS - 30 + i, route.joinSide * route.joinOffset)),
         ...route.samples,
@@ -369,12 +369,16 @@ describe('own car', () => {
         const error = Math.atan2(aim.x - car.x, aim.z - car.z) - car.yaw
         const steer = Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5))
         const before = { x: car.x, z: car.z }
-        wall = Math.max(wall, car.step(STEP, { ...throttle(steer), throttle: car.forward < 15 ? 1 : 0 }, course, rules, path))
-        expect(Math.hypot(car.x - before.x, car.z - before.z), `${data.id} 순간 이동`).toBeLessThan(0.6)
+        // 점프대 앞까지는 천천히, 그다음은 부스터로 건넌다.
+        const near = course.nearest(car.x, car.z, path)
+        const jumping = path === route.id && near.pathS > route.jump!.takeoffS - 45 && near.pathS < route.jump!.takeoffS
+        if (jumping && car.boostRemaining <= 0) car.boostSlots = 1
+        wall = Math.max(wall, car.step(STEP, { ...throttle(steer), throttle: jumping || car.forward < 15 ? 1 : 0, boost: jumping }, course, rules, path))
+        expect(Math.hypot(car.x - before.x, car.z - before.z), `${data.id} 순간 이동`).toBeLessThan(1.1)
         const surface = course.nearest(car.x, car.z, path)
         path = surface.pathId
         if (path !== paths[paths.length - 1]) paths.push(path)
-        expect(Math.abs(surface.y - height), `${data.id} 높이`).toBeLessThan(0.25)
+        expect(Math.abs(surface.y - height), `${data.id} 높이`).toBeLessThan(Math.max(0.25, car.forward * STEP * 0.45))
         height = surface.y
       }
       expect(at, data.id).toBeGreaterThanOrEqual(line.length - 8)

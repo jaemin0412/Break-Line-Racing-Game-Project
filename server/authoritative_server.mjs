@@ -401,7 +401,7 @@ class Room {
     if (!run) return;
     const { route, s } = run;
     const done = (state.cp - route.fromCheckpoint + CHECKPOINT_COUNT) % CHECKPOINT_COUNT;
-    const passed = state.route ? s >= route.length - CHECKPOINT_REACH - 3 : s > route.length * 0.6;
+    const passed = state.route ? s >= route.length - CHECKPOINT_REACH - 3 : s > Math.max(route.length * 0.6, route.landS);
     if (!passed || done >= route.toCheckpoint - route.fromCheckpoint) return;
     // 지름길은 결승선을 건너지 않으므로 랩은 그대로다.
     state.cp = route.toCheckpoint;

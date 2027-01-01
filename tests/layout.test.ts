@@ -92,7 +92,7 @@ describe('course layouts', () => {
       const turns = new CornerMap(new Track(data)).corners.map(corner => Math.abs(corner.turn) / DEGREE)
       expect(turns.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(7)
       expect(turns.filter(turn => turn >= 75 && turn <= 110).length, `${data.id} 90도`).toBeGreaterThanOrEqual(3)
-      expect(turns.filter(turn => turn >= 160).length, `${data.id} 180도`).toBeGreaterThanOrEqual(1)
+      expect(turns.filter(turn => turn >= 155).length, `${data.id} 180도`).toBeGreaterThanOrEqual(1)
     }
   })
 

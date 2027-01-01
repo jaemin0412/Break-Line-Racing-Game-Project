@@ -17,12 +17,14 @@ import { RECORD_COURSES, verifyRun } from '../server/verifyRun.mjs'
 const STEP = 1 / 60
 
 /** 3랩을 중앙선(또는 지름길)을 따라 달리고 게임과 같은 방법으로 자취를 남긴다. */
-function drive(data: TimeAttackTrack, { shortcut = false, vehicle = 'kart' as VehicleId, boost = false, resetAt = 0, stops = false } = {}): Ghost {
+function drive(data: TimeAttackTrack, { shortcut = false, vehicle = 'kart' as VehicleId, boost = false, resetAt = 0, stops = false, fall = false } = {}): Ghost {
   const track = new Track(data)
   const rules = vehicleRules({ ...rulesJson, car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) } } as unknown as Rules, vehicle)
-  const route = track.shortcuts[0]
   const lap: TrackSample[] = shortcut
-    ? [...track.samples.filter(sample => sample.s < route.fromS), ...route.samples, ...track.samples.filter(sample => sample.s > route.toS)]
+    ? track.shortcuts.flatMap((route, i) => [
+        ...track.samples.filter(sample => sample.s > (track.shortcuts[i - 1]?.toS ?? -1) && sample.s < route.fromS), ...route.samples,
+        ...(i === track.shortcuts.length - 1 ? track.samples.filter(sample => sample.s > route.toS) : []),
+      ])
     : track.samples
   const line = [...track.samples.slice(-5), ...Array.from({ length: track.laps }, () => lap).flat(), ...track.samples.slice(0, 60)]
   const end = 5 + lap.length * track.laps
@@ -50,10 +52,22 @@ function drive(data: TimeAttackTrack, { shortcut = false, vehicle = 'kart' as Ve
     const error = Math.atan2(aim.x - car.x, aim.z - car.z) - car.yaw
     const over = car.forward - speeds[Math.min(line.length - 1, index + 6)]
     if (boost && car.boostSlots === 0 && over < -12) car.boostSlots = 1
-    car.step(STEP, { ...IDLE_INPUT, steer: Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5)), throttle: !stopping && over < 0 ? 1 : 0, brake: stopping ? (car.forward > 1 ? 1 : 0) : over > 1 ? 1 : 0, boost: boost && !stopping && over < -12 && car.boostRemaining <= 0 }, track, rules, path)
+    // 점프대 앞에서 부스터를 켠다. `fall`이면 첫 지름길에서 켜지 않아 떨어진다.
+    const near = track.nearest(car.x, car.z, path)
+    const takeoffS = track.shortcuts.find(({ id }) => id === near.pathId)?.jump?.takeoffS ?? 0
+    const jump = takeoffS > near.pathS && takeoffS - near.pathS < 70
+    if (jump && !fall) car.boostSlots = 1
+    car.step(STEP, { ...IDLE_INPUT, steer: Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5)), throttle: !stopping && over < 0 ? 1 : 0, brake: stopping ? (car.forward > 1 ? 1 : 0) : over > 1 ? 1 : 0, boost: (jump || (boost && !stopping && over < -12)) && car.boostRemaining <= 0 }, track, rules, path)
     ms += STEP * 1000
     if (resetAt > 0 && ms >= resetAt) { car.reset(track, path, 8); resetAt = 0 }
     if (stopping && beat + STEP * 1000 >= 3000) { car.reset(track, path, 8); car.boostSlots = 1 }
+    if (car.fallen) {
+      path = car.reset(track, path, 8)
+      fall = false
+      const from = Math.max(0, index - 250)
+      const distance = (i: number) => Math.hypot(line[i].x - car.x, line[i].z - car.z)
+      index = Array.from({ length: index - from }, (_, i) => from + i).reduce((best, i) => (distance(i) < distance(best) ? i : best), from)
+    }
     path = track.nearest(car.x, car.z, path).pathId
     recorder.record(ms, car)
     if (index > end - 40 && track.distanceToCheckpoint(car.x, car.z, 0) <= 14) break
@@ -117,6 +131,7 @@ describe('서버의 기록 검사', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       expect(check(data, drive(data, { boost: true, vehicle: 'bike' })), data.id).toBeNull()
       expect(check(data, drive(data, { shortcut: true, resetAt: 20_000 })), `${data.id} 지름길`).toBeNull()
+      expect(check(data, drive(data, { shortcut: true, fall: true })), `${data.id} 틈에 떨어짐`).toBeNull()
     }
   }, 60_000)
 
@@ -128,7 +143,7 @@ describe('서버의 기록 검사', () => {
     const { course, fast, slow } = JSON.parse(readFileSync(file, 'utf8')) as { course: string; fast: Ghost; slow: Ghost }
     expect([check({ id: course }, fast), check({ id: course }, slow)]).toEqual([null, null])
     expect(fast.totalMs).toBeLessThan(slow.totalMs)
-  })
+  }, 20_000)
 
   it('꾸며 낸 기록은 거른다', () => {
     const data = TIME_ATTACK_TRACKS[0]

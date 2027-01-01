@@ -1173,5 +1173,6 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .hud-standings[data-ranked='true'] .hud-driver small { min-width: 30px; font-size: 10px; }
 }
 .hud-arcade-pop[data-tone='redrift'] { color: #ff6b16; font-size: clamp(22px, 3.6vw, 36px); text-shadow: 0 2px 6px #000; }
+.hud-arcade-pop[data-tone='jump'] { color: #ff8a3c; font-size: clamp(19px, 3vw, 31px); text-shadow: 0 2px 6px #000; }
 .hud-arcade-pop[data-tone='instant'] { color: #ffd84a; font-size: clamp(17px, 2.7vw, 27px); letter-spacing: .04em; text-shadow: 0 2px 6px #000; }
 .hud-arcade-pop[data-tone='cut'] { color: #7fe9ff; font-size: clamp(20px, 3.2vw, 32px); text-shadow: 0 2px 6px #000; }

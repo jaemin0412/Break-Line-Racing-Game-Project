@@ -152,8 +152,12 @@ export class Terrain {
     const roads: { x: number; z: number; y: number; tx: number; tz: number; grade: number; half: number; raised: boolean }[] = []
     for (const s of track.samples) roads.push({ x: s.x, z: s.z, y: s.y, tx: s.tx, tz: s.tz, grade: s.grade, half: track.halfWidth, raised: false })
     for (const route of track.shortcuts) {
-      for (const s of route.samples) {
-        roads.push({ x: s.x, z: s.z, y: s.y, tx: s.tx, tz: s.tz, grade: s.grade, half: s.half ?? route.width / 2, raised: (s.lift ?? 0) > 0.4 })
+      // 점프대는 땅에서 솟은 것이므로 지면은 솟기 전의 길을 따라가고, 틈 아래로 그대로 지나간다.
+      const base = (i: number) => route.samples[i].y - (route.samples[i].lift ?? 0)
+      for (const [i, s] of route.samples.entries()) {
+        const ramp = route.jump !== null && (s.lift ?? 0) > 0
+        const grade = ramp ? (base(i + 1) - base(i - 1)) / (route.samples[i + 1].s - route.samples[i - 1].s) : s.grade
+        roads.push({ x: s.x, z: s.z, y: ramp ? base(i) : s.y, tx: s.tx, tz: s.tz, grade, half: s.half ?? route.width / 2, raised: !ramp && (s.lift ?? 0) > 0.4 })
       }
     }
     let minX = Infinity

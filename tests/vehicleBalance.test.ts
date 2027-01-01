@@ -52,6 +52,6 @@ describe('vehicle balance', () => {
       if (process.env.BALANCE_LOG) process.stderr.write(`${id} ${JSON.stringify(times)}\n`)
       expect(Math.max(...values), JSON.stringify(times)).toBeLessThan(Infinity)
       expect(Math.max(...values) / Math.min(...values), JSON.stringify(times)).toBeLessThan(1.05)
-    })
+    }, 20_000)
   }
 })

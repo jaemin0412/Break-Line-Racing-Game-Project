@@ -12,7 +12,7 @@ const rules = { ...vehicleRules(rulesJson as unknown as Rules, 'kart'), maxSpeed
 const gas: CarInput = { ...IDLE_INPUT, throttle: 1 }
 
 /** 힘만 보려고 벽과 경사가 없는 평지를 달린다. */
-const open = { id: 'open', nearest: () => ({ grade: 0, lateral: 0, halfWidth: 1e6 }) } as unknown as Track
+const open = { id: 'open', nearest: () => ({ grade: 0, lateral: 0, halfWidth: 1e6 }), gapAt: () => null } as unknown as Track
 function carAt(speed: number): OwnCar {
   const car = new OwnCar()
   car.place(0, 0, 0)
@@ -211,5 +211,65 @@ describe('ending and chaining drifts', () => {
     drift(car, -1, 0.25)
     expect(car.driftStrength).toBe(0.25)
     expect(car.redriftSeconds).toBe(0)
+  })
+})
+
+describe('톡톡이와 숏드리프트', () => {
+  const press = (steer: number, handbrake = false, strength = handbrake ? 1 : 0): CarInput => ({ ...gas, steer, steerIntent: steer, handbrake, handbrakeStrength: strength })
+  const deep = () => {
+    const car = carAt(45)
+    run(car, 0.7, press(1, true))
+    return car
+  }
+
+  it('놓은 뒤 같은 방향키를 톡톡 치면 더 끌리며 게이지가 찬다', () => {
+    const plain = deep()
+    const tapped = deep()
+    for (let i = 0; i < 3; i += 1) {
+      run(plain, 0.2, press(0))
+      run(tapped, 0.08, press(0))
+      run(tapped, 0.12, press(1))
+    }
+    expect(tapped.technique.id).toBe('tap')
+    expect(tapped.drifting).toBe(false)
+    expect(Math.abs(tapped.lateral)).toBeGreaterThan(Math.abs(plain.lateral) + 3)
+    expect(tapped.boostSlots + tapped.boostCharge).toBeGreaterThan(plain.boostSlots + plain.boostCharge + 0.1)
+  })
+
+  it('계속 쳐도 점점 얕아져 끝나고, 반대로 꺾으면 바로 멎는다', () => {
+    const car = deep()
+    for (let i = 0; i < 20; i += 1) { run(car, 0.06, press(0)); run(car, 0.08, press(1)) }
+    expect(car.driftStrength).toBe(0)
+    const cut = deep()
+    run(cut, 0.06, press(0)); run(cut, 0.06, press(1))
+    expect(cut.driftStrength).toBeGreaterThan(0)
+    run(cut, 0.06, press(-1))
+    expect(cut.driftStrength).toBe(0)
+  })
+
+  it('방향키를 그대로 누르고 있으면 톡톡이가 걸리지 않는다', () => {
+    const car = deep()
+    run(car, 0.1, press(1))
+    expect(car.driftStrength).toBe(0)
+  })
+
+  it('Shift를 짧게 누르면 속도를 거의 잃지 않고 그쪽으로 자리를 옮긴다', () => {
+    const shifted = carAt(45)
+    const steered = carAt(45)
+    run(shifted, 0.1, press(1, true, 0.3)); run(shifted, 0.5, press(0))
+    run(steered, 0.1, press(1)); run(steered, 0.5, press(0))
+    expect(shifted.technique.id).toBe('short')
+    expect(Math.abs(shifted.x)).toBeGreaterThan(Math.abs(steered.x) * 1.5)
+    expect(shifted.forward).toBeGreaterThan(steered.forward - 1)
+    expect(Math.abs(shifted.lateral)).toBeLessThan(1)
+  })
+
+  it('드리프트를 하지 않아도 달리면 게이지가 조금씩 차고, 서 있으면 차지 않는다', () => {
+    const car = carAt(45)
+    run(car, 10)
+    expect(car.boostCharge).toBeCloseTo(0.4, 1)
+    const parked = carAt(0)
+    run(parked, 10, IDLE_INPUT)
+    expect(parked.boostCharge).toBe(0)
   })
 })

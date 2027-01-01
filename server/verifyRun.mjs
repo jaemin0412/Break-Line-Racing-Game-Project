@@ -89,6 +89,9 @@ export function verifyRun(course, vehicle, totalMs, path) {
   const { samples } = course.sampled;
   const main = points.map(point => nearestMain(course.sampled, point.x, point.z));
   const onMain = i => main[i].distance <= course.half + GUARDRAIL + 0.8;
+  // 점프 지름길의 틈에 떨어지면 갈림목 앞으로 돌아온다.
+  const retried = (from, to) => course.shortcuts.some(route => route.landS > 0 && Math.hypot(to.x - route.retry[0], to.z - route.retry[1]) <= 3
+    && (near => near.distance <= near.half + GUARDRAIL + 0.8 && near.s < route.landS + 1)(nearestShortcut(route, from.x, from.z)));
   let resets = 0;
   let sinceReset = 0;
   // 정지한 상태에서 출발한다.
@@ -102,7 +105,7 @@ export function verifyRun(course, vehicle, totalMs, path) {
       const along = Math.abs(main[i].index - main[i - 1].index);
       const sideways = Math.min(along, samples.length - along) <= top * seconds + 3 && moved <= course.half * 2 + GUARDRAIL + top * seconds;
       resets += 1;
-      if (!sideways || resets > MAX_RESETS) return 'speed';
+      if ((!sideways && !retried(points[i - 1], points[i])) || resets > MAX_RESETS) return 'speed';
       sinceReset = 0;
       speeds.push(0);
       continue;
@@ -134,7 +137,7 @@ export function verifyRun(course, vehicle, totalMs, path) {
       const current = passed > 0 ? (passed - 1) % count : count - 1;
       const span = (route.toCheckpoint - route.fromCheckpoint + count) % count;
       const done = (current - route.fromCheckpoint + count) % count;
-      if (done < span && travelled > route.length * 0.6) {
+      if (done < span && travelled > Math.max(route.length * 0.6, route.landS)) {
         passed += span - done;
         travelled = 0;
       }
