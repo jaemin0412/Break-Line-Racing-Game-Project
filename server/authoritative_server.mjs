@@ -542,12 +542,31 @@ function originAllowed(request) {
 const database = new Database(databaseConfig());
 const accounts = new Accounts(database, { mailer: createMailer(), operator: { name: process.env.OPERATOR_NAME, contact: process.env.OPERATOR_CONTACT }, starters: [...VEHICLE_IDS], allowOrigin: originAllowed, trustProxy: process.env.TRUST_PROXY === '1', secureCookie: process.env.COOKIE_SECURE === '1' });
 
+// 바탕화면 아이콘(scripts/desktop/launch.mjs)으로 켰을 때만 쓴다. 게임 창이 모두 닫히면 서버도 끈다.
+const LOCAL_SESSION = process.env.LOCAL_SESSION === '1';
+const LOCAL_IDLE_MS = timing('LOCAL_IDLE_MS', 20_000, 100, 600_000);
+const localSessions = new Set();
+let localIdleTimer;
+function armLocalExit(delay = LOCAL_IDLE_MS) {
+  clearTimeout(localIdleTimer);
+  // 새로고침으로 잠깐 끊긴 것과 구분하려고 기다린다.
+  if (LOCAL_SESSION && localSessions.size === 0) localIdleTimer = setTimeout(() => process.emit('SIGTERM'), delay);
+}
+
 const httpServer = createServer(async (request, response) => {
   try {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
     if (url.pathname === '/healthz') {
       response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       response.end(JSON.stringify({ ok: true, marker: MARKER, rooms: rooms.size, uptime: process.uptime() }));
+      return;
+    }
+    if (LOCAL_SESSION && url.pathname === '/local/session') {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      response.write('retry: 1000\n\n');
+      localSessions.add(response);
+      clearTimeout(localIdleTimer);
+      response.on('close', () => { localSessions.delete(response); armLocalExit(); });
       return;
     }
     if (url.pathname.startsWith('/api/')) { await accounts.handle(request, response, url.pathname); return; }
@@ -638,6 +657,8 @@ setInterval(() => {
 httpServer.listen(PORT, HOST, () => {
   console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, courses: [...COURSES.keys()], staticRoot: STATIC_ROOT }));
   void database.open();
+  // 처음에는 브라우저가 켜지는 시간을 넉넉히 준다.
+  armLocalExit(LOCAL_IDLE_MS * 3);
 });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   for (const room of rooms.values()) {
