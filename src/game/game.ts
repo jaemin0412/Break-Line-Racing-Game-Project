@@ -393,6 +393,10 @@ export class Game {
   get stuck(): boolean { return this.ownsLiveCar() && this.stuckDetector.active }
   /** 풀리자마자 드리프트를 다시 건 직후(투드립). */
   get redrift(): boolean { return this.own.drifting && this.own.redriftSeconds > 0 }
+  /** 드리프트가 풀린 직후 반대로 꺾어 빨리 빠져나왔다(커팅). */
+  get cut(): boolean { return this.own.cutSeconds > 0 }
+  /** 지금 가속 키를 다시 누르면 순간 부스터가 나간다. */
+  get instantReady(): boolean { return this.ownsLiveCar() && this.own.instantReady }
   get turbo(): boolean { return this.own.turboRemaining > 0 }
   /** 앞차의 바람길을 타는 정도(0~1). */
   get draft(): number { return this.ownsLiveCar() ? this.own.draft : 0 }
@@ -1182,7 +1186,7 @@ export class Game {
     return !shot && own.boosting && !this.reducedMotion ? 1 : 0
   }
 
-  /** 부스터나 미니 터보로 불꽃을 뿜는 중인지. */
+  /** 부스터나 순간 부스터로 불꽃을 뿜는 중인지. */
   private get surging(): boolean {
     return this.own.boostRemaining > 0 || this.own.turboRemaining > 0
   }

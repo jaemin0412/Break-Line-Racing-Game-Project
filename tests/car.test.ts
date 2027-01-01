@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import rulesJson from '../shared/rules.json'
 import { DEFAULT_TRACK, GUARDRAIL_OFFSET, Track } from '../src/game/track'
-import { IDLE_INPUT, OwnCar, speedKmh, type CarInput } from '../src/game/localCar'
+import { BOOST_DURATION, IDLE_INPUT, OwnCar, speedKmh, type CarInput } from '../src/game/localCar'
 import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 
 const track = new Track(DEFAULT_TRACK)
@@ -187,14 +187,14 @@ describe('own car', () => {
     car.step(STEP, { ...throttle(), boost: true }, wide, rules)
     const remaining = car.boostRemaining
     expect(car.boostSlots).toBe(0)
-    expect(remaining).toBeCloseTo(2 - STEP, 5)
+    expect(remaining).toBeCloseTo(BOOST_DURATION - STEP, 5)
     for (let t = 0; t < 0.3; t += STEP) car.step(STEP, { ...throttle(), boost: true }, wide, rules)
     expect(car.boostRemaining).toBeLessThan(remaining)
     expect(car.boostRemaining).toBeGreaterThan(0)
     expect(car.forward).toBeGreaterThan(speedBeforeBoost + 3)
   })
 
-  it('accumulates brief drifts into at most three boost slots', () => {
+  it('accumulates brief drifts into at most two boost slots', () => {
     const wide = wideTrack()
     const car = new OwnCar()
     const start = wide.pointAt(0, 0)
@@ -222,14 +222,14 @@ describe('own car', () => {
     }
     fullDrift()
     fullDrift()
-    expect(car.boostSlots).toBe(3)
+    expect(car.boostSlots).toBe(2)
     expect(car.boostCharge).toBe(0)
     fullDrift()
-    expect(car.boostSlots).toBe(3)
+    expect(car.boostSlots).toBe(2)
     expect(car.boostCharge).toBe(0)
   })
 
-  it('spends one slot for two seconds per fresh boost press without auto-spending the next', () => {
+  it('spends one slot per fresh boost press without auto-spending the next', () => {
     const wide = wideTrack()
     const car = new OwnCar()
     const start = wide.pointAt(0, 0)
@@ -246,15 +246,15 @@ describe('own car', () => {
     const boost = { ...throttle(), boost: true }
     car.step(STEP, boost, wide, rules)
     expect(car.boostSlots).toBe(1)
-    expect(car.boostRemaining).toBeCloseTo(2 - STEP, 5)
-    for (let t = 0; t < 2.1; t += STEP) car.step(STEP, boost, wide, rules)
+    expect(car.boostRemaining).toBeCloseTo(BOOST_DURATION - STEP, 5)
+    for (let t = 0; t < BOOST_DURATION + 0.1; t += STEP) car.step(STEP, boost, wide, rules)
     expect(car.boostRemaining).toBe(0)
     expect(car.boostSlots).toBe(1)
 
     car.step(STEP, throttle(), wide, rules)
     car.step(STEP, boost, wide, rules)
     expect(car.boostSlots).toBe(0)
-    expect(car.boostRemaining).toBeCloseTo(2 - STEP, 5)
+    expect(car.boostRemaining).toBeCloseTo(BOOST_DURATION - STEP, 5)
   })
 
   it('keeps a launch boost for three seconds without spending stored slots', () => {

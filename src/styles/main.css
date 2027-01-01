@@ -1030,7 +1030,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .boost-pending { background: #ffe08a; }
 .boost-stored { background: linear-gradient(90deg, #ffb02e, #ff3b30); }
 .hud-boost[data-state='full'] .boost-gauge { border-color: #ffd32a; box-shadow: 0 0 10px rgba(255,140,30,.7); }
-.boost-packs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.boost-packs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
 .boost-pack { position: relative; display: grid; place-items: center; height: 34px; border: 1px dashed rgba(255,255,255,.28); border-radius: 6px; background: rgba(255,255,255,.05); color: rgba(255,255,255,.28); font: 900 17px/1 var(--display); letter-spacing: 0; }
 .boost-pack sub { font-size: .66em; line-height: 0; vertical-align: -.28em; }
 .boost-pack[data-filled='true'] { border: 1px solid #ff8d84; background: linear-gradient(180deg, #ff4a3d, #d8101c 55%, #a30612); color: #fff; text-shadow: 0 1px 2px rgba(80,0,0,.8); box-shadow: inset 0 1px rgba(255,255,255,.45), 0 0 12px rgba(255,40,40,.5); animation: pack-in .42s cubic-bezier(.18,1.6,.35,1); }
@@ -1158,7 +1158,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .screen-title { overflow: hidden; }
 }
 
-/* ─── 슬립스트림, 미니 터보, 앞뒤 차와의 시간 차 ───────────────────────── */
+/* ─── 슬립스트림, 순간 부스터, 앞뒤 차와의 시간 차 ───────────────────────── */
 .hud-driver small { display: none; }
 .hud-standings[data-ranked='true'] .hud-driver small { display: block; min-width: 38px; margin-left: auto; color: var(--hud-muted); font: 700 12px/1 var(--display); font-variant-numeric: tabular-nums; text-align: right; }
 .hud-standings[data-ranked='true'] .hud-driver { min-width: 226px; }
@@ -1173,3 +1173,5 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .hud-standings[data-ranked='true'] .hud-driver small { min-width: 30px; font-size: 10px; }
 }
 .hud-arcade-pop[data-tone='redrift'] { color: #ff6b16; font-size: clamp(22px, 3.6vw, 36px); text-shadow: 0 2px 6px #000; }
+.hud-arcade-pop[data-tone='instant'] { color: #ffd84a; font-size: clamp(17px, 2.7vw, 27px); letter-spacing: .04em; text-shadow: 0 2px 6px #000; }
+.hud-arcade-pop[data-tone='cut'] { color: #7fe9ff; font-size: clamp(20px, 3.2vw, 32px); text-shadow: 0 2px 6px #000; }

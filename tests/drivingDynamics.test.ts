@@ -47,18 +47,46 @@ describe('slipstream', () => {
   })
 })
 
-describe('mini turbo', () => {
-  it('pushes longer after a deeper drift and not after a tap', () => {
-    const release = (charge: number) => {
-      const car = carAt(35)
-      car.drifting = true
-      car.driftCharge = charge
-      car.step(1 / 60, gas, open, rules)
-      return car.turboRemaining
-    }
-    expect(release(0.3)).toBe(0)
-    expect(release(0.5)).toBeGreaterThan(0.4)
-    expect(release(1)).toBeGreaterThan(0.85)
+describe('instant boost', () => {
+  /** 모은 게이지가 `charge`인 드리프트를 막 푼 차. */
+  const released = (charge: number, input: CarInput = gas) => {
+    const car = carAt(35)
+    Object.assign(car, { drifting: true, driftCharge: charge })
+    car.step(1 / 60, input, open, rules)
+    return car
+  }
+  const repress = (car: OwnCar, wait = 0.1) => {
+    run(car, wait, IDLE_INPUT)
+    car.step(1 / 60, gas, open, rules)
+    return car.turboRemaining
+  }
+
+  it('needs a real drift and a fresh throttle press, and is longer after a deeper one', () => {
+    const held = released(1)
+    run(held, 0.5)
+    expect(held.turboRemaining).toBe(0)
+    expect(repress(released(0.15))).toBe(0)
+    expect(repress(released(0.4))).toBeGreaterThan(0.4)
+    expect(repress(released(1))).toBeGreaterThan(0.75)
+  })
+
+  it('must be pressed soon after the drift', () => {
+    const car = released(1)
+    expect(car.instantReady).toBe(true)
+    expect(repress(car, 0.9)).toBe(0)
+    expect(car.instantReady).toBe(false)
+  })
+
+  it('fires by itself when the throttle is automatic', () => {
+    expect(released(1, { ...gas, autoInstant: true }).turboRemaining).toBeGreaterThan(0.75)
+  })
+
+  it('waits for a boost pack to finish', () => {
+    const car = released(1)
+    car.boostRemaining = 0.5
+    const turbo = repress(car)
+    run(car, 0.3)
+    expect(car.turboRemaining).toBe(turbo)
   })
 
   it('never stacks above the boost limits the record check uses', () => {
@@ -160,6 +188,21 @@ describe('ending and chaining drifts', () => {
     drift(other, 1, 0.25)
     expect(other).toMatchObject({ drifting: true, driftStrength: 0.25 })
     expect(other.redriftSeconds).toBeGreaterThan(0)
+  })
+
+  it('straightens faster and keeps more speed when cutting, but does not need it', () => {
+    const settle = (steer: number) => {
+      const car = slide(1)
+      let seconds = 0
+      do { car.step(1 / 60, { ...gas, steer }, open, rules); seconds += 1 / 60 } while (Math.abs(Math.atan2(car.lateral, car.forward)) > 0.1)
+      return { seconds, car }
+    }
+    const [plain, cut] = [settle(0), settle(1)]
+    expect(plain.seconds).toBeLessThan(0.45)
+    expect(cut.seconds).toBeLessThan(plain.seconds * 0.65)
+    expect(cut.car.forward).toBeGreaterThan(plain.car.forward - 1)
+    expect(cut.car.cutSeconds).toBeGreaterThan(0)
+    expect(plain.car.cutSeconds).toBe(0)
   })
 
   it('starts a fresh drift once the car has straightened', () => {
