@@ -474,6 +474,36 @@ test('ordered checkpoints, three-lap completion, finish event, and server rank a
   } finally { cleanup(child, players); }
 });
 
+test('places follow the distance driven, so an overtake between checkpoints counts at once', { timeout: 15000 }, async () => {
+  const { child, url } = await startServer();
+  const players = [];
+  try {
+    for (let i = 0; i < 2; i += 1) players.push(await client(url, 'PASS', { action: i ? 'room:join' : 'room:create' }));
+    await readyAndStart(players);
+    const round = (await players[0].wait(roomMessage('live'))).round;
+    const { samples } = sampleTrack(TRACK);
+    const at = (player, metres, cp, lap) => { const point = samples.at(metres % samples.length); player.pose({ round, x: point.x, z: point.z, cp, lap }); };
+    const places = (p1, p2) => players[0].waitNext(value => value.type === 'snapshot' && value.cars.p1?.place === p1 && value.cars.p2?.place === p2);
+    const last = TRACK.checkpoints - 1;
+    let next = places(1, 2);
+    at(players[0], -20, last, 0); at(players[1], -30, last, 0);
+    await next;
+    next = places(2, 1);
+    at(players[1], -12, last, 0);
+    await next;
+    next = places(1, 2);
+    at(players[0], 2, 0, 1);
+    await next;
+    // 체크포인트를 건너뛰고 코스를 앞질러 가도 순위는 오르지 않는다.
+    at(players[1], 1, 0, 1);
+    next = places(1, 2);
+    at(players[0], 200, 0, 1); at(players[1], Math.round(samples.length * 0.4), 0, 1);
+    at(players[0], Math.round(samples.length / TRACK.checkpoints), 1, 1);
+    at(players[0], Math.round(samples.length / TRACK.checkpoints) + 60, 1, 1);
+    await next;
+  } finally { cleanup(child, players); }
+});
+
 test('the host changes the course in the lobby; everyone gets its rules and must ready again', { timeout: 15000 }, async () => {
   const { child, url } = await startServer(); const players = [];
   try {

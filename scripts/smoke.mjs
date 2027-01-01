@@ -138,7 +138,7 @@ try {
   }
 
   await p1.keyboard.down('Shift')
-  await p1.waitForTimeout(450)
+  await p1.waitForTimeout(1000)
   const sustainedDrift = await p1.evaluate('window.__game.input.update(); window.__game.input.handbrakeStrength')
   await p1.keyboard.up('Shift')
   const releasedDrift = await p1.evaluate('window.__game.input.update(); window.__game.input.handbrakeStrength')

@@ -151,6 +151,25 @@ describe('own car', () => {
     expect(Math.abs(gentle)).toBeLessThan(Math.abs(full))
   })
 
+  it('깊게 누를수록 차가 더 꺾이고 게이지가 더 차며, 오래 눌러도 돌아 버리지 않는다', () => {
+    const wide = wideTrack()
+    const start = wide.pointAt(0, 0)
+    const drift = (strength: number, seconds = 0.8) => {
+      const car = new OwnCar()
+      car.place(start.x, start.z, start.yaw)
+      car.vx = Math.sin(start.yaw) * 30
+      car.vz = Math.cos(start.yaw) * 30
+      for (let t = 0; t < seconds; t += STEP) car.step(STEP, { ...throttle(1, true), handbrakeStrength: strength }, wide, { ...rules, maxSpeed: 40 })
+      return { angle: Math.abs(Math.atan2(car.lateral, car.forward)) * 180 / Math.PI, charge: car.driftCharge }
+    }
+    const [light, middle, deep] = [0.25, 0.6, 1].map(strength => drift(strength))
+    expect(middle.angle).toBeGreaterThan(light.angle + 8)
+    expect(deep.angle).toBeGreaterThan(middle.angle + 8)
+    expect(middle.charge).toBeGreaterThan(light.charge * 2)
+    expect(deep.charge).toBeGreaterThan(middle.charge * 1.3)
+    expect(drift(1, 1.4).angle).toBeLessThan(62)
+  })
+
   it('stores drift charge and spends it when boost is pressed', () => {
     const wide = wideTrack()
     const car = new OwnCar()
@@ -183,7 +202,7 @@ describe('own car', () => {
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
 
     const briefDrift = () => {
-      for (let t = 0; t < 0.12; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      for (let t = 0; t < 0.22; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
       car.step(STEP, throttle(), wide, rules)
     }
     briefDrift()
@@ -196,9 +215,9 @@ describe('own car', () => {
 
     briefDrift()
     expect(car.boostSlots).toBe(1)
-    expect(car.boostCharge).toBeGreaterThan(0.3)
+    expect(car.boostCharge).toBeGreaterThan(0.25)
     const fullDrift = () => {
-      for (let t = 0; t < 0.32; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      for (let t = 0; t < 0.55; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
       car.step(STEP, throttle(), wide, rules)
     }
     fullDrift()
@@ -217,7 +236,7 @@ describe('own car', () => {
     car.place(start.x, start.z, start.yaw)
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
     const fullDrift = () => {
-      for (let t = 0; t < 0.32; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      for (let t = 0; t < 0.55; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
       car.step(STEP, throttle(), wide, rules)
     }
     fullDrift()

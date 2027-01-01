@@ -8,9 +8,9 @@
     "drag": 0.06,
     "rolling": 2.2,
     "grip": 7.5,
-    "driftGrip": 0.95,
+    "driftGrip": 2,
     "turnRate": 2.0,
-    "driftTurn": 1.55,
+    "driftTurn": 1.8,
     "carRadius": 1.15
   },
   "vehicles": {

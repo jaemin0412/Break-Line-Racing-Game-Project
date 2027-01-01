@@ -561,6 +561,7 @@ async function boot(): Promise<void> {
           lapStartMs: g.lapStartMs,
           bestTotalMs: g.timeAttackBestTotalMs,
           driftCharge: g.driftCharge,
+          driftStrength: g.driftStrength,
           boostCharge: g.boostCharge,
           boostSlots: g.boostSlots,
           drifting: g.drifting,

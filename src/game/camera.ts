@@ -60,7 +60,7 @@ export class ChaseCamera {
    * Follows the car. `speedRatio` is 0..1 of top speed and `lateral` is the car's sideways speed,
    * used to lean the camera away from the slide.
    */
-  follow(car: { x: number; z: number; y?: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftCharge = 0, boosting = false): void {
+  follow(car: { x: number; z: number; y?: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftStrength = 0, boosting = false): void {
     this.time += seconds
     if (!this.placed) {
       this.snapTo(car)
@@ -71,7 +71,7 @@ export class ChaseCamera {
     const y = car.y ?? 0
     const rx = Math.cos(car.yaw)
     const rz = -Math.sin(car.yaw)
-    const slide = Math.min(1, Math.max(Math.abs(car.lateral) / 7, driftCharge))
+    const slide = Math.min(1, Math.max(Math.abs(car.lateral) / 7, driftStrength))
     const lean = reducedMotion ? 0 : Math.max(-2.1, Math.min(2.1, car.lateral * C.driftLean * 1.45))
     const targetX = car.x - fx * C.distance + rx * lean
     const targetZ = car.z - fz * C.distance + rz * lean
