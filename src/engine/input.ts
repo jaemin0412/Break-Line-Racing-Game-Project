@@ -4,23 +4,24 @@
  *
  * Call `endFrame()` once per rendered frame after gameplay consumed edge-triggered presses.
  */
-export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'guide' | 'confirm' | 'back'
+export type Action = 'handbrake' | 'boost' | 'reset' | 'pause' | 'guide' | 'fullscreen' | 'confirm' | 'back'
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
 const KEY_BINDINGS: Record<Action, string[]> = {
   handbrake: ['ShiftLeft', 'ShiftRight'],
-  // Ctrl은 W와 함께 누르면 브라우저 탭이 닫히므로(Ctrl+W) 주행 키로 쓰지 않는다.
-  boost: ['KeyZ'],
+  // Ctrl+W는 일반 창에서 막을 수 없다. 닫기 전 확인 창(main.ts)과 전체 화면 키 잠금(fullscreen.ts)으로 대비한다.
+  boost: ['ControlLeft', 'ControlRight'],
   reset: ['KeyR'],
   pause: ['Escape', 'KeyP'],
   guide: ['KeyH'],
+  fullscreen: ['KeyF'],
   confirm: ['Enter', 'NumpadEnter'],
   // Menus handle Escape/Backspace themselves via DOM keydown; `back` is the gamepad B button.
   back: [],
 }
 const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] }
 // Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, RT=7, Back=8, Start=9, L3=10.
-const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 6], boost: [5], reset: [3], pause: [9], guide: [8], confirm: [0], back: [1] }
+const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 6], boost: [5], reset: [3], pause: [9], guide: [8], fullscreen: [], confirm: [0], back: [1] }
 const DRIFT_RAMP_MS = 400
 const smoothstep = (value: number): number => {
   const t = Math.max(0, Math.min(1, value))
@@ -31,6 +32,8 @@ export class Input {
   /** Movement intent in [-1, 1]: x = steer right, y = throttle forward / brake back. */
   readonly move = { x: 0, y: 0 }
   method: InputMethod = 'keyboard'
+  /** 주행 중이면 Ctrl+S, Ctrl+D, Ctrl+R 같은 브라우저 단축키를 막는다. */
+  driving = false
   /** Continuous drift pressure: keyboard ramps with hold time; gamepad reads LT pressure. */
   handbrakeStrength = 0
 
@@ -55,7 +58,7 @@ export class Input {
       // Keep the page from scrolling, but never block typing in text fields (room code).
       // 반복 입력도 막아야 Space를 누르고 있을 때 포커스된 HUD 버튼이 눌리지 않는다.
       const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
-      if (!typing && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault()
+      if (!typing && (e.code === 'Space' || e.code.startsWith('Arrow') || (this.driving && e.ctrlKey))) e.preventDefault()
       if (e.repeat) return
       this.keys.add(e.code)
       if (KEY_BINDINGS.handbrake.includes(e.code) && this.driftKeyStartedAt === null) this.driftKeyStartedAt = this.now()

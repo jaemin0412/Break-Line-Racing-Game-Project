@@ -170,12 +170,12 @@ try {
   })`)
   if (captureScreenshots) await p1.screenshot({ path: join(out, 'smoke-p1-driving.png') })
   await p1.keyboard.up('ArrowUp')
-  // Seed one earned slot so the smoke can verify the real Z action and both exhaust render paths.
+  // Seed one earned slot so the smoke can verify the real Ctrl action and both exhaust render paths.
   await p1.evaluate('window.__game.game.own.boostSlots = 1')
-  await p1.keyboard.down('KeyZ')
+  await p1.keyboard.down('ControlLeft')
   await until(p1, "window.__game.game.own.boostRemaining > 0 && window.__game.game.views.p1.boostFlames.some(flame => flame.visible)", 'the local exhaust flames')
   if (captureScreenshots) await p1.screenshot({ path: join(out, 'smoke-p1-boost.png') })
-  await p1.keyboard.up('KeyZ')
+  await p1.keyboard.up('ControlLeft')
   await p2.bringToFront()
   await until(p2, 'window.__game.game.remote.p1.boosting === true', 'the opponent boost effect')
   await until(p2, "window.__game.game.remote.p1.vehicle === 'bike' && window.__game.game.views.p1.vehicleId === 'bike'", 'the opponent vehicle appearance')

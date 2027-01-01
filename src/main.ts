@@ -11,6 +11,7 @@ import { bootstrapUrl, Connection } from './net/connection'
 import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
 import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
 import { Ui, type NetStatus } from './ui/ui'
+import { toggleFullscreen } from './engine/fullscreen'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
@@ -377,9 +378,17 @@ async function boot(): Promise<void> {
     }
   }
 
+  // 부스터(Ctrl)를 쓴 채 W를 누르면 탭이 닫히므로, 경주 중에는 브라우저가 먼저 물어보게 한다.
+  window.addEventListener('beforeunload', event => {
+    if (active && ui.screen !== 'results') event.preventDefault()
+  })
+
   let stepped = false
   const loop = new GameLoop({
-    begin: () => input.update(),
+    begin: () => {
+      input.driving = active && ui.screen === 'hud'
+      input.update()
+    },
     step: dt => {
       stepped = true
       if (input.consume('reset')) g.resetCar()
@@ -389,6 +398,7 @@ async function boot(): Promise<void> {
     },
     render: (alpha, frameSeconds) => {
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
+      if (input.consume('fullscreen') && active && ui.screen === 'hud') void toggleFullscreen()
       if (input.consume('guide') && active && ui.screen === 'hud') ui.toggleGuide()
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
