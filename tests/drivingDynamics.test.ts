@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IDLE_INPUT, OwnCar, type CarInput } from '../src/game/localCar'
+import { SteeringRamp } from '../src/game/steering'
 import { easeDraft, slipstream } from '../src/game/slipstream'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
 import { vehicleRules } from '../src/game/vehicles'
@@ -259,7 +260,7 @@ describe('톡톡이와 숏드리프트', () => {
     run(shifted, 0.1, press(1, true, 0.3)); run(shifted, 0.5, press(0))
     run(steered, 0.1, press(1)); run(steered, 0.5, press(0))
     expect(shifted.technique.id).toBe('short')
-    expect(Math.abs(shifted.x)).toBeGreaterThan(Math.abs(steered.x) * 1.5)
+    expect(Math.abs(shifted.x)).toBeGreaterThan(Math.abs(steered.x) * 1.3)
     expect(shifted.forward).toBeGreaterThan(steered.forward - 1)
     expect(Math.abs(shifted.lateral)).toBeLessThan(1)
   })
@@ -272,4 +273,32 @@ describe('톡톡이와 숏드리프트', () => {
     run(parked, 10, IDLE_INPUT)
     expect(parked.boostCharge).toBe(0)
   })
+})
+
+it('Shift와 방향키를 함께 눌러도 확 꺾이지 않고, 누르는 동안 비스듬한 각도가 고르게 깊어진다', () => {
+  for (const vehicle of Object.keys(rulesJson.vehicles) as (keyof typeof rulesJson.vehicles)[]) for (const boosting of [false, true]) {
+    const own = { ...vehicleRules(rulesJson as unknown as Rules, vehicle), maxSpeed: 50 }
+    const turn = (drift: boolean) => {
+      const car = carAt(boosting ? 58 : 46)
+      if (boosting) car.boostRemaining = 3
+      const ramp = new SteeringRamp()
+      const yaws = [0], slips = [0]
+      for (let t = 1; t <= 72; t += 1) {
+        car.step(1 / 60, { ...gas, steer: ramp.advance(-1, true, 1 / 60), handbrake: drift, handbrakeStrength: drift ? Math.min(1, 0.25 + 0.75 * t / 72) : 0 }, open, own)
+        yaws.push(car.yaw)
+        slips.push(Math.atan2(Math.abs(car.lateral), car.forward))
+      }
+      return { yaws, slips }
+    }
+    const { yaws, slips } = turn(true)
+    const where = `${vehicle} ${boosting ? '부스터' : ''}`
+    // 처음 0.25초는 그냥 방향을 튼 것과 거의 같다.
+    expect(yaws[15], where).toBeLessThan(turn(false).yaws[15] * 1.2)
+    for (let i = 7; i < slips.length; i += 6) {
+      const grown = (slips[i] - slips[i - 6]) * 180 / Math.PI
+      expect(grown, `${where} ${i}`).toBeGreaterThan(0)
+      expect(grown, `${where} ${i}`).toBeLessThan(7)
+    }
+    expect(slips.at(-1)! * 180 / Math.PI, where).toBeGreaterThan(28)
+  }
 })

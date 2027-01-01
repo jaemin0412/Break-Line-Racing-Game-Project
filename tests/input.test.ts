@@ -109,7 +109,7 @@ describe('keyboard controls', () => {
     expect(light).toBeLessThan(0.35)
     expect(input.handbrakeStrength).toBeGreaterThan(0.5)
     expect(input.handbrakeStrength).toBeLessThan(0.7)
-    advanceTime(600)
+    advanceTime(800)
     input.update()
     expect(input.handbrakeStrength).toBeCloseTo(1)
 
@@ -162,7 +162,7 @@ describe('keyboard controls', () => {
     input.update()
     expect(input.held('handbrake')).toBe(true)
     expect(input.handbrakeStrength).toBeCloseTo(0.25)
-    advanceTime(1000)
+    advanceTime(1300)
     input.update()
     expect(input.handbrakeStrength).toBeCloseTo(1)
     setGamepad([0, 0])

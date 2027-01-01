@@ -31,7 +31,7 @@ const TRIGGER_DEAD_ZONE = 0.04
 const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 4], boost: [5], reset: [3], pause: [9], camera: [12], lookBack: [11], guide: [8], fullscreen: [], confirm: [0], back: [1] }
 /** 누르자마자 걸리는 드리프트 세기와, 가장 세질 때까지 눌러야 하는 시간. */
 const DRIFT_TAP_STRENGTH = 0.25
-const DRIFT_RAMP_MS = 950
+const DRIFT_RAMP_MS = 1200
 const driftPressure = (heldMs: number): number => DRIFT_TAP_STRENGTH + (1 - DRIFT_TAP_STRENGTH) * Math.max(0, Math.min(1, heldMs / DRIFT_RAMP_MS))
 
 export class Input {
