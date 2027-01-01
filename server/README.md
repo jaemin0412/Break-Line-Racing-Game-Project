@@ -80,7 +80,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 대기실에서 좌석 클라이언트가 `{type:"room:ready", marker, room, ready, vehicle, paint}`를 보낸다. 차량은 `kart`, `bike`, `atv` 중 하나이며 준비할 때 고른 차종과 차체 색(`paint`, 생략 가능)은 준비부터 해당 라운드 종료까지 고정된다. `room:start`는 호스트만 요청할 수 있고, 대기 단계에서 두 명 이상의 연결된 좌석이 모두 준비됐을 때만 카운트다운을 시작한다. 자동 시작은 없다. 준비·시작 명령은 올바른 `marker`와 `room`이 필요하다.
 
-방장은 대기 단계에서 `{type:"room:course", marker, room, course}`로 코스를 바꾼다. 기본은 `harbor-sprint`(`shared/track.json`)이고 나머지는 `shared/bonus-tracks.json`의 `id`다. 바꾸면 모두의 준비가 풀리고, 방 전체에 새 `rules`와 `grid`를 담은 `course` 메시지를 보낸다. 지름길은 온라인에서 쓰지 않는다. 첫 완주 후 제한시간은 코스 길이에 비례해 늘어난다.
+방장은 대기 단계에서 `{type:"room:course", marker, room, course}`로 코스를 바꾼다. 기본은 `harbor-sprint`(`shared/track.json`)이고 나머지는 `shared/bonus-tracks.json`의 `id`다. 바꾸면 모두의 준비가 풀리고, 방 전체에 새 `rules`와 `grid`를 담은 `course` 메시지를 보낸다. 지름길(`shared/shortcut-paths.json`)은 입구부터 이어서 달렸을 때만 건너뛴 체크포인트를 인정한다. 첫 완주 후 제한시간은 코스 길이에 비례해 늘어난다.
 
 회원은 `POST /api/race-name`으로 30초짜리 일회용 표를 받아 `{type:"room:name", marker, room, ticket}`로 보내면 좌석에 닉네임이 표시된다. 클라이언트가 적은 이름은 받지 않는다.
 

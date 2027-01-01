@@ -116,12 +116,12 @@ try {
       pathId: nearest.pathId,
       distance: nearest.distance,
       span,
-      ratio: branch.length / (track.length / track.checkpoints * span),
+      ratio: branch.length / ((branch.toS - branch.fromS + track.length) % track.length),
       width: branch.width,
       mainWidth: track.width,
     }
   })()`)
-  if (shortcut.count !== 1 || shortcut.pathId !== shortcut.id || shortcut.distance > 0.5
+  if (shortcut.count < 2 || shortcut.pathId !== shortcut.id || shortcut.distance > 0.5
     || shortcut.span < 2 || shortcut.span > 4 || shortcut.ratio >= 0.8 || shortcut.width >= shortcut.mainWidth) {
     throw new Error(`time-attack shortcut was not loaded as a driveable path: ${JSON.stringify(shortcut)}`)
   }
@@ -131,7 +131,7 @@ try {
     const original = { x: game.own.x, z: game.own.z, yaw: game.own.yaw, progress: { ...game.progress } }
     const middle = route.samples[Math.floor(route.samples.length / 2)]
     game.progress = { lap: 0, cp: route.fromCheckpoint }
-    game.activeTimeAttackShortcut = null
+    game.shortcutRun.reset()
     // 입구부터 이어서 달려야 인정되므로 표본을 차례로 밟는다.
     for (const sample of route.samples) {
       if (sample.s > middle.s) break
@@ -149,7 +149,7 @@ try {
     const result = { from: route.fromCheckpoint, to: route.toCheckpoint, cpAfterEntering, cpAtExit: game.progress.cp, lap: game.progress.lap }
     game.own.place(original.x, original.z, original.yaw)
     game.progress = original.progress
-    game.activeTimeAttackShortcut = null
+    game.shortcutRun.reset()
     return result
   })()`)
   if (branchProgress.cpAfterEntering !== branchProgress.from || branchProgress.cpAtExit !== branchProgress.to || branchProgress.lap !== 0) {
@@ -189,7 +189,7 @@ try {
   if (result.mode !== 'time-attack' || result.hudMode !== 'time-attack' || result.trackId !== 'sunset-coast') throw new Error(`solo mode or selected track did not enter: ${JSON.stringify(result)}`)
   if (result.connection !== 'stopped' || sockets.length !== 0) throw new Error(`time attack opened a network connection: ${JSON.stringify({ result, sockets })}`)
   if (result.speed < 10 || Math.hypot(result.x - start.x, result.z - start.z) < 0.5) throw new Error(`solo car did not drive: ${JSON.stringify({ start, result })}`)
-  if (result.minimap.tracks !== 1 || result.minimap.shortcuts !== 1 || !result.minimap.finish || result.minimap.rect.width < 80 || result.minimap.rect.height < 60) {
+  if (result.minimap.tracks !== 1 || result.minimap.shortcuts < 2 || !result.minimap.finish || result.minimap.rect.width < 80 || result.minimap.rect.height < 60) {
     throw new Error(`active HUD minimap did not render the course, shortcut and finish marker: ${JSON.stringify(result.minimap)}`)
   }
   if (!result.best) throw new Error('time-attack best-total HUD is missing')
@@ -226,7 +226,7 @@ try {
       const checkpoint = game.track.checkpoint(next)
       game.own.x = checkpoint.x
       game.own.z = checkpoint.z
-      game.timeAttackElapsedMs += i === 0 ? 2000 : 5000
+      game.timeAttackElapsedMs += i === 0 ? 2000 : 60_000 / game.track.checkpoints
       game.updateTimeAttackProgress()
       if (i === game.track.checkpoints) {
         lapAfterOne = game.lapNumber
@@ -245,7 +245,7 @@ try {
       clockAfterOne,
       total: document.querySelector('[data-slot="result-total"]').textContent,
       best: document.querySelector('[data-slot="result-best"]').textContent,
-      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v4.bestTotalMs'),
+      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v5.bestTotalMs'),
     }
   })()`)
   await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === 'LAP 3/3' && document.querySelector('[data-slot=time]').textContent === '3:02.00'")

@@ -5,6 +5,7 @@
  */
 import RULES from '../../shared/rules.json'
 import { isPaint } from '../game/paint'
+import type { TrackShortcutData } from '../game/track'
 
 export const BUILD = 'brakeline-v4'
 /** 서버가 보내는 메시지의 한도. 긴 코스는 제어점과 높이만 3KB가 넘는다. */
@@ -19,7 +20,7 @@ export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: round ended. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
 
-export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[] }
+export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[]; shortcuts?: TrackShortcutData[] }
 export type CarRules = {
   accel: number
   brake: number
@@ -213,7 +214,7 @@ export function parseEnvelope(text: string): Raw | null {
 
 function validTrack(raw: unknown): raw is TrackRules {
   if (!isObject(raw)) return false
-  const { id, name, width, laps, checkpoints, points, heights } = raw
+  const { id, name, width, laps, checkpoints, points, heights, shortcuts } = raw
   if (typeof id !== 'string' || id.length < 1 || id.length > 32) return false
   if (typeof name !== 'string' || name.length < 1 || name.length > 48) return false
   if (!within(width, 60) || width < 4) return false
@@ -222,7 +223,19 @@ function validTrack(raw: unknown): raw is TrackRules {
   if (!Array.isArray(points) || points.length < 8 || points.length > MAX_TRACK_POINTS) return false
   const validPoints = points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
   const validHeights = heights === undefined || (Array.isArray(heights) && heights.length === points.length && heights.every(height => within(height, 80) && height >= 0))
-  return validPoints && validHeights
+  return validPoints && validHeights && (shortcuts === undefined || (Array.isArray(shortcuts) && shortcuts.length <= 6 && shortcuts.every(route => validShortcut(route, checkpoints, width))))
+}
+
+/** `Track`이 받아들이지 않는 지름길이면 게임이 멈추므로 여기서 거른다. */
+function validShortcut(raw: unknown, checkpoints: number, width: number): raw is TrackShortcutData {
+  if (!isObject(raw)) return false
+  const { id, name, fromCheckpoint, toCheckpoint, points } = raw
+  const optional = (key: string, low: number, high: number) => raw[key] === undefined || (isNumber(raw[key]) && raw[key] >= low && raw[key] <= high)
+  return typeof id === 'string' && id.length > 0 && id.length <= 32 && typeof name === 'string' && name.length > 0 && name.length <= 48
+    && isUint(fromCheckpoint) && isUint(toCheckpoint) && fromCheckpoint < toCheckpoint && toCheckpoint < checkpoints
+    && optional('handle', 0, 110) && optional('exitHandle', 0, 110) && optional('fromOffset', 0, 500) && optional('toOffset', 0, 500)
+    && optional('width', 6, width) && optional('bridgeLift', 0, 18) && (raw.joinSide === undefined || raw.joinSide === 1 || raw.joinSide === -1)
+    && Array.isArray(points) && points.length <= 4 && points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
 }
 
 function validCar(raw: unknown): raw is CarRules {

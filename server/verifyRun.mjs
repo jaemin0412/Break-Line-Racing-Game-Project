@@ -58,7 +58,7 @@ function nearestMain({ samples }, x, z) {
   return { index: best, distance: Math.sqrt(bestSquared) };
 }
 
-function nearestShortcut({ points, length }, x, z) {
+export function nearestShortcut({ points, length }, x, z) {
   let best = { distance: Infinity, s: 0, half: 0 };
   for (let i = 0; i < points.length - 1; i += 1) {
     const [ax, az, half] = points[i];

@@ -424,7 +424,7 @@ test('기록은 검사를 통과한 것만 순위표에 오르고, 더 빠른 �
       return { status: response.status, body: await response.json() };
     };
   };
-  const splits = totalMs => Array.from({ length: 36 }, (_, i) => Math.round(totalMs * (i + 1) / 36));
+  const splits = totalMs => Array.from({ length: 60 }, (_, i) => Math.round(totalMs * (i + 1) / 60));
   const run = async (user, ghost, waited = ghost.totalMs + 3000) => {
     const { ticket } = (await user('POST', '/api/records/start', { course })).body;
     clock += waited;

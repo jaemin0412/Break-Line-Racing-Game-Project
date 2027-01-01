@@ -34,11 +34,11 @@ function minNonAdjacentGap(course: Track, minArcSeparation = 36): number {
 }
 
 describe('track sampling', () => {
-  it('is a closed technical circuit about a kilometre and a half long', () => {
-    expect(track.length).toBeGreaterThan(1400)
-    expect(track.length).toBeLessThan(1800)
+  it('is a closed technical circuit about three kilometres long', () => {
+    expect(track.length).toBeGreaterThan(2700)
+    expect(track.length).toBeLessThan(3300)
     expect(track.laps).toBe(3)
-    expect(track.checkpoints).toBe(12)
+    expect(track.checkpoints).toBe(20)
   })
 
   it('resamples the centreline at one metre and closes the loop', () => {
@@ -80,9 +80,9 @@ describe('track sampling', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       expect(course.laps, data.id).toBe(3)
-      expect(course.checkpoints, data.id).toBe(12)
-      expect(course.length, data.id).toBeGreaterThan(1800)
-      expect(course.length, data.id).toBeLessThan(3200)
+      expect(course.checkpoints, data.id).toBe(20)
+      expect(course.length, data.id).toBeGreaterThan(2700)
+      expect(course.length, data.id).toBeLessThan(3300)
       expect(timeAttackMaxSpeed(data), data.id).toBeGreaterThanOrEqual(28)
       expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(52)
     }

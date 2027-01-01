@@ -521,7 +521,10 @@ test('the host changes the course in the lobby; everyone gets its rules and must
     assert.equal(update.rules.track.id, 'glacier-crown');
     assert.equal(update.rules.track.heights.length, update.rules.track.points.length);
     assert.equal(update.rules.car.maxSpeed, host.welcome.rules.car.maxSpeed);
-    assert.ok(update.rules.race_timeout_ms > host.welcome.rules.race_timeout_ms);
+    // 제한 시간은 코스 길이에 비례한다.
+    const lengthOf = data => sampleTrack(data).length;
+    const ratio = lengthOf(update.rules.track) / lengthOf(host.welcome.rules.track);
+    assert.ok(Math.abs(update.rules.race_timeout_ms / host.welcome.rules.race_timeout_ms - ratio) < 0.01);
     assert.ok(JSON.stringify(update).length < 16_384);
     const state = await guest.wait(value => value.type === 'room' && value.course === 'glacier-crown');
     assert.equal(state.seats.p2.ready, false);
@@ -539,6 +542,25 @@ test('the host changes the course in the lobby; everyone gets its rules and must
     // 나중에 들어온 사람도 지금 코스를 받는다.
     players.push(await client(url, 'COURSE'));
     assert.equal(players[2].welcome.rules.track.id, 'glacier-crown');
+  } finally { cleanup(child, players); }
+});
+
+test('a shortcut driven from its entrance earns the checkpoints it skips; jumping into it does not', { timeout: 20000 }, async () => {
+  const { child, url } = await startServer(); const players = [];
+  try {
+    for (let i = 0; i < 2; i += 1) players.push(await client(url, 'SHORT'));
+    const [cheat, honest] = players;
+    assert.equal(cheat.welcome.rules.track.shortcuts.length, TRACK.shortcuts.length);
+    await readyAndStart(players);
+    await honest.wait(roomMessage('live'));
+    const route = JSON.parse(readFileSync(new URL('../shared/shortcut-paths.json', import.meta.url), 'utf8')).find(value => value.course === 'harbor-sprint');
+    for (const player of players) for (let cp = 0; cp <= route.fromCheckpoint; cp += 1) await cross(player, 1, cp, 1);
+    const half = Math.floor(route.points.length / 2);
+    for (const [x, z] of route.points.slice(half)) cheat.pose({ round: 1, x, z, cp: route.fromCheckpoint, lap: 1 });
+    for (const [x, z] of route.points) { honest.pose({ round: 1, x, z, cp: route.fromCheckpoint, lap: 1 }); await new Promise(resolve => setTimeout(resolve, 12)); }
+    const state = await honest.wait(value => value.type === 'room' && value.seats.p2.cp === route.toCheckpoint);
+    assert.equal(state.seats.p1.cp, route.fromCheckpoint);
+    assert.equal(state.seats.p2.lap, 1);
   } finally { cleanup(child, players); }
 });
 

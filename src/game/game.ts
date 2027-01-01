@@ -20,7 +20,8 @@ import { SteeringRamp } from './steering'
 import { easeDraft, slipstream, type DraftCar } from './slipstream'
 import { StuckDetector, WrongWayDetector } from './wrongWay'
 import { updateOrder } from './standings'
-import { DEFAULT_TRACK, Track, type TrackData, type TrackShortcut } from './track'
+import { raceDistance, ShortcutRun } from './shortcutRun'
+import { DEFAULT_TRACK, Track, type TrackData } from './track'
 import { checkpointsForShortcut, ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
@@ -69,7 +70,7 @@ const TIME_ATTACK_START_OFFSET = -5
 /** A checkpoint counts when the car passes this close to its centre. */
 const CHECKPOINT_REACH = 14
 /** 구간 기록은 체크포인트 세 개마다(한 랩에 네 번) 보여 준다. */
-const SPLIT_STRIDE = 3
+const SPLIT_STRIDE = 5
 /** 상대 차 엔진음이 들리는 거리(m). */
 const REMOTE_ENGINE_RANGE = 70
 /** AI 상대가 앉는 자리. 사람은 늘 p1이고 맨 뒤에서 출발한다. */
@@ -97,14 +98,14 @@ function timeAttackRules(data: TimeAttackTrack): Rules {
     car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) },
     track: {
       id: data.id, name: data.name, width: data.width, laps: data.laps,
-      checkpoints: data.checkpoints, points: data.points, heights: data.heights,
+      checkpoints: data.checkpoints, points: data.points, heights: data.heights, shortcuts: data.shortcuts,
     },
   }
 }
 
 /** 타임어택의 하버 코스와 온라인 코스는 id가 같으므로 실제 선형까지 넣어 구분한다. */
-const courseKey = (data: Pick<TrackData, 'id' | 'width' | 'laps' | 'checkpoints' | 'points' | 'heights'>, shortcuts?: TrackData['shortcuts']): string =>
-  JSON.stringify([data.id, data.width, data.laps, data.checkpoints, data.points, data.heights ?? null, shortcuts ?? null])
+const courseKey = (data: Pick<TrackData, 'id' | 'width' | 'laps' | 'checkpoints' | 'points' | 'heights' | 'shortcuts'>): string =>
+  JSON.stringify([data.id, data.width, data.laps, data.checkpoints, data.points, data.heights ?? null, data.shortcuts ?? null])
 
 export function gridFor(track: Track): Record<Seat, GridPoint> {
   // 좁은 코스에서는 바깥 줄이 갓길로 나가지 않도록 출발 줄을 안쪽으로 모은다. 서버 addCourse와 같다.
@@ -188,9 +189,7 @@ export class Game {
   private readonly timeAttackLaunchTiming = new LaunchBoostTiming()
   private timeAttackElapsedMs = 0
   private timeAttackStartCrossed = false
-  private activeTimeAttackShortcut: string | null = null
-  /** 지금 지름길에서 입구부터 달려온 거리(m). */
-  private timeAttackShortcutS = 0
+  private readonly shortcutRun = new ShortcutRun()
   private timeAttackBestTotal = 0
   private timeAttackBestSplits: readonly number[] = []
   private timeAttackSplits: number[] = []
@@ -420,7 +419,7 @@ export class Game {
   /** 온라인에서 달린 거리. 출발선 14m 앞에서 랩이 먼저 오르므로 그만큼 바로잡는다. */
   private onlineDistance(seat: Seat, car: { x: number; z: number }): number {
     const { lap, cp } = seat === this.role ? this.progress : this.state!.seats[seat]
-    const s = this.track.nearest(car.x, car.z, this.track.id).pathS
+    const s = raceDistance(this.track, this.track.nearest(car.x, car.z, seat === this.role ? this.ownPath : undefined))
     const length = this.track.length
     const wrap = cp === 0 && s > length / 2 ? -length : cp === this.track.checkpoints - 1 && s < length / 2 ? length : 0
     return lap * length + s + wrap
@@ -444,7 +443,7 @@ export class Game {
   /** 앞에 있는 다음 코너. 달리는 중이고 주 코스에 있을 때만 알려 준다. */
   get nextCorner(): CornerPreview | null {
     if (!this.ownsLiveCar() || this.wrongWay || this.own.forward < 8) return null
-    const surface = this.track.nearest(this.own.x, this.own.z, this.activeTimeAttackShortcut ?? this.track.id)
+    const surface = this.track.nearest(this.own.x, this.own.z, this.ownPath)
     if (surface.pathId !== this.track.id) return null
     // 약 2초 앞을 본다. 느릴 때도 코너를 읽을 만큼은 앞을 본다.
     return this.corners.ahead(surface.pathS, Math.max(45, this.own.forward * 2))
@@ -515,9 +514,9 @@ export class Game {
     this.ghost = new GhostCar(ghost, this.track, this.world.scene, this.localDriver)
   }
 
-  /** AI 세 대와 3랩을 달린다. 지름길은 온라인처럼 쓰지 않는다. */
+  /** AI 세 대와 3랩을 달린다. AI도 난이도에 따라 지름길을 쓴다. */
   startAiRace(trackData: TimeAttackTrack, level: AiLevel, intro = false): void {
-    this.startSolo({ ...trackData, shortcuts: undefined }, 0, [], level, intro)
+    this.startSolo(trackData, 0, [], level, intro)
   }
 
   private startSolo(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[], aiLevel: AiLevel | null, intro: boolean): void {
@@ -529,7 +528,7 @@ export class Game {
     this.state = null
     this.rules = timeAttackRules(trackData)
     this.refreshCarRules()
-    this.rebuild(this.rules, trackData.shortcuts)
+    this.rebuild(this.rules)
     this.clearRemotePaints()
     if (aiLevel !== null) this.addRivals(aiLevel)
     else this.grid = { ...this.grid, p1: this.track.pointAt(TIME_ATTACK_START_OFFSET, 0) }
@@ -540,8 +539,7 @@ export class Game {
     this.timeAttackLaunchTiming.arm()
     this.timeAttackElapsedMs = 0
     this.timeAttackStartCrossed = false
-    this.activeTimeAttackShortcut = null
-    this.timeAttackShortcutS = 0
+    this.shortcutRun.reset()
     this.wrongWayDetector.reset()
     this.timeAttackBestTotal = bestTotalMs
     this.timeAttackBestSplits = bestSplits
@@ -622,12 +620,12 @@ export class Game {
   }
 
   private stepRivals(seconds: number): void {
-    const own: Traffic = { total: this.ownDistance.total, lateral: 0, speed: this.own.forward }
-    const near = this.track.nearest(this.own.x, this.own.z, this.track.id)
-    this.ownDistance.update(near.pathS)
+    const own: Traffic = { total: this.ownDistance.total, lateral: 0, speed: this.own.forward, path: this.ownPath }
+    const near = this.track.nearest(this.own.x, this.own.z, this.ownPath)
+    this.ownDistance.update(raceDistance(this.track, near))
     own.total = this.ownDistance.total
     own.lateral = near.lateral
-    const traffic = this.rivals.map(({ driver }) => ({ total: driver.distance.total, lateral: driver.lateral, speed: driver.car.forward }))
+    const traffic = this.rivals.map(({ driver }) => ({ total: driver.distance.total, lateral: driver.lateral, speed: driver.car.forward, path: driver.path }))
     this.rivals.forEach((rival, i) => {
       const lead = this.timeAttackFinished ? 0 : own.total - rival.driver.distance.total
       const { car } = rival.driver
@@ -693,6 +691,7 @@ export class Game {
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
     this.progressReconciler.reset()
+    this.shortcutRun.reset()
     this.rebuild(message.rules)
     this.grid = message.grid
     this.placeAll()
@@ -720,6 +719,7 @@ export class Game {
     this.grid = message.grid
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.progressReconciler.reset()
+    this.shortcutRun.reset()
     this.wrongWayDetector.reset()
     this.placeAll()
     this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
@@ -745,6 +745,7 @@ export class Game {
       this.wrongWayDetector.reset()
       this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
       this.progressReconciler.reset()
+      this.shortcutRun.reset()
       this.raceStartedAt = 0
       this.raceElapsed = 0
       this.finalTime = 0
@@ -911,8 +912,7 @@ export class Game {
     this.timeAttackLaunchTiming.clear()
     this.timeAttackFinished = false
     this.wrongWayDetector.reset()
-    this.activeTimeAttackShortcut = null
-    this.timeAttackShortcutS = 0
+    this.shortcutRun.reset()
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.finalTime = 0
     this.lapEnds = []
@@ -933,7 +933,7 @@ export class Game {
   /** Puts the own car back on the racing line when it is stuck against a wall. */
   resetCar(): void {
     if (!this.ownsLiveCar()) return
-    const preferredPathId = this.mode === 'time-attack' ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
+    const preferredPathId = this.ownPath
     this.own.reset(this.track, preferredPathId, this.raceTimeMs > RESET_ROLL_AFTER_MS ? RESET_SPEED : 0)
     this.wrongWayDetector.reset()
     this.stuckDetector.reset()
@@ -970,8 +970,8 @@ export class Game {
     const stepDt = this.hitStopSeconds > 0 ? 0 : seconds
     this.own.draft = racing ? easeDraft(this.own.draft, slipstream(this.own, this.onlineRivals()), stepDt) : 0
     this.hitStopSeconds = Math.max(0, this.hitStopSeconds - seconds)
-    const wall = stepDt > 0 ? this.own.step(stepDt, input, this.track, this.carRules!, this.track.id) : 0
-    if (racing) this.updateWrongWay(stepDt, this.track.id)
+    const wall = stepDt > 0 ? this.own.step(stepDt, input, this.track, this.carRules!, this.ownPath) : 0
+    if (racing) this.updateWrongWay(stepDt, this.ownPath)
     else this.wrongWayDetector.reset()
     this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
@@ -1020,7 +1020,7 @@ export class Game {
     } else {
       const now = Date.now()
       const ownPose = this.own.renderPose(alpha)
-      const preferredOwnPath = timeAttack ? this.activeTimeAttackShortcut ?? this.track.id : this.track.id
+      const preferredOwnPath = this.ownPath
       for (const seat of SEATS) {
         const seatState = state?.seats[seat]
         const remoteAlive = seat === this.role || !this.remote[seat].isStale(now)
@@ -1036,7 +1036,7 @@ export class Game {
         } else if (rival) {
           const { car, input } = rival.driver
           const pose = car.renderPose(alpha)
-          const surface = this.track.nearest(pose.x, pose.z, this.track.id)
+          const surface = this.track.nearest(pose.x, pose.z, rival.driver.path)
           this.views[seat].update(pose.x, pose.z, pose.yaw, car.vx, car.vz, rival.steerVisual, frameSeconds, surface.y, surface.grade, car.boostRemaining > 0, input.brake > 0)
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: pose.x, y: surface.y, z: pose.z, yaw: pose.yaw, vx: car.vx, vz: car.vz, drift: car.driftStrength, brake: input.brake, throttle: input.throttle, surface })
         } else {
@@ -1243,10 +1243,28 @@ export class Game {
     return seat.playing && !seat.finished
   }
 
+  /** 달리고 있는 길의 id. 본선이거나 지름길이다. */
+  private get ownPath(): string {
+    return this.shortcutRun.active ?? this.track.id
+  }
+
+  /** 이번 걸음에 통과한 체크포인트. 지름길을 지나면 건너뛴 것까지 차례로 준다. */
+  private passedCheckpoints(): number[] {
+    const { track, own, progress } = this
+    const route = this.shortcutRun.update(track, own.x, own.z, progress.cp)
+    if (route) return checkpointsForShortcut(route.fromCheckpoint, route.toCheckpoint, track.checkpoints)
+    // 지름길 옆을 지나는 본선 체크포인트는 지름길 위에서 통과한 것으로 보지 않는다.
+    if (this.shortcutRun.active) return []
+    const next = (progress.cp + 1) % track.checkpoints
+    return track.distanceToCheckpoint(own.x, own.z, next) > CHECKPOINT_REACH ? [] : [next]
+  }
+
   private updateProgress(): void {
     if (this.progress.lap > this.track.laps) return
-    const next = (this.progress.cp + 1) % this.track.checkpoints
-    if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
+    for (const checkpoint of this.passedCheckpoints()) this.advanceOnlineCheckpoint(checkpoint)
+  }
+
+  private advanceOnlineCheckpoint(next: number): void {
     this.progress.cp = next
     this.urgent = true
     if (next !== 0) return
@@ -1316,8 +1334,8 @@ export class Game {
     if (this.timeAttackLaunchTiming.advance(this.input.throttle > 0, seconds * 1000)) this.triggerLaunchBoost()
     const input = this.driveInput(seconds)
     this.own.draft = easeDraft(this.own.draft, slipstream(this.own, this.rivals.map(({ driver }) => driver.car)), seconds)
-    const wall = this.own.step(seconds, input, this.track, this.carRules!, this.activeTimeAttackShortcut ?? this.track.id)
-    this.updateWrongWay(seconds, this.activeTimeAttackShortcut ?? this.track.id)
+    const wall = this.own.step(seconds, input, this.track, this.carRules!, this.ownPath)
+    this.updateWrongWay(seconds, this.ownPath)
     this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     if (wall > 2.5 && this.wallCooldown <= 0) {
       this.wallCooldown = 0.25
@@ -1349,31 +1367,7 @@ export class Game {
 
   private updateTimeAttackProgress(): void {
     if (this.timeAttackFinished) return
-    const surface = this.track.nearest(this.own.x, this.own.z, this.activeTimeAttackShortcut ?? this.track.id)
-    const shortcut = this.track.shortcuts.find(route => route.id === surface.pathId)
-    this.activeTimeAttackShortcut = shortcut?.id ?? null
-    if (shortcut) {
-      // 입구부터 이어서 달린 거리만 센다. 출구로 거꾸로 들어오면 올라가지 않는다.
-      if (surface.pathS <= this.timeAttackShortcutS + 25) this.timeAttackShortcutS = Math.max(this.timeAttackShortcutS, surface.pathS)
-      if (shortcut.fromCheckpoint === this.progress.cp && this.timeAttackShortcutS >= shortcut.length - CHECKPOINT_REACH) this.creditShortcut(shortcut)
-      // 지름길 옆을 지나는 본선 체크포인트는 지름길 위에서 통과한 것으로 보지 않는다.
-      return
-    }
-    // 합류 구간에서 끝까지 가지 않고 본선으로 넘어와도 지름길을 지나온 것으로 본다.
-    const travelled = this.track.shortcuts.find(route => route.fromCheckpoint === this.progress.cp && this.timeAttackShortcutS > route.length * 0.6)
-    this.timeAttackShortcutS = 0
-    if (travelled) {
-      this.creditShortcut(travelled)
-      return
-    }
-
-    const next = (this.progress.cp + 1) % this.track.checkpoints
-    if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
-    this.advanceTimeAttackCheckpoint(next)
-  }
-
-  private creditShortcut(shortcut: TrackShortcut): void {
-    for (const checkpoint of checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, this.track.checkpoints)) {
+    for (const checkpoint of this.passedCheckpoints()) {
       this.advanceTimeAttackCheckpoint(checkpoint)
       if (this.timeAttackFinished) return
     }
@@ -1452,15 +1446,15 @@ export class Game {
     next.setEffectsScene(this.world.scene)
   }
 
-  private rebuild(rules: Rules, shortcuts?: TrackData['shortcuts']): void {
-    const key = courseKey(rules.track, shortcuts)
+  private rebuild(rules: Rules): void {
+    const key = courseKey(rules.track)
     if (key === this.worldKey) {
       this.grid = gridFor(this.track)
       return
     }
     this.worldKey = key
     const previous = this.world
-    this.track = new Track({ ...rules.track, version: 1, shortcuts })
+    this.track = new Track({ ...rules.track, version: 1 })
     this.corners = new CornerMap(this.track)
     this.world = new World(this.track, this.renderer.shadowMapSize, this.renderer.gl)
     for (const seat of SEATS) {
