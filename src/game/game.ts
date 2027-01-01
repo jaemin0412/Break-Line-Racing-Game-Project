@@ -22,7 +22,7 @@ import { StuckDetector, WrongWayDetector } from './wrongWay'
 import { updateOrder } from './standings'
 import { GapFall, raceDistance, ShortcutRun } from './shortcutRun'
 import { DEFAULT_TRACK, Track, type TrackData } from './track'
-import { checkpointsForShortcut, ProgressReconciler } from './progression'
+import { ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
 import { AiDriver, RaceDistance, type Traffic } from './aiDriver'
@@ -67,8 +67,6 @@ const COVER_SHIFT = 0.19
 const GRID_OFFSETS = [-16, -22, -28, -34]
 const GRID_LANES = [3.6, -3.6, 7.2, -7.2]
 const TIME_ATTACK_START_OFFSET = -5
-/** A checkpoint counts when the car passes this close to its centre. */
-const CHECKPOINT_REACH = 14
 /** 구간 기록은 체크포인트 세 개마다(한 랩에 네 번) 보여 준다. */
 const SPLIT_STRIDE = 5
 /** 상대 차 엔진음이 들리는 거리(m). */
@@ -1279,15 +1277,9 @@ export class Game {
     return this.shortcutRun.active ?? this.track.id
   }
 
-  /** 이번 걸음에 통과한 체크포인트. 지름길을 지나면 건너뛴 것까지 차례로 준다. */
+  /** 이번 걸음에 통과한 체크포인트. */
   private passedCheckpoints(): number[] {
-    const { track, own, progress } = this
-    const route = this.shortcutRun.update(track, own.x, own.z, progress.cp)
-    if (route) return checkpointsForShortcut(route.fromCheckpoint, route.toCheckpoint, track.checkpoints)
-    // 지름길 옆을 지나는 본선 체크포인트는 지름길 위에서 통과한 것으로 보지 않는다.
-    if (this.shortcutRun.active) return []
-    const next = (progress.cp + 1) % track.checkpoints
-    return track.distanceToCheckpoint(own.x, own.z, next) > CHECKPOINT_REACH ? [] : [next]
+    return this.shortcutRun.update(this.track, this.own.x, this.own.z, this.progress.cp)
   }
 
   private updateProgress(): void {

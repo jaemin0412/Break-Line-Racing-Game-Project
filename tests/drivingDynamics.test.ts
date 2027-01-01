@@ -292,8 +292,8 @@ it('Shift와 방향키를 함께 눌러도 확 꺾이지 않고, 누르는 동�
     }
     const { yaws, slips } = turn(true)
     const where = `${vehicle} ${boosting ? '부스터' : ''}`
-    // 처음 0.25초는 그냥 방향을 튼 것과 거의 같다.
-    expect(yaws[15], where).toBeLessThan(turn(false).yaws[15] * 1.2)
+    // 처음 0.25초는 그냥 방향을 튼 것보다도 완만하다.
+    expect(yaws[15], where).toBeLessThan(turn(false).yaws[15] * 0.8)
     for (let i = 7; i < slips.length; i += 6) {
       const grown = (slips[i] - slips[i - 6]) * 180 / Math.PI
       expect(grown, `${where} ${i}`).toBeGreaterThan(0)

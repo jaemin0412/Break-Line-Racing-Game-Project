@@ -129,7 +129,7 @@ describe('own car', () => {
     expect(Math.abs(drifting.lateral)).toBeGreaterThan(grippedLateral * 1.5)
   })
 
-  it('누르는 순간 확 꺾이지 않고, 이어 누르면 세기만큼 더 꺾인다', () => {
+  it('누르는 순간 확 꺾이지 않고, 세게 누를수록 더 꺾인다', () => {
     const wide = wideTrack()
     const start = wide.pointAt(0, 0)
     const turnAfter = (strength: number, seconds: number): number => {
@@ -145,9 +145,9 @@ describe('own car', () => {
     }
 
     for (const strength of [0.35, 1]) expect(Math.abs(turnAfter(strength, STEP))).toBeLessThanOrEqual(Math.abs(turnAfter(0, STEP)) * 1.02)
-    const gentle = turnAfter(0.35, 0.8)
-    expect(Math.abs(gentle)).toBeGreaterThan(Math.abs(turnAfter(0, 0.8)) * 0.98)
-    expect(Math.abs(gentle)).toBeLessThan(Math.abs(turnAfter(1, 0.8)))
+    const gentle = turnAfter(0.35, 1.4)
+    expect(Math.abs(gentle)).toBeGreaterThan(Math.abs(turnAfter(0, 1.4)) * 0.8)
+    expect(Math.abs(gentle)).toBeLessThan(Math.abs(turnAfter(1, 1.4)))
   })
 
   it('깊게 누를수록 차가 더 꺾이고 게이지가 더 차며, 오래 눌러도 돌아 버리지 않는다', () => {

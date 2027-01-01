@@ -132,8 +132,8 @@ export function verifyRun(course, vehicle, totalMs, path) {
       const near = nearestShortcut(route, x, z);
       if (near.distance > near.half + GUARDRAIL + 0.8) continue;
       onShortcut = true;
-      // 입구부터 이어서 달린 거리만 센다.
-      if (near.s <= travelled + 30) travelled = Math.max(travelled, near.s);
+      // 입구부터 이어서 달린 거리만 센다. 두 길이 벌어지기 전이면 어디서 옮겨 타도 입구로 들어온 것이다.
+      if (near.s <= Math.max(travelled, route.clearFrom) + 30) travelled = Math.max(travelled, near.s);
       const current = passed > 0 ? (passed - 1) % count : count - 1;
       const span = (route.toCheckpoint - route.fromCheckpoint + count) % count;
       const done = (current - route.fromCheckpoint + count) % count;

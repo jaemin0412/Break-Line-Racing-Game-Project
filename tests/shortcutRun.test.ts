@@ -1,23 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import rulesJson from '../shared/rules.json'
 import { IDLE_INPUT, OwnCar } from '../src/game/localCar'
+import { lapWithShortcut } from './lapPaths'
 import { GapFall, raceDistance, ShortcutRun } from '../src/game/shortcutRun'
 import { DEFAULT_TRACK, Track, type TrackShortcut } from '../src/game/track'
 import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 import { vehicleRules } from '../src/game/vehicles'
 import type { Rules } from '../src/net/protocol'
+// @ts-expect-error 서버 모듈에는 타입 선언이 없다.
+import { RECORD_COURSES, verifyRun } from '../server/verifyRun.mjs'
 
 const rules = vehicleRules(rulesJson as unknown as Rules, 'kart')
 
-/** 지름길의 표본을 차례로 밟으며 인정된 지름길을 모은다. */
+/** 지름길의 표본을 차례로 밟으며, 지름길로 체크포인트를 건너뛴 횟수를 센다. */
 function drive(track: Track, route: TrackShortcut, samples: readonly { x: number; z: number }[], cp = route.fromCheckpoint) {
   const run = new ShortcutRun()
   const credited: string[] = []
   for (const sample of samples) {
     const passed = run.update(track, sample.x, sample.z, cp)
-    if (!passed) continue
-    credited.push(passed.id)
-    cp = passed.toCheckpoint
+    if (passed.length === 0) continue
+    if (passed.length > 1) credited.push(route.id)
+    cp = passed[passed.length - 1]
   }
   return credited
 }
@@ -85,6 +88,30 @@ describe('점프 지름길', () => {
 })
 
 describe('지름길 통과', () => {
+  it('서버의 기록 검사도 본선 반대쪽에서 늦게 옮겨 탄 지름길을 인정한다', () => {
+    for (const data of TIME_ATTACK_TRACKS) for (const route of new Track(data).shortcuts) {
+      const track = new Track({ ...data, laps: 1 })
+      const lap = lapWithShortcut(track, route, -1, 1).slice(11)
+      const from = track.pointAt(-5, 0)
+      const bytes: number[] = []
+      // 서서히 속도를 올려 초속 30m로 한 바퀴를 돈다.
+      let walked = 0
+      for (let i = 0, next = 0; i < lap.length; i += 1) {
+        const at = i < 20 ? { x: from.x + (lap[i].x - from.x) * i / 20, z: from.z + (lap[i].z - from.z) * i / 20 } : lap[i]
+        const before = i > 0 ? lap[i - 1] : at
+        walked += Math.hypot(at.x - before.x, at.z - before.z)
+        const time = (bytes.length / 3) * 0.1
+        if (walked < next) continue
+        bytes.push(Math.round(at.x * 32), Math.round(at.z * 32), 0)
+        next = walked + Math.min(3, 0.3 + time * 0.4)
+      }
+      const path = Buffer.from(new Int16Array(bytes).buffer).toString('base64')
+      const points = bytes.length / 3
+      const result = verifyRun({ ...RECORD_COURSES.get(data.id), laps: 1 }, 'kart', (points - 1) * 100, path)
+      expect([null, 'finish'], `${route.id} ${result}`).toContain(result)
+    }
+  }, 60_000)
+
   for (const data of [DEFAULT_TRACK, ...TIME_ATTACK_TRACKS]) {
     const track = new Track(data)
     it(`${data.name}: 모든 지름길을 끝까지 달리면 한 번만 인정한다`, () => {
@@ -102,6 +129,20 @@ describe('지름길 통과', () => {
         expect(drive(track, route, track.samples.filter(sample => sample.s > route.fromS - 20 && sample.s < route.toS + 20)), route.id).toEqual([])
       }
     })
+
+    it(`${data.name}: 어느 쪽으로 달리다 언제 옮겨 타도 지름길을 탄 바퀴가 그대로 올라간다`, () => {
+      for (const route of track.shortcuts) for (const side of [-1, 0, 1]) for (const late of [0, 0.5, 1]) {
+        const run = new ShortcutRun()
+        let cp = track.checkpoints - 1
+        let crossed = 0
+        for (const { x, z } of lapWithShortcut(track, route, side, late)) for (const next of run.update(track, x, z, cp)) {
+          expect(next).toBe((cp + 1) % track.checkpoints)
+          cp = next
+          if (cp === 0) crossed += 1
+        }
+        expect(crossed, `${route.id} ${side} ${late}`).toBe(2)
+      }
+    }, 60_000)
 
     it(`${data.name}: 지름길 위의 거리는 입구에서 출구까지 이어진다`, () => {
       for (const route of track.shortcuts) {
