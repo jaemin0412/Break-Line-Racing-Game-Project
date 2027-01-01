@@ -2,7 +2,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import mysql from 'mysql2/promise';
@@ -185,6 +189,37 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
       assert.deepEqual([user.coins, user.vehicles, user.paints], [7, ['kart', first.id, second.id], { [first.id]: '#2376ff' }]);
       assert.equal((await buyer('PUT', '/api/garage/vehicle', { vehicle: second.id })).body.user.selectedVehicle, second.id);
       await buyer('POST', '/api/account/delete', { password: 'race-day-7' });
+    });
+
+    await t.test('an admin account owns every vehicle and its password is only written to a file', async () => {
+      const folder = mkdtempSync(join(tmpdir(), 'admin-'));
+      const create = (...args) => promisify(execFile)(process.execPath, ['create_admin.mjs', ...args], { cwd: import.meta.dirname, env: { ...process.env, ...env, ADMIN_FILE_DIR: folder } });
+      const password = () => /비밀번호: (\S+)/.exec(readFileSync(join(folder, 'admin-account.txt'), 'utf8'))[1];
+      try {
+        const { stdout } = await create();
+        const first = password();
+        assert.ok(!stdout.includes(first));
+        const admin = server.browser();
+        const { user } = (await admin('POST', '/api/login', { username: 'admin', password: first })).body;
+        assert.deepEqual([user.vehicles, user.coins], [VEHICLES, 0]);
+        assert.equal((await admin('PUT', '/api/garage/vehicle', { vehicle: 'car' })).body.user.selectedVehicle, 'car');
+        await admin('PUT', '/api/garage/paint', { vehicle: 'car', paint: '#16181c' });
+        assert.deepEqual((await admin('GET', '/api/me')).body.user.paints, { car: '#16181c' });
+        // 다시 실행하면 비밀번호가 바뀌고 예전 로그인은 끊긴다.
+        await create();
+        assert.equal((await admin('GET', '/api/me')).body.user, null);
+        assert.equal((await admin('POST', '/api/login', { username: 'admin', password: first })).status, 401);
+        assert.equal((await admin('POST', '/api/login', { username: 'admin', password: password() })).status, 200);
+
+        // 일반 회원의 아이디는 빼앗지 않고, 가입 요청으로는 관리자가 될 수 없다.
+        const plain = server.browser();
+        const joined = await plain('POST', '/api/signup', { username: 'plain_1', nickname: '일반', password: 'race-day-7', privacy: PRIVACY, is_admin: 1 });
+        assert.deepEqual(joined.body.user.vehicles, ['kart']);
+        await assert.rejects(create('plain_1', '다른이름'));
+        await create('plain_1', '--promote');
+        assert.deepEqual((await plain('GET', '/api/me')).body.user.vehicles, VEHICLES);
+        await sql.query(`DELETE FROM ${DB_NAME}.users WHERE username IN ('admin', 'plain_1')`);
+      } finally { rmSync(folder, { recursive: true }); }
     });
 
     await t.test('requests from another site are refused', async () => {
