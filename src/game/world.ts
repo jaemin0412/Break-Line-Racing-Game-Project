@@ -9,7 +9,7 @@ import { Atmosphere, SUN_AZIMUTH, sunlightColor, type SkyLook } from './atmosphe
 import { SEA_LEVEL, Terrain, fbm, type TerrainStyle } from './terrain'
 import type { DustLook } from './trackEffects'
 import { SurfaceLibrary, facadeMaterial, groundMaterial, railMaterial as steelRail, roadMaterial, rockMaterial, tintTo, type GroundLook } from './surfaces'
-import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, palmGeometry, pineGeometry, placed, scatter, seededRandom, slopeAt, type Spot } from './scenery'
+import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, palmGeometry, pineGeometry, placed, scatter, sceneryScale, seededRandom, slopeAt, type Spot } from './scenery'
 
 type TrackPalette = {
   skyTop: string; skyMid: string; skyLow: string; fog: string
@@ -533,6 +533,8 @@ export class World {
   private readonly look: TrackLook
   private readonly library: SurfaceLibrary
   private readonly terrain: Terrain
+  /** 코스가 길수록 길가 소품도 그만큼 늘려 빈 구간이 생기지 않게 한다. */
+  private readonly spread: number
   private readonly atmosphere: Atmosphere
   private readonly waves: THREE.Texture[] = []
   private readonly sunOffset = new THREE.Vector3()
@@ -544,6 +546,7 @@ export class World {
     this.look = TRACK_LOOKS[track.id] ?? TRACK_LOOKS['harbor-tech-loop']
     this.library = new SurfaceLibrary(anisotropyFor(shadowMapSize))
     this.terrain = new Terrain(track, this.look.terrain)
+    this.spread = sceneryScale(track.length)
     const elevation = THREE.MathUtils.degToRad(this.look.sunElevation ?? this.look.sky.elevation)
     this.sunOffset.set(SUN_SIDE.x * Math.cos(elevation), Math.sin(elevation), SUN_SIDE.z * Math.cos(elevation)).multiplyScalar(190)
     const skyElevation = THREE.MathUtils.degToRad(this.look.sky.elevation)
@@ -970,7 +973,7 @@ export class World {
     const random = seededRandom(count)
     const { ground } = this.look
     const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.45, ground.strata, this.track.id === 'glacier-crown' ? 1 : 0)
-    const spots = scatter(this.terrain, count, near + 4, 95, random)
+    const spots = scatter(this.terrain, Math.round(count * this.spread), near + 4, 95, random)
     for (let shape = 0; shape < 3; shape += 1) {
       const matrices = spots.filter((_, i) => i % 3 === shape).map(spot => {
         // 도로에 가까운 바위는 작게 둬서 시야를 가리지 않는다.
@@ -986,7 +989,7 @@ export class World {
   private grass(count: number, tones: string[]): THREE.InstancedMesh {
     const random = seededRandom(count + 1)
     const { geometry, material } = grassTuft(tones, random)
-    const spots = scatter(this.terrain, count, 4.6, 34, random, (x, _y, z) => fbm(x * 0.06, z * 0.06, 2) > 0.47 && slopeAt(this.terrain, x, z) < 0.6)
+    const spots = scatter(this.terrain, Math.round(count * this.spread), 4.6, 34, random, (x, _y, z) => fbm(x * 0.06, z * 0.06, 2) > 0.47 && slopeAt(this.terrain, x, z) < 0.6)
     const mesh = instances(geometry, material, spots.map(spot => {
       const scale = 0.7 + spot.scale * 0.9
       return placed(spot.x, spot.y - 0.04, spot.z, spot.yaw, scale, scale * (0.7 + spot.roll * 0.6), scale)
@@ -1229,7 +1232,7 @@ export class World {
     const random = seededRandom(31)
     const { trunk, leaves, leafMaterial } = palmGeometry(random)
     const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#86694f', roughness: 0.95 })
-    const spots = scatter(this.terrain, 190, 11, 75, random, (x, y, z) => y < 34 && fbm(x * 0.025, z * 0.025, 2) > 0.44 && slopeAt(this.terrain, x, z) < 0.5)
+    const spots = scatter(this.terrain, Math.round(190 * this.spread), 11, 75, random, (x, y, z) => y < 34 && fbm(x * 0.025, z * 0.025, 2) > 0.44 && slopeAt(this.terrain, x, z) < 0.5)
     const matrices = spots.map(spot => placed(spot.x, spot.y - 0.2, spot.z, spot.yaw, 0.8 + spot.scale * 0.65))
     group.add(instances(trunk, trunkMaterial, matrices, true), instances(leaves, leafMaterial, matrices, true))
     return group
@@ -1239,14 +1242,15 @@ export class World {
     const group = new THREE.Group()
     const random = seededRandom(count)
     const { trunk, leaves, leafMaterial } = pineGeometry(random, true)
-    const spots = scatter(this.terrain, count, 11, 150, random, (x, y, z) => y < 75 && fbm(x * 0.02 + 9, z * 0.02, 3) > 0.47 && slopeAt(this.terrain, x, z) < 0.75)
+    const spots = scatter(this.terrain, Math.round(count * this.spread), 11, 150, random, (x, y, z) => y < 75 && fbm(x * 0.02 + 9, z * 0.02, 3) > 0.47 && slopeAt(this.terrain, x, z) < 0.75)
     const matrices = spots.map(spot => placed(spot.x, spot.y - 0.25, spot.z, spot.yaw, 0.65 + spot.scale * 0.85))
     group.add(instances(trunk, new THREE.MeshStandardMaterial({ color: '#4a3b30', roughness: 0.96 }), matrices, true), instances(leaves, leafMaterial, matrices, true))
     return group
   }
 
   /** 창문이 있는 건물 숲. 서로 겹치지 않는 자리만 쓴다. */
-  private skyline(count: number, low: number, high: number): THREE.Group {
+  private skyline(base: number, low: number, high: number): THREE.Group {
+    const count = Math.round(base * this.spread)
     const group = new THREE.Group()
     const random = seededRandom(count)
     const spots: (Spot & { width: number; depth: number; height: number })[] = []
@@ -1294,7 +1298,7 @@ export class World {
     const colors: THREE.Color[] = []
     const tanks: THREE.Matrix4[] = []
     const used: { x: number; z: number; r: number }[] = []
-    for (const spot of scatter(this.terrain, 260, 30, 150, random)) {
+    for (const spot of scatter(this.terrain, Math.round(260 * this.spread), 30, 150, random)) {
       const isTank = random() < 0.28
       const width = isTank ? 13 + random() * 8 : 20 + random() * 10
       const depth = isTank ? width : 30 + random() * 26
@@ -1307,7 +1311,7 @@ export class World {
         sheds.push(placed(spot.x, spot.y - 4 + (height + 4) / 2, spot.z, Math.round(random() * 4) * 0.4, width, height + 4, depth))
         colors.push(new THREE.Color(['#8f9aa0', '#5f7f8d', '#a08a72', '#9c5b4a', '#b4b3a8'][Math.floor(random() * 5)]))
       }
-      if (used.length >= 34) break
+      if (used.length >= 34 * this.spread) break
     }
     group.add(instances(shed, facadeMaterial({ lit: 0, glow: 0, industrial: true }), sheds, true, colors))
     group.add(instances(tank, new THREE.MeshStandardMaterial({ color: '#d3d6d4', roughness: 0.5, metalness: 0.35 }), tanks, true))
@@ -1372,7 +1376,7 @@ export class World {
     const random = seededRandom(12)
     const { ground } = this.look
     const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.8, 1)
-    const spots = scatter(this.terrain, 54, 26, 190, random)
+    const spots = scatter(this.terrain, Math.round(54 * this.spread), 26, 190, random)
     for (let shape = 0; shape < 3; shape += 1) {
       const matrices = spots.filter((_, i) => i % 3 === shape).flatMap(spot => {
         const room = this.terrain.clearanceAt(spot.x, spot.z)
@@ -1484,11 +1488,11 @@ export class World {
     const craneBraceGeometry = new THREE.BoxGeometry(0.28, 18, 0.28)
     const beaconGeometry = new THREE.SphereGeometry(0.24, 8, 6)
     const beaconMaterial = new THREE.MeshBasicMaterial({ color: '#ffd15a', toneMapped: false })
-    const cranePoints = [0.16, 0.48, 0.78]
+    const cranePoints = [0.1, 0.27, 0.48, 0.66, 0.86]
     const braceAngle = Math.atan2(8.1, 16)
 
     for (let i = 0; i < cranePoints.length; i += 1) {
-      const side = i === 1 ? -1 : 1
+      const side = i % 2 === 1 ? -1 : 1
       const anchor = this.groundAt(this.track.length * cranePoints[i], side * (this.track.halfWidth + 27))
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 17) continue
 
@@ -1535,9 +1539,10 @@ export class World {
       group.add(crane)
     }
 
-    for (let i = 0; i < 6; i += 1) {
+    const stacks = Math.round(6 * this.spread)
+    for (let i = 0; i < stacks; i += 1) {
       const side = i % 2 === 0 ? -1 : 1
-      const arc = this.track.length * (0.08 + i * 0.145)
+      const arc = this.track.length * (0.08 + i * 0.87 / stacks)
       const anchor = this.groundAt(arc, side * (this.track.halfWidth + 20))
       if (this.track.distanceToCenter(anchor.x, anchor.z) < this.track.halfWidth + 12) continue
 

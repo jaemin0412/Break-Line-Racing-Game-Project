@@ -3,46 +3,48 @@
 import { writeFileSync } from 'node:fs'
 
 const SPACING = 11
+const CHECKPOINTS = 12
 
 /**
  * corners: [x, z, 반지름]. 첫 점은 출발선이며 직선 위에 있어야 한다(반지름 0).
  * 180도 헤어핀은 반지름의 두 배만큼 떨어진 90도 코너 두 개로 적는다.
+ * shortcuts의 from, to: 갈림목과 합류점에 가까운 본선 위의 점 [x, z]. 구울 때 체크포인트와 거리로 바꾼다.
  * heights: [한 바퀴에서의 위치 0~1, 높이 m]. 사이는 부드럽게 잇는다.
  */
 export const DESIGNS = [
   {
     file: 'track', id: 'harbor-tech-loop', name: '하버 스프린트', width: 18, laps: 3,
-    corners: [[-20, 92, 0], [100, 92, 20], [100, 44, 18], [44, 44, 20], [44, 2, 20], [104, 2, 20], [104, -84, 20], [60, -84, 20], [60, -42, 18], [12, -42, 18], [12, -84, 18], [-104, -84, 20], [-104, -36, 20], [-40, -36, 20], [-40, 6, 20], [-104, 6, 20], [-104, 92, 20]],
+    corners: [[-40, 140, 0], [200, 140, 45], [240, 0, 110], [200, -150, 48], [60, -150, 36], [60, -10, 36], [-70, -10, 36], [-70, -160, 30], [-130, -160, 30], [-130, 20, 60], [-250, 140, 34]],
   },
   {
     id: 'sunset-coast', name: '선셋 코스트', difficulty: 1, width: 20, laps: 3,
-    corners: [[-50, -125, 0], [125, -125, 32], [125, -35, 28], [45, -35, 28], [45, 25, 28], [140, 25, 28], [140, 120, 30], [70, 120, 28], [70, 64, 26], [10, 64, 26], [-20, 120, 28], [-145, 120, 30], [-145, 50, 28], [-60, 50, 28], [-60, -20, 28], [-145, -50, 30], [-145, -125, 30]],
-    heights: [[0, 2], [0.15, 6], [0.32, 14], [0.46, 20], [0.62, 12], [0.78, 16], [0.92, 5]],
-    shortcuts: [{ id: 'coast-cut', name: '해안 절벽길', fromCheckpoint: 8, toCheckpoint: 10, fromOffset: 38, toOffset: 75, joinSide: 1, handle: 58, exitHandle: 28, width: 15, bridgeLift: 3, points: [] }],
+    corners: [[-110, -190, 0], [50, -190, 130], [170, -245, 110], [285, -150, 60], [285, -10, 120], [225, 190, 55], [55, 190, 45], [55, 40, 45], [-95, 40, 42], [-95, 200, 38], [-171, 200, 38], [-171, 30, 85], [-280, -60, 75], [-250, -190, 55]],
+    heights: [[0, 2], [0.14, 8], [0.3, 20], [0.46, 26], [0.62, 16], [0.78, 20], [0.92, 5]],
+    shortcuts: [{ id: 'coast-cut', name: '해안 절벽길', from: [100, 190], to: [-95, 125], joinSide: 1, handle: 75, exitHandle: 40, width: 15, bridgeLift: 3, points: [] }],
   },
   {
-    id: 'neon-jetty', name: '네온 제티', difficulty: 2, width: 13, laps: 3,
-    corners: [[-60, -130, 0], [60, -130, 18], [60, -82, 18], [130, -82, 20], [130, 0, 18], [84, 0, 18], [84, -44, 16], [20, -44, 18], [20, 30, 18], [130, 30, 20], [130, 125, 20], [60, 125, 18], [60, 72, 18], [-10, 72, 18], [-10, 125, 18], [-130, 125, 20], [-130, 70, 20], [-60, 70, 18], [-60, 20, 18], [-130, 20, 20], [-130, -130, 24]],
-    heights: [[0, 1], [0.12, 8], [0.25, 15], [0.38, 9], [0.52, 3], [0.66, 12], [0.8, 16], [0.92, 6]],
-    shortcuts: [{ id: 'neon-cut', name: '네온 도심길', fromCheckpoint: 8, toCheckpoint: 10, fromOffset: 88, toOffset: 45, joinSide: 1, handle: 28, exitHandle: 30, width: 9.5, bridgeLift: 1.2, points: [] }],
+    id: 'neon-jetty', name: '네온 제티', difficulty: 2, width: 16, laps: 3,
+    corners: [[-130, -220, 0], [190, -220, 42], [190, -85, 38], [325, -85, 38], [325, 120, 42], [170, 120, 38], [170, -10, 36], [20, -10, 36], [20, 200, 32], [-44, 200, 32], [-44, 50, 42], [-230, 25, 44], [-230, -50, 70], [-285, -105, 75], [-290, -220, 42]],
+    heights: [[0, 1], [0.14, 9], [0.28, 20], [0.42, 12], [0.56, 4], [0.7, 16], [0.84, 18], [0.94, 5]],
+    shortcuts: [{ id: 'neon-cut', name: '네온 도심길', from: [215, 120], to: [20, 75], joinSide: 1, handle: 75, exitHandle: 40, width: 11.5, bridgeLift: 1.2, points: [] }],
   },
   {
-    id: 'harbor-tech-loop', name: '하버 테크니컬', difficulty: 3, width: 17, laps: 3,
-    corners: [[40, 135, 0], [-155, 135, 22], [-155, 70, 20], [-90, 70, 20], [-90, 20, 20], [-165, 20, 22], [-165, -125, 22], [-115, -125, 24], [-115, -40, 20], [-60, -40, 22], [-60, -125, 22], [-10, -125, 22], [-10, 75, 22], [38, 75, 22], [38, -60, 20], [85, -60, 20], [85, -125, 22], [160, -125, 22], [160, -25, 20], [95, -5, 20], [95, 50, 20], [160, 75, 20], [160, 135, 22]],
-    heights: [[0, 2], [0.12, 8], [0.26, 18], [0.4, 24], [0.54, 15], [0.68, 8], [0.8, 16], [0.92, 7]],
-    shortcuts: [{ id: 'harbor-slip', name: '컨테이너 직선길', fromCheckpoint: 3, toCheckpoint: 5, fromOffset: 124, toOffset: 54, joinSide: 1, handle: 33, exitHandle: 32, width: 12.5, bridgeLift: 1.5, points: [] }],
+    id: 'harbor-tech-loop', name: '하버 테크니컬', difficulty: 3, width: 18, laps: 3,
+    corners: [[40, 210, 0], [-260, 210, 45], [-260, 80, 36], [-120, 80, 36], [-120, -60, 36], [-260, -60, 36], [-260, -230, 42], [-50, -230, 40], [-50, 120, 32], [14, 120, 32], [14, 30, 90], [55, -50, 90], [55, -130, 38], [165, -130, 70], [300, -235, 36], [300, 0, 42], [160, 0, 38], [160, 210, 45]],
+    heights: [[0, 2], [0.12, 8], [0.26, 20], [0.4, 30], [0.54, 18], [0.68, 8], [0.8, 20], [0.92, 7]],
+    shortcuts: [{ id: 'harbor-slip', name: '컨테이너 직선길', from: [-260, 125], to: [-260, -115], joinSide: 1, handle: 60, exitHandle: 60, width: 13, bridgeLift: 1.5, points: [] }],
   },
   {
-    id: 'canyon-switchback', name: '캐니언 스위치백', difficulty: 4, width: 15, laps: 3,
-corners: [[40, 150, 0], [-135, 150, 20], [-140, 106, 20], [55, 102, 20], [60, 58, 20], [-95, 64, 20], [-95, 22, 20], [60, 20, 20], [60, -24, 20], [-140, -18, 20], [-140, -140, 22], [-62, -140, 20], [-62, -76, 20], [0, -76, 20], [0, -140, 20], [145, -140, 24], [145, -60, 20], [100, -35, 18], [105, 45, 18], [150, 70, 20], [150, 150, 22]],
-    heights: [[0, 2], [0.2, 13], [0.4, 26], [0.55, 33], [0.7, 23], [0.85, 12], [0.95, 4]],
-    shortcuts: [{ id: 'canyon-cut', name: '협곡 도약로', fromCheckpoint: 8, toCheckpoint: 10, fromOffset: 13, toOffset: 12, joinSide: -1, handle: 61, exitHandle: 72, width: 11, bridgeLift: 3.5, points: [] }],
+    id: 'canyon-switchback', name: '캐니언 스위치백', difficulty: 4, width: 16, laps: 3,
+    corners: [[60, 240, 0], [-260, 240, 34], [-260, 172, 34], [110, 160, 38], [110, 82, 38], [-35, 82, 38], [-35, -50, 38], [-155, -50, 36], [-155, 82, 38], [-280, 82, 42], [-325, -80, 120], [-280, -230, 48], [-100, -230, 85], [20, -140, 85], [140, -230, 85], [330, -230, 50], [330, -30, 42], [200, -30, 40], [200, 50, 85], [250, 130, 85], [250, 240, 44]],
+    heights: [[0, 2], [0.18, 16], [0.38, 34], [0.55, 44], [0.7, 28], [0.85, 14], [0.95, 4]],
+    shortcuts: [{ id: 'canyon-cut', name: '협곡 도약로', from: [15, 82], to: [-210, 82], joinSide: 1, handle: 60, exitHandle: 60, width: 12, bridgeLift: 3.5, points: [] }],
   },
   {
-    id: 'glacier-crown', name: '글레이셔 크라운', difficulty: 5, width: 14, laps: 3,
-    corners: [[30, 145, 0], [-120, 145, 22], [-165, 95, 17], [-60, 95, 18], [-60, 50, 18], [-160, 45, 18], [-160, 5, 18], [-85, 5, 18], [-85, -42, 18], [-165, -45, 18], [-165, -135, 20], [-105, -135, 20], [-55, -75, 18], [-5, -135, 20], [45, -135, 20], [45, -60, 18], [-30, -22, 18], [-10, 50, 18], [38, 60, 18], [85, 0, 18], [85, -135, 20], [155, -135, 20], [160, -65, 18], [125, -40, 18], [125, 0, 18], [165, 25, 18], [165, 78, 18], [100, 88, 18], [100, 145, 18]],
-    heights: [[0, 1], [0.15, 10], [0.3, 22], [0.45, 36], [0.58, 28], [0.72, 18], [0.86, 10], [0.95, 3]],
-    shortcuts: [{ id: 'glacier-cut', name: '빙하 균열길', fromCheckpoint: 2, toCheckpoint: 4, fromOffset: 99, toOffset: 69, joinSide: 1, handle: 25, exitHandle: 101, width: 10.5, points: [] }],
+    id: 'glacier-crown', name: '글레이셔 크라운', difficulty: 5, width: 16, laps: 3,
+    corners: [[40, 260, 0], [-150, 260, 50], [-300, 140, 32], [-90, 140, 38], [-90, 10, 38], [-290, 10, 34], [-290, -58, 34], [-60, -58, 42], [-60, -240, 34], [8, -240, 34], [8, 60, 34], [76, 60, 34], [76, -110, 40], [215, -110, 38], [215, -240, 38], [350, -240, 42], [350, 0, 80], [225, 110, 60], [225, 260, 45]],
+    heights: [[0, 1], [0.15, 14], [0.3, 32], [0.45, 52], [0.58, 40], [0.72, 24], [0.86, 12], [0.95, 3]],
+    shortcuts: [{ id: 'glacier-cut', name: '빙하 균열길', from: [165, -110], to: [350, -45], joinSide: -1, handle: 80, exitHandle: 45, width: 11.5, points: [] }],
   },
 ]
 /** 꺾은선을 원호로 둥글린 길을 0.25m 간격의 점으로 편다. */
@@ -108,10 +110,23 @@ export function build({ file, corners, heights, shortcuts, ...rest }) {
     while (lengths[cursor + 1] < (i * total) / count) cursor += 1
     points.push(path[cursor].map(value => Math.round(value * 10) / 10))
   }
+  // 바로 앞 체크포인트와 거기서부터의 거리로 적는다.
+  const anchor = ([x, z]) => {
+    let best = 0
+    path.forEach((point, i) => { if (Math.hypot(point[0] - x, point[1] - z) < Math.hypot(path[best][0] - x, path[best][1] - z)) best = i })
+    const spacing = total / CHECKPOINTS
+    const checkpoint = Math.floor(lengths[best] / spacing)
+    return [checkpoint, Math.round(lengths[best] - checkpoint * spacing)]
+  }
+  const routes = shortcuts?.map(({ id, name, from, to, ...route }) => {
+    const [fromCheckpoint, fromOffset] = anchor(from)
+    const [toCheckpoint, toOffset] = anchor(to)
+    return { id, name, fromCheckpoint, toCheckpoint, fromOffset, toOffset, ...route }
+  })
   return {
-    version: 1, ...rest, checkpoints: 12, points,
+    version: 1, ...rest, checkpoints: CHECKPOINTS, points,
     ...(heights && { heights: points.map((_, i) => Math.round(heightAt(heights, i / count) * 10) / 10) }),
-    ...(shortcuts && { shortcuts }),
+    ...(routes && { shortcuts: routes }),
   }
 }
 

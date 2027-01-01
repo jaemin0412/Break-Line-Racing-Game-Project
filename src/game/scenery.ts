@@ -36,6 +36,9 @@ export function scatter(terrain: Terrain, count: number, near: number, far: numb
   return spots
 }
 
+/** 소품 개수에 곱하는 값. 개수는 1.5km 코스에 맞춰 정해 두었다. */
+export const sceneryScale = (length: number): number => Math.max(1, Math.min(2, length / 1500))
+
 export function slopeAt(terrain: Terrain, x: number, z: number): number {
   const reach = 2.5
   return Math.hypot(terrain.heightAt(x + reach, z) - terrain.heightAt(x - reach, z), terrain.heightAt(x, z + reach) - terrain.heightAt(x, z - reach)) / (reach * 2)
@@ -346,7 +349,7 @@ export function grandstands(track: Track, terrain: Terrain, night: boolean): THR
   const length = 30
   let count = 0
   for (const fraction of [0.985, 0.03, 0.06, 0.94, 0.3, 0.36, 0.52, 0.58, 0.72, 0.78]) {
-    if (count >= 4) break
+    if (count >= Math.round(4 * sceneryScale(track.length))) break
     for (const side of [1, -1]) {
       const s = track.length * fraction
       const offset = side * (track.halfWidth + 9)

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import rules from '../shared/rules.json'
+import { DEFAULT_TRACK } from '../src/game/track'
+import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 import { BUILD, decode, generateRoom, MAX_MESSAGE_BYTES, parseEnvelope, sanitizeRoom, validRoom, type Pose, type RoomState, type Welcome } from '../src/net/protocol'
 
 const ROOM = 'ABC123'
@@ -44,6 +46,15 @@ describe('v3 room lifecycle', () => {
     expect(decode(welcome({ progress: undefined }), ROOM, -1)).toBeNull()
     expect(decode(welcome({ max_players: 8 }), ROOM, -1)).toBeNull()
     expect(decode(welcome({ role: 'p5' }), ROOM, -1)).toBeNull()
+  })
+  it('온라인에서 고를 수 있는 모든 코스를 받아들인다', () => {
+    for (const { id, name, width, laps, checkpoints, points, heights } of [DEFAULT_TRACK, ...TIME_ATTACK_TRACKS]) {
+      const message = baseWelcome()
+      const text = welcome({ rules: { ...rules, ...message.rules, vehicles: rules.vehicles, track: { id, name, width, laps, checkpoints, points, heights } } })
+      // 서버가 덧붙이는 값이 늘어도 한도를 넘지 않게 여유를 둔다.
+      expect(text.length, name).toBeLessThan(MAX_MESSAGE_BYTES * 0.8)
+      expect(decode(text, ROOM, -1), name).not.toBeNull()
+    }
   })
   it('accepts optional vehicle tuning only when every vehicle is bounded', () => {
     const tuning = { accel: 1, brake: 1, maxSpeed: 1, grip: 1, driftGrip: 1, turnRate: 1, driftTurn: 1, driftCharge: 1, mass: 1 }

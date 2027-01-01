@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { instances, placed, scatter, seededRandom } from './scenery'
+import { instances, placed, scatter, sceneryScale, seededRandom } from './scenery'
 import { facadeMaterial } from './surfaces'
 import type { Terrain } from './terrain'
 import type { Track } from './track'
@@ -161,9 +161,10 @@ function addCells(mesh: THREE.InstancedMesh, cells: readonly number[]): THREE.In
 export function neonCity(track: Track, terrain: Terrain): THREE.Group {
   const group = new THREE.Group()
   const random = seededRandom(150)
+  const spread = sceneryScale(track.length)
   const buildings: Building[] = []
-  for (const spot of scatter(terrain, 480, 24, 300, random)) {
-    if (buildings.length >= 165) break
+  for (const spot of scatter(terrain, Math.round(480 * spread), 24, 300, random)) {
+    if (buildings.length >= 165 * spread) break
     const clearance = terrain.clearanceAt(spot.x, spot.z)
     const round = random() < 0.14
     const width = 11 + random() * 14

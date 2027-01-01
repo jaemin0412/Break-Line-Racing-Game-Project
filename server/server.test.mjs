@@ -520,7 +520,7 @@ test('the host changes the course in the lobby; everyone gets its rules and must
     const update = await guest.wait(value => value.type === 'course');
     assert.equal(update.rules.track.id, 'glacier-crown');
     assert.equal(update.rules.track.heights.length, update.rules.track.points.length);
-    assert.ok(update.rules.car.maxSpeed < host.welcome.rules.car.maxSpeed);
+    assert.equal(update.rules.car.maxSpeed, host.welcome.rules.car.maxSpeed);
     assert.ok(update.rules.race_timeout_ms > host.welcome.rules.race_timeout_ms);
     assert.ok(JSON.stringify(update).length < 16_384);
     const state = await guest.wait(value => value.type === 'room' && value.course === 'glacier-crown');

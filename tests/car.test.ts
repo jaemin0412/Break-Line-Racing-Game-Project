@@ -73,7 +73,7 @@ describe('own car', () => {
   })
 
   it('reaches a top speed set by the server rules', () => {
-    expect(rules.maxSpeed).toBe(92)
+    expect(rules.maxSpeed).toBe(52)
     const wide = wideTrack()
     const car = new OwnCar()
     const start = wide.pointAt(0, 0)

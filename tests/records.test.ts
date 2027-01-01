@@ -106,7 +106,7 @@ describe('고스트', () => {
 describe('서버의 기록 검사', () => {
   it('복귀하자마자 부스터를 써도 통과한다', () => {
     for (const data of TIME_ATTACK_TRACKS) expect(check(data, drive(data, { boost: true, vehicle: 'turbo', stops: true })), data.id).toBeNull()
-  })
+  }, 30_000)
 
   it('서버가 쓰는 지름길 파일이 지금 코스와 맞다', () => {
     // 다르면 node scripts/build-shortcut-paths.mjs를 실행한다.

@@ -87,16 +87,27 @@ describe('course layouts', () => {
   it('모든 코스에 90도 안팎 코너와 180도 코너가 섞여 있다', () => {
     for (const { data } of COURSES) {
       const turns = new CornerMap(new Track(data)).corners.map(corner => Math.abs(corner.turn) / DEGREE)
-      expect(turns.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(10)
-      expect(turns.filter(turn => turn >= 75 && turn <= 110).length, `${data.id} 90도`).toBeGreaterThanOrEqual(4)
+      expect(turns.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(7)
+      expect(turns.filter(turn => turn >= 75 && turn <= 110).length, `${data.id} 90도`).toBeGreaterThanOrEqual(3)
       expect(turns.filter(turn => turn >= 160).length, `${data.id} 180도`).toBeGreaterThanOrEqual(1)
+    }
+  })
+
+  it('코너 사이에 다음 코너를 준비할 구간이 있고, 길게 달리는 구간도 있다', () => {
+    for (const { data } of COURSES) {
+      const course = new Track(data)
+      const { corners } = new CornerMap(course)
+      const gaps = corners.map((corner, i) => (corners[(i + 1) % corners.length].start - corner.end + course.length) % course.length).sort((a, b) => a - b)
+      expect(gaps[0], `${data.id} 가장 짧은 사이`).toBeGreaterThan(40)
+      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(65)
+      expect(gaps[gaps.length - 1], `${data.id} 가장 긴 사이`).toBeGreaterThan(200)
     }
   })
 
   it('모든 코스를 벽에 닿지 않고 한 바퀴 돌 수 있다', () => {
     for (const { data, maxSpeed } of COURSES) {
       const result = lap(new Track(data), maxSpeed, 16)
-      if (process.env.LAP_LOG) console.log(data.id, maxSpeed, JSON.stringify(result))
+      if (process.env.LAP_LOG) process.stderr.write(`${data.id} ${maxSpeed} ${JSON.stringify(result)}\n`)
       expect(result.seconds, `${data.id} 완주`).toBeLessThan(150)
       expect(result.wall, `${data.id} 벽`).toBe(0)
     }
