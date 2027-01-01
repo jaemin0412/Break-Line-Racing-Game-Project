@@ -387,13 +387,11 @@ export class Game {
   get boostSlots(): number { return this.own.boostSlots }
   get drifting(): boolean { return this.own.drifting }
   get driftStrength(): number { return this.own.driftStrength }
-  /** 드리프트 키를 놓고 미끄러지는 중이면 풀기 위해 꺾을 쪽. 오른쪽이 1, 왼쪽이 -1, 아니면 0. */
-  get counterSide(): number { return this.own.driftLocked && !this.input.handbrake ? -this.own.driftSide : 0 }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
   get wrongWay(): boolean { return this.wrongWayDetector.active }
   /** 가속해도 나아가지 못하고 있다. 복귀 키를 알려 줄 때다. */
   get stuck(): boolean { return this.ownsLiveCar() && this.stuckDetector.active }
-  /** 풀리기 전에 드리프트를 다시 건 직후(투드립). */
+  /** 풀리자마자 드리프트를 다시 건 직후(투드립). */
   get redrift(): boolean { return this.own.drifting && this.own.redriftSeconds > 0 }
   get turbo(): boolean { return this.own.turboRemaining > 0 }
   /** 앞차의 바람길을 타는 정도(0~1). */
@@ -1119,8 +1117,6 @@ export class Game {
   /** 내가 결승선을 지났다. 꽃가루를 터뜨리고 카메라를 차 앞으로 돌린다. */
   private celebrate(): void {
     this.finishSeconds = 0
-    // 이제부터 차가 스스로 달리므로 풀어 줄 사람이 없다.
-    this.own.releaseDrift()
     if (!this.reducedMotion) this.confetti.burst(this.track.pointAt(0, 0), this.track.halfWidth + 1.4)
   }
 

@@ -19,20 +19,10 @@ const DRIFT_ANGLE_FADE = 0.15
 /** 부스터 중 가장 깊은 드리프트에서 더해지는 회전 배율과 접지력. 빨라진 만큼 바깥으로 밀려 벽에 박는 일을 막는다. */
 const BOOST_DRIFT_TURN = 0.5
 const BOOST_DRIFT_GRIP = 1.6
-/** 드리프트가 이 세기를 넘은 적이 있으면 반대로 꺾어야 풀린다. 그보다 약하면 키를 놓는 순간 풀린다. */
-const DRIFT_LOCK_STRENGTH = 0.5
-/** 드리프트가 풀리기 전에 다시 건 것을 화면에 알려 주는 시간(초). */
+/** 드리프트가 풀린 뒤 차체가 아직 돌아오는 동안 다시 걸어 이어 갈 수 있는 시간(초). 늦을수록 남은 깊이가 줄어든다. */
+const REDRIFT_WINDOW = 0.5
+/** 다시 건 것을 화면에 알려 주는 시간(초). */
 const REDRIFT_SHOWN = 0.9
-/** 가장 깊은 드리프트를 풀려면 반대로 끝까지 꺾고 있어야 하는 시간(초). 얕으면 그만큼 짧아진다. */
-const DRIFT_COUNTER_SECONDS = 0.45
-/** 이만큼은 반대로 꺾어야 푸는 것으로 본다. */
-const COUNTER_DEAD = 0.08
-/** 방향키를 놓아도 드리프트하던 쪽으로 차가 끌려가는 정도. */
-const DRIFT_DRAG_STEER = 0.35
-/** 반대로 꺾는 동안 차 머리가 돌아오는 정도. 작을수록 드리프트로 만든 방향이 남는다. */
-const COUNTER_STEER = 0.55
-/** 벽에 이보다 세게(m/s) 부딪히면 드리프트가 끊긴다. */
-const DRIFT_BREAK_IMPACT = 5
 const MIN_DRIFT_RELEASE_CHARGE = 0.08
 export const MAX_BOOST_SLOTS = 3
 const BOOST_DURATION = 2
@@ -82,14 +72,13 @@ export class OwnCar implements Motion {
   boostSlots = 0
   boostRemaining = 0
   drifting = false
-  /** 드리프트의 깊이(0~1). 깊게 걸렸으면 키를 놓아도 남아 있고, 반대로 꺾어야 줄어든다. */
   driftStrength = 0
-  /** 드리프트하는 쪽. 오른쪽이 1, 왼쪽이 -1, 드리프트가 아니면 0. */
-  driftSide = 0
-  /** 반대로 꺾어야 풀리는 깊은 드리프트인지. */
-  driftLocked = false
-  /** 풀리기 전에 드리프트를 다시 걸었다고(투드립) 알려 줄 남은 시간(초). */
+  /** 드리프트가 풀리자마자 다시 걸었다고(투드립) 알려 줄 남은 시간(초). */
   redriftSeconds = 0
+  /** 방금 끝난 드리프트. `side`는 오른쪽이 1이고, `left`는 이어 갈 수 있는 남은 시간(초)이다. */
+  private lastDrift = { side: 0, strength: 0, left: 0 }
+  /** 투드립으로 이어받은 깊이. 키를 누르는 동안 이보다 얕아지지 않는다. */
+  private carriedStrength = 0
   private handbrakeWasHeld = false
   /** 미니 터보가 남은 시간(초). */
   turboRemaining = 0
@@ -113,7 +102,7 @@ export class OwnCar implements Motion {
   }
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, driftSide: 0, driftLocked: false, redriftSeconds: 0, handbrakeWasHeld: false, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, redriftSeconds: 0, lastDrift: { side: 0, strength: 0, left: 0 }, carriedStrength: 0, handbrakeWasHeld: false, boostWasHeld: false })
     this.capture()
   }
 
@@ -132,34 +121,6 @@ export class OwnCar implements Motion {
     const { boostSlots, boostCharge } = this
     this.place(near.cx, near.cz, Math.atan2(near.tx, near.tz))
     Object.assign(this, { boostSlots, boostCharge, vx: near.tx * speed, vz: near.tz * speed, forward: speed })
-  }
-
-  /** 반대로 꺾지 않고 드리프트를 끊는다. 모은 게이지는 남지만 미니 터보는 나가지 않는다. */
-  releaseDrift(): void {
-    if (!this.drifting) return
-    this.drifting = false
-    this.driftStrength = this.driftSide = 0
-    this.driftLocked = false
-    this.storeDriftCharge()
-  }
-
-  /** 드리프트로 모은 게이지만큼 미니 터보를 켠다. */
-  private fireMiniTurbo(): void {
-    this.turboRemaining = Math.max(this.turboRemaining, MINI_TURBO.find(level => this.driftCharge >= level.charge)?.seconds ?? 0)
-  }
-
-  /** 드리프트로 모은 게이지를 부스터 게이지로 옮긴다. */
-  private storeDriftCharge(): void {
-    if (this.driftCharge < MIN_DRIFT_RELEASE_CHARGE) return
-    if (this.boostSlots < MAX_BOOST_SLOTS) {
-      this.boostCharge += this.driftCharge
-      while (this.boostCharge >= 1 && this.boostSlots < MAX_BOOST_SLOTS) {
-        this.boostCharge -= 1
-        this.boostSlots += 1
-      }
-      if (this.boostSlots >= MAX_BOOST_SLOTS) this.boostCharge = 0
-    }
-    this.driftCharge = 0
   }
 
   /** A clean start boost: it uses the existing effect without spending a drift-earned slot. */
@@ -206,42 +167,39 @@ export class OwnCar implements Motion {
     // Drift turn, grip loss and charge all scale continuously with how firmly the brake is held.
     const wasDrifting = this.drifting
     const handbrakeStrength = input.handbrake ? Math.max(0, Math.min(1, input.handbrakeStrength)) : 0
+    this.drifting = handbrakeStrength > 0.04 && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
     const pressed = handbrakeStrength > 0.04 && !this.handbrakeWasHeld
     this.handbrakeWasHeld = handbrakeStrength > 0.04
     this.redriftSeconds = Math.max(0, this.redriftSeconds - dt)
-    if (wasDrifting && pressed && vf > 7) {
-      // 투드립: 차체가 돌아오기 전에 키를 다시 누르면 남은 미끄러짐에서 바로 이어 간다. 모은 것은 지금 받고 게이지는 새로 모은다.
-      this.fireMiniTurbo()
-      this.storeDriftCharge()
-      this.redriftSeconds = REDRIFT_SHOWN
-      if (input.steer * this.driftSide < -0.12) {
-        this.driftSide = Math.sign(input.steer)
-        this.driftStrength = handbrakeStrength
-        this.driftLocked = false
-      }
-    }
-    const counter = Math.max(0, -input.steer * this.driftSide)
-    if (!wasDrifting) {
-      if (handbrakeStrength > 0.04 && Math.abs(input.steer) > 0.12 && vf > 7) {
-        this.driftSide = Math.sign(input.steer)
-        this.driftStrength = handbrakeStrength
-      }
-    } else if (counter > COUNTER_DEAD) this.driftStrength -= counter * dt / DRIFT_COUNTER_SECONDS
-    else if (handbrakeStrength > 0 || this.driftLocked) this.driftStrength = Math.max(this.driftStrength, handbrakeStrength)
-    else this.driftStrength = 0
-    if (this.driftStrength >= DRIFT_LOCK_STRENGTH) this.driftLocked = true
-    this.drifting = this.driftSide !== 0 && this.driftStrength > 0 && vf > 7
-    if (!this.drifting) {
-      this.driftStrength = this.driftSide = 0
-      this.driftLocked = false
+    const last = this.lastDrift
+    if (this.drifting) {
+      const side = Math.sign(input.steer)
+      if (!wasDrifting) {
+        // 투드립: 차체가 돌아오기 전에 키를 다시 누르면 이어 간다. 같은 쪽이면 남은 깊이를 이어받는다.
+        const chained = pressed && last.left > 0
+        this.carriedStrength = chained && side === last.side ? last.strength * last.left / REDRIFT_WINDOW : 0
+        if (chained) this.redriftSeconds = REDRIFT_SHOWN
+      } else if (side !== last.side) this.carriedStrength = 0
+      this.driftStrength = Math.max(handbrakeStrength, this.carriedStrength)
+      Object.assign(last, { side, strength: this.driftStrength, left: REDRIFT_WINDOW })
+    } else {
+      this.driftStrength = 0
+      last.left = Math.max(0, last.left - dt)
     }
     if (this.drifting) {
-      // 키를 놓은 뒤에는 미끄러지기만 하고 게이지는 더 차지 않는다.
-      if (handbrakeStrength > 0 && counter <= COUNTER_DEAD) this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
+      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
     } else {
-      if (wasDrifting && vf > 7) this.fireMiniTurbo()
+      if (wasDrifting && vf > 7) this.turboRemaining = Math.max(this.turboRemaining, MINI_TURBO.find(level => this.driftCharge >= level.charge)?.seconds ?? 0)
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
-        this.storeDriftCharge()
+        if (this.boostSlots < MAX_BOOST_SLOTS) {
+          this.boostCharge += this.driftCharge
+          while (this.boostCharge >= 1 && this.boostSlots < MAX_BOOST_SLOTS) {
+            this.boostCharge -= 1
+            this.boostSlots += 1
+          }
+          if (this.boostSlots >= MAX_BOOST_SLOTS) this.boostCharge = 0
+        }
+        this.driftCharge = 0
       } else {
         this.driftCharge = Math.max(0, this.driftCharge - dt * 2.5)
       }
@@ -277,17 +235,14 @@ export class OwnCar implements Motion {
     // 부스터가 막 끝나 아직 최고 속도보다 빠를 때도 넘친 만큼 도와준다.
     const boostDrift = this.driftStrength * (boostActive ? 1 : Math.max(0, Math.min(1, (vf / rules.maxSpeed - 1) / (BOOST_CAP - 1))))
     turn *= 1 + BOOST_DRIFT_TURN * boostDrift
-    let steer = input.steer
     if (this.drifting && vf > 0) {
-      const into = steer * this.driftSide
-      steer = this.driftSide * (into < -COUNTER_DEAD ? into * COUNTER_STEER : Math.max(DRIFT_DRAG_STEER, into))
-      const angle = Math.atan2(vr, vf) * Math.sign(steer)
+      const angle = Math.atan2(vr, vf) * Math.sign(input.steer)
       const limit = DRIFT_ANGLE[0] + (DRIFT_ANGLE[1] - DRIFT_ANGLE[0]) * this.driftStrength
       turn *= Math.max(0, Math.min(1, 1 - (angle - limit) / DRIFT_ANGLE_FADE))
     }
     // With local +Z forward, a Three.js camera behind the car sees positive world-X on screen-left.
     // Keep positive input as the player's screen-right intent by turning yaw in the opposite sign.
-    this.yaw -= steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
+    this.yaw -= input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
     this.yaw += this.yawVelocity * dt
     this.yawVelocity *= Math.exp(-dt * 8)
 
@@ -320,7 +275,6 @@ export class OwnCar implements Motion {
     this.x = near.cx + near.rx * side * limit
     this.z = near.cz + near.rz * side * limit
     const outward = (this.vx * near.rx + this.vz * near.rz) * side
-    if (outward > DRIFT_BREAK_IMPACT) this.releaseDrift()
     if (outward > 0) {
       // Remove the outward component, add a small bounce, and scrub speed along the wall.
       this.vx -= near.rx * side * outward * 1.25

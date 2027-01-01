@@ -33,12 +33,6 @@ function onGrid(lateral = 0): OwnCar {
   return car
 }
 
-/** 오른쪽 드리프트를 반대로 꺾어 푼다. */
-const counterSteer = (car: OwnCar, on: Track) => {
-  for (let t = 0; t < 1 && car.drifting; t += STEP) car.step(STEP, throttle(-1), on, rules)
-  car.step(STEP, throttle(), on, rules)
-}
-
 describe('own car', () => {
   it('accelerates from rest along its heading', () => {
     const car = onGrid()
@@ -184,7 +178,7 @@ describe('own car', () => {
     for (let t = 0; t < 0.8; t += STEP) car.step(STEP, throttle(1, true), wide, rules)
     expect(car.driftCharge).toBeGreaterThan(0.35)
 
-    counterSteer(car, wide)
+    for (let t = 0; t < 0.1; t += STEP) car.step(STEP, throttle(), wide, rules)
     expect(car.driftCharge).toBe(0)
     expect(car.boostSlots).toBe(1)
     expect(car.boostCharge).toBe(0)
@@ -209,7 +203,7 @@ describe('own car', () => {
 
     const briefDrift = () => {
       for (let t = 0; t < 0.22; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
-      counterSteer(car, wide)
+      car.step(STEP, throttle(), wide, rules)
     }
     briefDrift()
     briefDrift()
@@ -224,7 +218,7 @@ describe('own car', () => {
     expect(car.boostCharge).toBeGreaterThan(0.25)
     const fullDrift = () => {
       for (let t = 0; t < 0.55; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
-      counterSteer(car, wide)
+      car.step(STEP, throttle(), wide, rules)
     }
     fullDrift()
     fullDrift()
@@ -243,7 +237,7 @@ describe('own car', () => {
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
     const fullDrift = () => {
       for (let t = 0; t < 0.55; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
-      counterSteer(car, wide)
+      car.step(STEP, throttle(), wide, rules)
     }
     fullDrift()
     fullDrift()

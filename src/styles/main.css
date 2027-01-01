@@ -1172,5 +1172,4 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .hud-standings[data-ranked='true'] .hud-driver { min-width: 158px; }
   .hud-standings[data-ranked='true'] .hud-driver small { min-width: 30px; font-size: 10px; }
 }
-.hud-arcade-pop[data-tone='counter'] { color: #fff; font-size: clamp(16px, 2.6vw, 26px); letter-spacing: .04em; text-shadow: 0 2px 6px #000; }
 .hud-arcade-pop[data-tone='redrift'] { color: #ff6b16; font-size: clamp(22px, 3.6vw, 36px); text-shadow: 0 2px 6px #000; }

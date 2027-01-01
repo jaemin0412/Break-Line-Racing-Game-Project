@@ -95,9 +95,7 @@ export type HudView = {
   boostCharge: number
   boostSlots: number
   drifting: boolean
-  /** 드리프트를 풀려면 꺾어야 할 쪽. 오른쪽이 1, 왼쪽이 -1, 안내할 때가 아니면 0. */
-  counterSide: number
-  /** 드리프트가 풀리기 전에 다시 건 직후. */
+  /** 드리프트가 풀리자마자 다시 건 직후. */
   redrift: boolean
   boosting: boolean
   /** 드리프트를 놓고 나서 미니 터보로 밀리는 중. */
@@ -636,7 +634,6 @@ export class Ui {
       : view.mode === 'time-attack' ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
     this.q<HTMLElement>('.hud-best').dataset.split = splitVisible ? (this.splitDelta < 0 ? 'ahead' : 'behind') : ''
     this.updateCorner(view.corner)
-    const counterText = view.counterSide === 0 ? '' : t(view.counterSide < 0 ? 'hud.counter.left' : 'hud.counter.right')
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
     const stage = driftStage(view.driftStrength)
     // 지금 드리프트로 모으는 양까지 더해, 놓으면 얼마나 차는지 미리 보여 준다.
@@ -647,7 +644,7 @@ export class Ui {
     boostPanel.dataset.state = packReady ? 'full' : driftState
     boostPanel.dataset.depth = view.drifting ? String(stage) : ''
     const boostKey = this.input.method === 'gamepad' ? 'RB' : 'Ctrl'
-    this.set('drift-label', view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : packReady ? t('hud.boost.release') : view.counterSide !== 0 ? counterText : view.drifting ? t(`hud.drifting.${stage}`)
+    this.set('drift-label', view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : packReady ? t('hud.boost.release') : view.drifting ? t(`hud.drifting.${stage}`)
       : view.boostSlots > 0 ? this.input.method === 'touch' ? t('hud.boost.ready.touch') : t('hud.boost.ready', { key: boostKey }) : t(view.boostCharge > 0 ? 'hud.boost.charging' : 'hud.drift'))
     this.q<HTMLElement>('.boost-pending').style.transform = `scaleX(${pending})`
     this.q<HTMLElement>('.boost-stored').style.transform = `scaleX(${packsFull ? 1 : view.boostCharge})`
@@ -722,10 +719,10 @@ export class Ui {
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
-    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.counterSide !== 0 ? counterText : view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
+    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.counterSide !== 0 ? 'counter' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
+    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
     const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
