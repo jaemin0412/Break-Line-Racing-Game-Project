@@ -129,26 +129,25 @@ describe('own car', () => {
     expect(Math.abs(drifting.lateral)).toBeGreaterThan(grippedLateral * 1.5)
   })
 
-  it('scales drift turning smoothly between normal grip and full handbrake', () => {
+  it('누르는 순간 확 꺾이지 않고, 이어 누르면 세기만큼 더 꺾인다', () => {
     const wide = wideTrack()
     const start = wide.pointAt(0, 0)
-    const turnAfterOneStep = (strength: number): number => {
+    const turnAfter = (strength: number, seconds: number): number => {
       const car = new OwnCar()
       car.place(start.x, start.z, start.yaw)
       car.vx = Math.sin(start.yaw) * 24
       car.vz = Math.cos(start.yaw) * 24
       car.forward = 24
-      car.step(STEP, {
+      for (let t = 0; t < seconds; t += STEP) car.step(STEP, {
         ...IDLE_INPUT, steer: 0.8, handbrake: true, handbrakeStrength: strength,
       }, wide, rules)
       return car.yaw - start.yaw
     }
 
-    const normal = turnAfterOneStep(0)
-    const gentle = turnAfterOneStep(0.35)
-    const full = turnAfterOneStep(1)
-    expect(Math.abs(gentle)).toBeGreaterThan(Math.abs(normal))
-    expect(Math.abs(gentle)).toBeLessThan(Math.abs(full))
+    for (const strength of [0.35, 1]) expect(Math.abs(turnAfter(strength, STEP))).toBeLessThanOrEqual(Math.abs(turnAfter(0, STEP)) * 1.02)
+    const gentle = turnAfter(0.35, 0.8)
+    expect(Math.abs(gentle)).toBeGreaterThan(Math.abs(turnAfter(0, 0.8)) * 0.98)
+    expect(Math.abs(gentle)).toBeLessThan(Math.abs(turnAfter(1, 0.8)))
   })
 
   it('깊게 누를수록 차가 더 꺾이고 게이지가 더 차며, 오래 눌러도 돌아 버리지 않는다', () => {
@@ -165,8 +164,9 @@ describe('own car', () => {
     const [light, middle, deep] = [0.25, 0.6, 1].map(strength => drift(strength))
     expect(middle.angle).toBeGreaterThan(light.angle + 8)
     expect(deep.angle).toBeGreaterThan(middle.angle + 8)
-    expect(middle.charge).toBeGreaterThan(light.charge * 2)
-    expect(deep.charge).toBeGreaterThan(middle.charge * 1.3)
+    const [lightCharge, middleCharge, deepCharge] = [0.25, 0.6, 1].map(strength => drift(strength, 0.4).charge)
+    expect(middleCharge).toBeGreaterThan(lightCharge * 2)
+    expect(deepCharge).toBeGreaterThan(middleCharge * 1.3)
     expect(drift(1, 1.4).angle).toBeLessThan(62)
   })
 
@@ -202,7 +202,7 @@ describe('own car', () => {
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
 
     const briefDrift = () => {
-      for (let t = 0; t < 0.18; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      for (let t = 0; t < 0.16; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
       car.step(STEP, throttle(), wide, rules)
     }
     briefDrift()

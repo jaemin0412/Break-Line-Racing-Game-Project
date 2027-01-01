@@ -14,14 +14,22 @@ const intentOf = ({ steer, steerIntent = steer }: CarInput): number => (Math.abs
 const MAX_STEP = 0.05
 const MAX_SUBSTEP = 1 / 120
 /** 가장 깊은 드리프트에서 1초에 차는 게이지. 얕으면 세기의 1.5제곱만큼 줄어든다. */
-const DRIFT_CHARGE_RATE = 2
+const DRIFT_CHARGE_RATE = 2.3
 /** 차 머리가 나아가는 방향에서 꺾이는 최대 각도(라디안). 살짝 누르면 앞, 끝까지 누르면 뒤 값이다. */
-const DRIFT_ANGLE = [0.18, 0.84] as const
-/** 최대 각도를 넘으면 이 폭 안에서 회전이 멎어, 오래 눌러도 차가 돌아 버리지 않는다. */
-const DRIFT_ANGLE_FADE = 0.15
-/** 부스터 중 가장 깊은 드리프트에서 더해지는 회전 배율과 접지력. 빨라진 만큼 바깥으로 밀려 벽에 박는 일을 막는다. */
-const BOOST_DRIFT_TURN = 0.5
-const BOOST_DRIFT_GRIP = 1.6
+const DRIFT_ANGLE = [0.24, 0.75] as const
+/** 세기에 따라 각도가 깊어지는 곡선. 클수록 처음에는 완만하고 오래 눌러야 깊어진다. */
+const DRIFT_ANGLE_CURVE = 1.15
+/** 가장 얕은 드리프트의 세기. 키를 누른 순간의 값이다(src/engine/input.ts의 DRIFT_TAP_STRENGTH). */
+const DRIFT_LIGHT = 0.25
+/** 차 머리가 정해진 각도를 따라가는 빠르기(1/s)와, 비스듬해지는 속도의 상한(rad/s). 뒤의 값은 반대쪽으로 넘길 때 쓴다. */
+const DRIFT_FOLLOW = 5
+const DRIFT_SWING = [0.9, 2.4] as const
+/** 각도가 다 찼을 때 보통 조향이 이 폭(라디안) 안에서 멎는다. */
+const DRIFT_FADE = 0.12
+/** 위 각도의 기준이 되는 `turnRate * driftTurn`. 이보다 큰 차는 더 비스듬해진다. */
+const DRIFT_TURN_BASE = 3.6
+/** 부스터 중 가장 깊은 드리프트에서 더해지는 접지력. 빨라진 만큼 바깥으로 밀려 벽에 박는 일을 막는다. */
+const BOOST_DRIFT_GRIP = 1.9
 /** 드리프트가 풀린 뒤 차체가 아직 돌아오는 동안 다시 걸어 이어 갈 수 있는 시간(초). 늦을수록 남은 깊이가 줄어든다. */
 const REDRIFT_WINDOW = 0.5
 /** 다시 건 것을 화면에 알려 주는 시간(초). */
@@ -41,8 +49,6 @@ const INSTANT_WINDOW = 0.7
 const INSTANT_EARLY = 0.15
 const INSTANT_ACCEL = 18
 const INSTANT_CAP = 1.12
-/** 드리프트 키를 누르는 순간 차 머리가 안쪽으로 툭 꺾이는 회전 속도(rad/s). 빠르게 사라진다. */
-const DRIFT_KICK = 1.8
 /** 미끄러지며 잃는 속도 중 되살리는 비율. 커팅을 하면 거의 잃지 않는다. */
 const DRIFT_KEEP = 0.5
 const CUT_KEEP = 0.95
@@ -63,6 +69,8 @@ const TAP_SPEED_KEEP = 0.9
 const SHORT_DRIFT_SECONDS = 0.24
 const SHORT_SETTLE_SECONDS = 0.3
 const SHORT_GRIP = 9
+/** 짧게 끊은 쪽으로 머리를 조금 더 돌려 주는 회전 속도(rad/s). 부드럽게 사라진다. */
+const SHORT_TURN = 0.8
 const SHORT_CHARGE = 0.05
 /** 톡톡이와 숏드리프트를 화면에 알려 주는 시간(초). */
 const TECHNIQUE_SHOWN = 0.7
@@ -249,7 +257,6 @@ export class OwnCar implements Motion {
       this.tap.left = 0
       const side = Math.sign(input.steer)
       if (!wasDrifting) {
-        if (pressed) this.yawVelocity -= side * DRIFT_KICK
         // 투드립: 차체가 돌아오기 전에 키를 다시 누르면 이어 간다. 같은 쪽이면 남은 깊이를 이어받는다.
         const chained = pressed && last.left > 0
         this.carriedStrength = chained && side === last.side ? last.strength * last.left / REDRIFT_WINDOW : 0
@@ -261,6 +268,7 @@ export class OwnCar implements Motion {
       last.left = Math.max(0, last.left - dt)
       if (wasDrifting && vf > 7 && this.driftSeconds <= SHORT_DRIFT_SECONDS) {
         this.settleSeconds = SHORT_SETTLE_SECONDS
+        this.yawVelocity -= last.side * SHORT_TURN
         this.addCharge(SHORT_CHARGE)
         this.technique = { id: 'short', left: TECHNIQUE_SHOWN }
       }
@@ -310,18 +318,23 @@ export class OwnCar implements Motion {
     const speed = Math.abs(vf)
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
-    let turn = rules.turnRate * (sliding ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
+    let turn = rules.turnRate * authority
     // 부스터가 막 끝나 아직 최고 속도보다 빠를 때도 넘친 만큼 도와준다.
     const boostDrift = this.driftStrength * (boostActive ? 1 : Math.max(0, Math.min(1, (vf / rules.maxSpeed - 1) / (BOOST_CAP - 1))))
-    turn *= 1 + BOOST_DRIFT_TURN * boostDrift
+    const grip = rules.grip + (rules.driftGrip - rules.grip) * this.driftStrength + BOOST_DRIFT_GRIP * boostDrift
     if (sliding && vf > 0) {
       const angle = Math.atan2(vr, vf) * Math.sign(input.steer)
-      const limit = DRIFT_ANGLE[0] + (DRIFT_ANGLE[1] - DRIFT_ANGLE[0]) * this.driftStrength
-      turn *= Math.max(0, Math.min(1, 1 - (angle - limit) / DRIFT_ANGLE_FADE))
+      // 누른 세기가 정한 각도만큼 비스듬해진 채, 차가 나아가는 방향이 휘는 만큼만 같이 돈다.
+      const depth = Math.max(0, Math.min(1, (this.driftStrength - DRIFT_LIGHT) / (1 - DRIFT_LIGHT))) ** DRIFT_ANGLE_CURVE
+      const target = (DRIFT_ANGLE[0] + (DRIFT_ANGLE[1] - DRIFT_ANGLE[0]) * depth) * Math.min(1, speed / 9) * rules.turnRate * rules.driftTurn / DRIFT_TURN_BASE
+      const swing = Math.max(-DRIFT_SWING[1], Math.min(angle < 0 ? DRIFT_SWING[1] : DRIFT_SWING[0], DRIFT_FOLLOW * (target - angle)))
+      // 얕은 드리프트라도 그냥 방향을 튼 것보다 덜 돌지는 않는다.
+      const least = turn * Math.max(0, Math.min(1, (target + DRIFT_FADE - angle) / DRIFT_FADE))
+      turn = Math.max(least, grip * Math.tan(Math.max(0, angle)) + swing)
     }
     // With local +Z forward, a Three.js camera behind the car sees positive world-X on screen-left.
     // Keep positive input as the player's screen-right intent by turning yaw in the opposite sign.
-    this.yaw -= input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt
+    this.yaw -= input.steer * turn * (vf < -0.2 ? -1 : 1) * dt
     this.yaw += this.yawVelocity * dt
     this.yawVelocity *= Math.exp(-dt * 8)
 
@@ -330,7 +343,6 @@ export class OwnCar implements Motion {
     const ncos = Math.cos(this.yaw)
     vf = this.vx * nsin + this.vz * ncos
     vr = this.vx * ncos - this.vz * nsin
-    const grip = rules.grip + (rules.driftGrip - rules.grip) * this.driftStrength + BOOST_DRIFT_GRIP * boostDrift
     // 드리프트가 풀린 직후 반대로 꺾으면 커팅이다.
     const cutting = !this.drifting && last.left > 0 && vf > 7 ? Math.max(0, -input.steer * last.side) : 0
     if (cutting > 0.5 && last.strength >= CUT_STRENGTH && this.cutSeconds <= 0 && Math.abs(vr) > 2) this.cutSeconds = CUT_SHOWN
