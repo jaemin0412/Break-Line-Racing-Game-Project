@@ -10,6 +10,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { Accounts, DRIVER_IDS, isPaint } from './accounts.mjs';
 import { createMailer } from './mail.mjs';
 import { Database, databaseConfig } from './db.mjs';
+import { nearestShortcut } from './verifyRun.mjs';
 import { checkpointPoints, courseMaxSpeed, pointAt, sampleTrack } from './track.mjs';
 
 // 이미 있는 환경 변수는 덮어쓰지 않는다. 파일이 없으면 환경 변수만 쓴다.
@@ -21,6 +22,7 @@ const PORT = Number(process.env.PORT || 8787);
 const STATIC_ROOT = resolve(process.env.STATIC_ROOT || join(dirname(fileURLToPath(import.meta.url)), '../dist'));
 const TRACK_FILE = process.env.TRACK_FILE || join(dirname(fileURLToPath(import.meta.url)), '../shared/track.json');
 const RULES_FILE = process.env.RULES_FILE || join(dirname(fileURLToPath(import.meta.url)), '../shared/rules.json');
+const SHORTCUT_PATHS_FILE = join(dirname(fileURLToPath(import.meta.url)), '../shared/shortcut-paths.json');
 const BONUS_TRACKS_FILE = join(dirname(fileURLToPath(import.meta.url)), '../shared/bonus-tracks.json');
 const SNAPSHOT_HZ = 20;
 const RECONNECT_GRACE_MS = 60_000;
@@ -34,6 +36,9 @@ const CHECKPOINT_REACH = 14;
 // 나란히 달릴 때 순위가 깜빡이지 않도록, 이만큼(m) 앞서야 추월로 본다.
 const OVERTAKE_MARGIN = 0.6;
 const TRACK_MARGIN = 10;
+// 지름길을 달리는 것으로 보는 도로 바깥 여유와, pose 사이에 나아갈 수 있는 거리(m). pose가 몇 번 빠져도 이어진다.
+const SHORTCUT_MARGIN = 3;
+const SHORTCUT_STEP = 60;
 const MAX_LATENCY_MS = 1000;
 // pose가 이만큼 끊긴 차는 스냅샷에서 뺀다. 계속 실으면 클라이언트의 stale 판정이 동작하지 않는다.
 const POSE_STALE_MS = 1000;
@@ -77,21 +82,22 @@ if (!COLLISION || !['restitution', 'max_impulse', 'cooldown_ms', 'pose_grace_ms'
 const DEFAULT_COURSE = 'harbor-sprint';
 /** 방장이 고를 수 있는 코스. 하버 타임어택과 온라인 기본 코스는 배경(track.id)이 같아 따로 이름을 붙인다. */
 const COURSES = new Map();
+const SHORTCUT_PATHS = JSON.parse(readFileSync(SHORTCUT_PATHS_FILE, 'utf8'));
 function addCourse(id, data, maxSpeed) {
   const sampled = sampleTrack(data);
-  const { name, width, laps, checkpoints, points, heights } = data;
+  const { name, width, laps, checkpoints, points, heights, shortcuts } = data;
   // 좁은 코스에서는 바깥 줄이 갓길로 나가지 않도록 출발 줄을 안쪽으로 모은다. 클라이언트 gridFor와 같다.
   const spread = Math.min(1, (width / 2 - 1.8) / 7.2);
   COURSES.set(id, {
-    id, sampled, checkpoints: checkpointPoints(sampled, checkpoints),
-    track: { id: data.id, name, width, laps, checkpoints, points, ...(heights ? { heights } : {}) },
+    id, sampled, checkpoints: checkpointPoints(sampled, checkpoints), shortcuts: shortcuts ? SHORTCUT_PATHS.filter(route => route.course === id) : [],
+    track: { id: data.id, name, width, laps, checkpoints, points, ...(heights ? { heights } : {}), ...(shortcuts ? { shortcuts } : {}) },
     car: maxSpeed ? { ...CAR, maxSpeed: maxSpeed(sampled.length) } : CAR,
     grid: Object.fromEntries(SEATS.map((seat, index) => [seat, pointAt(sampled, GRID_OFFSETS[index], GRID_LANES[index] * spread)])),
   });
 }
 addCourse(DEFAULT_COURSE, JSON.parse(readFileSync(TRACK_FILE, 'utf8')));
 for (const data of JSON.parse(readFileSync(BONUS_TRACKS_FILE, 'utf8'))) addCourse(data.id, data, courseMaxSpeed);
-const BASE_LENGTH = COURSES.get(DEFAULT_COURSE).sampled.length;
+const BASE_LENGTH = 1500;
 // 한 바퀴가 긴 코스는 뒤처진 차가 들어올 시간도 그만큼 더 준다.
 for (const course of COURSES.values()) course.raceTimeoutMs = Math.min(300_000, Math.round(RACE_TIMEOUT_MS * Math.max(1, course.sampled.length / BASE_LENGTH)));
 const CHECKPOINT_COUNT = COURSES.get(DEFAULT_COURSE).track.checkpoints;
@@ -114,7 +120,7 @@ function sendText(ws, text) {
   if (ws.readyState === WebSocket.OPEN) ws.send(text);
 }
 const send = (ws, payload) => sendText(ws, JSON.stringify(payload));
-const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
+const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, route: null, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
 const emptyCars = () => Object.fromEntries(SEATS.map(seat => [seat, null]));
 const poseFields = pose => ({ x: pose.x, z: pose.z, vx: pose.vx, vz: pose.vz, yaw: pose.yaw, steer: pose.steer, throttle: pose.throttle, brake: pose.brake, drifting: pose.drifting, boosting: pose.boosting, vehicle: pose.vehicle });
 
@@ -193,7 +199,7 @@ class Room {
   }
   /** 빈 좌석을 새 토큰과 함께 배정한다. */
   occupy(ws, seat) {
-    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, finished: false, place: 0, timeMs: 0, pose: null });
+    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, route: null, finished: false, place: 0, timeMs: 0, pose: null });
     this.attach(ws, seat);
   }
   /** 대기실에 빈 좌석이 있으면 먼저 온 관전자부터 앉힌다. 스스로 나간 사람은 제외한다. */
@@ -308,14 +314,17 @@ class Room {
     if (Math.hypot(vx, vz) > this.course.car.maxSpeed * 1.6 || Math.abs(yaw) > 20) return;
     if (!Number.isSafeInteger(lap) || lap < 0 || lap > this.course.track.laps + 1 || !Number.isSafeInteger(cp) || cp < 0 || cp >= CHECKPOINT_COUNT) return;
     const near = nearestCenter(this.course, x, z);
-    if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS || near.distance > this.course.track.width / 2 + TRACK_MARGIN) return;
+    const route = this.onShortcut(x, z);
+    if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS || (!route && near.distance > this.course.track.width / 2 + TRACK_MARGIN)) return;
     // The selected vehicle is frozen by room:ready for the entire countdown and race.
     state.poseSeq = message.seq;
     state.pose = { seq: message.seq, x, z, vx, vz, yaw, lat, steer, throttle, brake, drifting, boosting, vehicle: state.vehicle };
     state.poseAt = Date.now();
     this.lastActivity = state.poseAt;
+    this.followShortcut(seat, state, route);
     this.progress(seat, state, lap, cp, x, z);
-    state.travelled = this.travelled(state, near.s);
+    // 지름길 위에서는 입구에서 출구까지 나아간 비율만큼 본선 위를 나아간 것으로 본다.
+    state.travelled = state.route && near.distance > this.course.track.width / 2 ? this.travelledOn(state) : this.travelled(state, near.s);
     this.updateOrder();
   }
   contact(seat, message) {
@@ -371,6 +380,33 @@ class Room {
       separationB: { x: nx * separation, z: nz * separation }, severity,
     });
   }
+  /** 본선이 아니라 지름길 위에 있으면 그 지름길과 입구에서부터의 거리. */
+  onShortcut(x, z) {
+    let best = null;
+    for (const route of this.course.shortcuts) {
+      const near = nearestShortcut(route, x, z);
+      if (near.distance <= near.half + TRACK_MARGIN && (!best || near.distance - near.half < best.distance - best.half)) best = { route, ...near };
+    }
+    return best;
+  }
+  /** 지름길을 입구부터 이어서 달렸는지 따라가고, 다 지나면 건너뛴 체크포인트를 인정한다. 클라이언트 `ShortcutRun`과 같은 규칙이다. */
+  followShortcut(side, state, on) {
+    const inside = on && on.distance <= on.half + SHORTCUT_MARGIN ? on : null;
+    const current = state.route;
+    // 갈림목과 합류점에서는 두 도로가 겹친다. 입구에서 시작한 지름길만 따라간다.
+    if (inside && inside.route !== current?.route) state.route = inside.s <= SHORTCUT_STEP ? { route: inside.route, s: inside.s } : null;
+    else if (inside && inside.s <= current.s + SHORTCUT_STEP) current.s = Math.max(current.s, inside.s);
+    else if (!inside) state.route = null;
+    const run = state.route ?? current;
+    if (!run) return;
+    const { route, s } = run;
+    const done = (state.cp - route.fromCheckpoint + CHECKPOINT_COUNT) % CHECKPOINT_COUNT;
+    const passed = state.route ? s >= route.length - CHECKPOINT_REACH - 3 : s > route.length * 0.6;
+    if (!passed || done >= route.toCheckpoint - route.fromCheckpoint) return;
+    // 지름길은 결승선을 건너지 않으므로 랩은 그대로다.
+    state.cp = route.toCheckpoint;
+    this.broadcast();
+  }
   progress(side, state, lap, cp, x, z) {
     const next = (state.cp + 1) % CHECKPOINT_COUNT;
     if (cp !== next || lap < state.lap || distanceToCheckpoint(this.course, x, z, cp) > CHECKPOINT_REACH) return;
@@ -409,7 +445,7 @@ class Room {
     this.pairImpactAt.clear();
     for (const [index, seat] of SEATS.entries()) {
       const state = this.seats[seat];
-      Object.assign(state, { playing: state.ready && this.connected(seat), lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: GRID_OFFSETS[index], finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
+      Object.assign(state, { playing: state.ready && this.connected(seat), lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: GRID_OFFSETS[index], route: null, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
     }
     this.order = [];
     this.updateOrder();
@@ -439,7 +475,7 @@ class Room {
     this.winner = '';
     this.firstFinishAt = 0;
     this.finishCount = 0;
-    for (const seat of SEATS) Object.assign(this.seats[seat], { ready: false, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
+    for (const seat of SEATS) Object.assign(this.seats[seat], { ready: false, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, route: null, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
     this.emit('');
   }
   tick(now) {
@@ -501,6 +537,9 @@ class Room {
     const spacing = length / CHECKPOINT_COUNT;
     const offset = ((s - state.cp * spacing + length * 1.5) % length) - length / 2;
     return ((state.lap - 1) * CHECKPOINT_COUNT + state.cp) * spacing + Math.max(-CHECKPOINT_REACH, Math.min(spacing + CHECKPOINT_REACH, offset));
+  }
+  travelledOn({ lap, route: { route, s } }) {
+    return (lap - 1) * this.course.sampled.length + route.fromS + s / route.length * (route.toS - route.fromS);
   }
   /** 직전 순서에서 시작해 앞지른 차만 자리를 바꾼다. 클라이언트 `src/game/standings.ts`와 같은 규칙이다. */
   updateOrder() {

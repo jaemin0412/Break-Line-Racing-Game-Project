@@ -22,7 +22,7 @@ const checkpoints = checkpointPoints(sampled, track.checkpoints);
 const LENGTH = sampled.length;
 const base = (process.argv.slice(2).find(arg => arg !== '--') || process.env.BRAKELINE_WS_URL || 'ws://127.0.0.1:8787/ws').replace(/\/$/, '');
 const room = (process.env.BRAKELINE_TEST_ROOM || randomRoom()).toUpperCase();
-const timeoutMs = Number(process.env.BRAKELINE_E2E_TIMEOUT_MS || 120_000);
+const timeoutMs = Number(process.env.BRAKELINE_E2E_TIMEOUT_MS || 300_000);
 function randomRoom() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';

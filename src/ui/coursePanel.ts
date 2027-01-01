@@ -97,7 +97,7 @@ export class CoursePanel {
     const track = this.tracks.find(item => item.id === selected) ?? this.tracks[0]
     const shape = this.shape(track)
     const map = q('.course-map')
-    map.innerHTML = mapMarkup(shape, !ai)
+    map.innerHTML = mapMarkup(shape, true)
     map.setAttribute('aria-label', track.name)
     q('.course-preview-name').textContent = track.name
     const rating = q('.course-stars')
@@ -106,7 +106,7 @@ export class CoursePanel {
     const facts: [string, string][] = [
       ['course.length', this.i18n.t('course.length.value', { km: (shape.length / 1000).toFixed(2), laps: track.laps })],
       ['course.corners', this.i18n.t('course.corners.value', { count: shape.corners, hard: shape.hard })],
-      ['course.shortcut', this.i18n.t(ai ? 'course.shortcut.closed' : shape.shortcuts.length > 0 ? 'course.shortcut.open' : 'course.shortcut.none')],
+      ['course.shortcut', shape.shortcuts.length > 0 ? this.i18n.t('course.shortcut.open', { count: shape.shortcuts.length }) : this.i18n.t('course.shortcut.none')],
       ['course.best', this.bestLabel(track.id)],
     ]
     q('.course-facts').replaceChildren(...facts.map(([label, text]) => {

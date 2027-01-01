@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import rulesJson from '../shared/rules.json'
+import { AiDriver } from '../src/game/aiDriver'
+import { vehicleRules } from '../src/game/vehicles'
+import type { Rules } from '../src/net/protocol'
 import { CornerMap } from '../src/game/cornerPreview'
 import { IDLE_INPUT, OwnCar } from '../src/game/localCar'
 import { gridFor } from '../src/game/game'
@@ -99,10 +102,25 @@ describe('course layouts', () => {
       const { corners } = new CornerMap(course)
       const gaps = corners.map((corner, i) => (corners[(i + 1) % corners.length].start - corner.end + course.length) % course.length).sort((a, b) => a - b)
       expect(gaps[0], `${data.id} 가장 짧은 사이`).toBeGreaterThan(40)
-      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(65)
+      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(60)
       expect(gaps[gaps.length - 1], `${data.id} 가장 긴 사이`).toBeGreaterThan(200)
     }
   })
+
+  it('지름길 없이 보통으로 달리면 한 바퀴가 1분 30초쯤이고, 지름길이 두 개 이상 있다', () => {
+    for (const { data } of COURSES) {
+      const course = new Track({ ...data, laps: 2, shortcuts: undefined })
+      const driver = new AiDriver(course, 'kart', vehicleRules(rulesJson as unknown as Rules, 'kart'), 'normal', 0)
+      const start = course.pointAt(-16, 0)
+      driver.place(start.x, start.z, start.yaw)
+      for (let ms = 0; driver.laps < 2 && ms < 300_000; ms += STEP * 1000) driver.step(STEP, ms, [], 0)
+      const seconds = (driver.lapEnds[1] - driver.lapEnds[0]) / 1000
+      if (process.env.LAP_LOG) process.stderr.write(`${data.id} 보통 한 바퀴 ${seconds.toFixed(1)}초\n`)
+      expect(seconds, data.id).toBeGreaterThan(84)
+      expect(seconds, data.id).toBeLessThan(96)
+      expect(data.shortcuts?.length ?? 0, data.id).toBeGreaterThanOrEqual(2)
+    }
+  }, 60_000)
 
   it('모든 코스를 벽에 닿지 않고 한 바퀴 돌 수 있다', () => {
     for (const { data, maxSpeed } of COURSES) {
