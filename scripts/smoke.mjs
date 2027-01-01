@@ -86,6 +86,7 @@ try {
     await context.addInitScript(() => {
       try {
         localStorage.setItem('brakeline.save', JSON.stringify({ version: 1, musicVolume: 0, sfxVolume: 0, muted: true, quality: 'low', reducedMotion: false }))
+        localStorage.setItem('brakeline.wallet', JSON.stringify({ coins: 0, vehicles: ['kart', 'formula', 'aero', 'turbo', 'bike', 'atv'] }))
       } catch {}
     })
     const page = await context.newPage()

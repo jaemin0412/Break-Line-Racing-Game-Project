@@ -40,7 +40,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | 요청 | 본문 | 결과 |
 | --- | --- | --- |
 | `GET /api/me` | 없음 | 로그인한 회원 또는 `user: null`. DB가 없으면 `available: false` |
-| `POST /api/signup` | `username, nickname, password, email, privacy, vehicle, paints` | 가입하고 로그인한다. `email`은 선택이며 인증 코드를 보낸다. `privacy`는 확인한 개인정보 안내의 시행일(`shared/account.json`의 `privacyVersion`). 기본 차량 네 대를 지급한다 |
+| `POST /api/signup` | `username, nickname, password, email, privacy, vehicle, paints, coins, vehicles` | 가입하고 로그인한다. `email`은 선택이며 인증 코드를 보낸다. `privacy`는 확인한 개인정보 안내의 시행일(`shared/account.json`의 `privacyVersion`). 기본 차량 네 대를 지급한다 |
 | `POST /api/login` | `username, password` | 로그인 |
 | `POST /api/logout` | `{}` | 로그아웃 |
 | `POST /api/password/forgot` | `email` | 등록된 주소면 아이디와 재설정 코드를 보낸다. 등록 여부와 관계없이 응답이 같다 |
@@ -53,6 +53,8 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | `GET /api/records/ghost?course=ID` | 없음 | 내 최고 기록의 고스트 |
 | `POST /api/records/start` | `course` | 타임어택 출발. 기록을 낼 때 쓰는 일회용 표 `ticket` |
 | `POST /api/records` | `ticket, vehicle, paint, totalMs, splits, path` | 완주 기록. 자취를 검사해 통과하면 내 최고 기록일 때만 저장한다. 통과하지 못하면 `422 record_rejected` |
+| `POST /api/play` | `seconds` | 달린 시간(초)을 코인으로 바꾸고 `coins`를 준다. 마지막으로 바꾼 뒤 흐른 시간까지만, 한 번에 최대 120초를 인정한다 |
+| `POST /api/garage/buy` | `vehicle` | 차량 구입. 정해진 순서의 다음 차량만 된다. 아니면 `409 not_next_vehicle`, 코인이 모자라면 `409 not_enough_coins` |
 | `PUT /api/garage/vehicle` | `vehicle` | 타는 차 변경. 보유한 차만 된다 |
 | `PUT /api/garage/paint` | `vehicle`, `paint` | 차체 색 변경. `#rrggbb` 소문자, `null`이면 기본색 |
 
