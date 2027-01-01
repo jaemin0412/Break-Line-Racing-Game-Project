@@ -1,12 +1,18 @@
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
+import { RECORD_COURSES, RECORD_VERSION, verifyRun } from './verifyRun.mjs';
 
 const LIMITS = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8'));
 const NAME_TICKET_MS = 30_000;
 const COOKIE = 'brakeline_session';
 const SESSION_DAYS = 30;
 const MAX_BODY_BYTES = 4096;
+// 기록에는 0.1초마다의 위치가 들어 있다. 30분을 달린 자취까지 받는다.
+const MAX_RECORD_BYTES = 160 * 1024;
+const RUN_TICKET_MS = 3 * 60 * 60_000;
+const MAX_RECORDS_PER_USER = 40;
+const LEADERBOARD_SIZE = 10;
 const SCRYPT = { N: 2 ** 15, r: 8, p: 3 };
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
 const WINDOW_MS = 10 * 60_000;
@@ -94,14 +100,14 @@ class AttemptLimiter {
   sweep(now = Date.now()) { for (const [key, value] of this.windows) if (now >= value.resetAt) this.windows.delete(key); }
 }
 
-async function readJson(request) {
+async function readJson(request, limit = MAX_BODY_BYTES) {
   // 다른 사이트의 폼은 이 형식을 보낼 수 없다.
   if (!/^application\/json\b/i.test(request.headers['content-type'] || '')) throw new ApiError(415, 'invalid_request');
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new ApiError(413, 'invalid_request');
+    if (size > limit) throw new ApiError(413, 'invalid_request');
     chunks.push(chunk);
   }
   let body;
@@ -124,13 +130,14 @@ function sessionToken(request) {
  */
 export class Accounts {
   /** `starters`는 가입하면 바로 받는 차량, `mailer`는 없으면 이메일 기능이 꺼진다. */
-  constructor(database, { starters, mailer = null, operator = {}, allowOrigin, trustProxy = false, secureCookie = false }) {
-    Object.assign(this, { database, starters, mailer, allowOrigin, trustProxy, secureCookie });
+  constructor(database, { starters, mailer = null, operator = {}, allowOrigin, trustProxy = false, secureCookie = false, now = Date.now }) {
+    Object.assign(this, { database, starters, mailer, allowOrigin, trustProxy, secureCookie, now });
     // 개인정보 안내에 보여 줄 운영자와 메일 위탁 업체.
     this.service = { mail: Boolean(mailer), mailProvider: mailer?.provider ?? '', operator: operator.name ?? '', contact: operator.contact ?? '' };
     this.limiter = new AttemptLimiter();
     this.decoyHash = null;
     this.nameTickets = new Map();
+    this.runs = new Map();
     this.routes = {
       'GET /api/me': this.me,
       'POST /api/signup': this.signup,
@@ -142,6 +149,10 @@ export class Accounts {
       'POST /api/account/email/confirm': this.confirmEmail,
       'POST /api/account/delete': this.deleteAccount,
       'POST /api/race-name': this.raceName,
+      'GET /api/records': this.records,
+      'GET /api/records/ghost': this.recordGhost,
+      'POST /api/records/start': this.startRun,
+      'POST /api/records': this.submitRun,
       'PUT /api/garage/vehicle': this.selectVehicle,
       'PUT /api/garage/paint': this.paintVehicle,
     };
@@ -157,15 +168,15 @@ export class Accounts {
       const route = this.routes[`${request.method} ${pathname}`];
       if (!route) throw new ApiError(404, 'not_found');
       if (request.method !== 'GET' && !this.allowOrigin(request)) throw new ApiError(403, 'forbidden');
-      const body = request.method === 'GET' ? null : await readJson(request);
+      const body = request.method === 'GET' ? null : await readJson(request, route === this.submitRun ? MAX_RECORD_BYTES : undefined);
       const pool = await this.database.open();
       if (!pool) {
         // 첫 화면의 상태 확인은 오류가 아니다. 비회원으로 시작하면 된다.
         if (route === this.me) { reply(200, { available: false, user: null, service: this.service }); return; }
         throw new ApiError(503, 'unavailable');
       }
-      const { status = 200, user = null, cookie, ticket } = await route.call(this, { pool, request, body });
-      reply(status, { available: true, user, service: this.service, ...(ticket ? { ticket } : {}) }, cookie === undefined ? {} : { 'set-cookie': this.cookie(request, cookie) });
+      const { status = 200, user = null, cookie, ticket, data } = await route.call(this, { pool, request, body });
+      reply(status, { available: true, user, service: this.service, ...(ticket ? { ticket } : {}), ...data }, cookie === undefined ? {} : { 'set-cookie': this.cookie(request, cookie) });
     } catch (error) {
       if (response.headersSent) { response.destroy(); return; }
       if (error instanceof ApiError) {
@@ -278,6 +289,85 @@ export class Accounts {
     if (!value) return null;
     this.nameTickets.delete(ticket);
     return value.expiresAt > Date.now() ? value.nickname : null;
+  }
+
+  recordCourse(request) {
+    const course = RECORD_COURSES.get(new URL(request.url, 'http://localhost').searchParams.get('course'));
+    if (!course) throw new ApiError(404, 'not_found');
+    return course;
+  }
+
+  /** 코스 순위표. 비회원도 볼 수 있다. `course`가 없으면 로그인한 회원의 코스별 기록을 준다. */
+  async records({ pool, request }) {
+    const user = await this.currentUser(pool, request);
+    if (!request.url.includes('?')) {
+      const [rows] = user ? await pool.execute('SELECT r.course_id, r.total_ms, r.splits FROM course_records r JOIN users u ON u.id = r.user_id WHERE u.username = ? AND r.layout = ?', [user.username, RECORD_VERSION]) : [[]];
+      return { user, data: { records: rows.map(row => ({ course: row.course_id, totalMs: row.total_ms, splits: row.splits })) } };
+    }
+    return { user, data: await this.leaderboard(pool, this.recordCourse(request).id, user) };
+  }
+
+  async leaderboard(pool, courseId, user) {
+    const [rows] = await pool.execute(
+      `SELECT u.username, u.nickname, r.vehicle_id, r.total_ms FROM course_records r JOIN users u ON u.id = r.user_id
+       WHERE r.course_id = ? AND r.layout = ? ORDER BY r.total_ms, r.set_at, r.user_id LIMIT ${LEADERBOARD_SIZE}`, [courseId, RECORD_VERSION]);
+    const entry = (row, rank) => ({ rank, nickname: row.nickname, vehicle: row.vehicle_id, totalMs: row.total_ms, own: row.username === user?.username });
+    const top = rows.map((row, i) => entry(row, i + 1));
+    let mine = top.find(item => item.own) ?? null;
+    if (!mine && user) {
+      const [[row]] = await pool.execute(
+        `SELECT u.username, u.nickname, r.vehicle_id, r.total_ms, (SELECT COUNT(*) FROM course_records o WHERE o.course_id = r.course_id AND o.layout = r.layout AND (o.total_ms, o.set_at, o.user_id) < (r.total_ms, r.set_at, r.user_id)) AS ahead
+         FROM course_records r JOIN users u ON u.id = r.user_id WHERE u.username = ? AND r.course_id = ? AND r.layout = ?`, [user.username, courseId, RECORD_VERSION]);
+      if (row) mine = entry(row, Number(row.ahead) + 1);
+    }
+    return { top, mine };
+  }
+
+  /** 로그인한 회원 본인의 최고 기록 고스트. */
+  async recordGhost({ pool, request }) {
+    const member = await this.member(pool, request);
+    const [[row]] = await pool.execute('SELECT total_ms, vehicle_id, paint, path FROM course_records WHERE user_id = ? AND course_id = ? AND layout = ?', [member.id, this.recordCourse(request).id, RECORD_VERSION]);
+    return { user: await this.currentUser(pool, request), data: { ghost: row ? { vehicle: row.vehicle_id, paint: row.paint, totalMs: row.total_ms, path: row.path.toString('base64') } : null } };
+  }
+
+  /** 출발을 알리고 표를 받는다. 이 표를 받은 뒤로 실제 흐른 시간보다 긴 기록만 낼 수 있다. */
+  async startRun({ pool, request, body }) {
+    const member = await this.member(pool, request);
+    const course = RECORD_COURSES.get(body.course);
+    if (!course) throw new ApiError(400, 'invalid_request');
+    const now = this.now();
+    // 회원마다 하나만 남긴다. 다시 출발하면 앞의 표는 쓸 수 없다.
+    for (const [key, run] of this.runs) if (run.userId === member.id || now - run.startedAt > RUN_TICKET_MS) this.runs.delete(key);
+    const ticket = randomBytes(18).toString('base64url');
+    this.runs.set(ticket, { userId: member.id, course, startedAt: now });
+    return { user: await this.currentUser(pool, request), ticket };
+  }
+
+  /** 완주 기록을 검사하고, 내 최고 기록이면 저장한다. */
+  async submitRun({ pool, request, body }) {
+    const member = await this.member(pool, request);
+    this.limiter.take(`record:${member.id}`, MAX_RECORDS_PER_USER);
+    const run = typeof body.ticket === 'string' ? this.runs.get(body.ticket) : undefined;
+    if (!run || run.userId !== member.id) throw new ApiError(409, 'run_expired');
+    this.runs.delete(body.ticket);
+    const { totalMs, vehicle, path, splits } = body;
+    const { course } = run;
+    const reason = this.now() - run.startedAt < totalMs * 0.99 ? 'clock' : verifyRun(course, vehicle, totalMs, path);
+    if (reason) {
+      console.warn(JSON.stringify({ status: 'record-rejected', course: course.id, reason }));
+      throw new ApiError(422, 'record_rejected');
+    }
+    const validSplits = Array.isArray(splits) && splits.length === course.laps * course.checkpoints.length
+      && splits.every((value, i) => Number.isSafeInteger(value) && value >= (i === 0 ? 0 : splits[i - 1])) && splits.at(-1) === totalMs;
+    if (!validSplits) throw new ApiError(400, 'invalid_request');
+    // 늦게 도착한 느린 기록이 더 빠른 기록을 덮지 않도록 한 문장으로 비교하고 저장한다. total_ms는 다른 열이 비교에 쓰므로 마지막에 바꾼다.
+    const columns = ['vehicle_id', 'paint', 'splits', 'path', 'set_at', 'total_ms'];
+    await pool.execute(
+      `INSERT INTO course_records (user_id, course_id, layout, total_ms, vehicle_id, paint, splits, path, set_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))
+       ON DUPLICATE KEY UPDATE ${columns.map(name => `${name} = IF(VALUES(total_ms) < total_ms, VALUES(${name}), ${name})`).join(', ')}`,
+      [member.id, course.id, RECORD_VERSION, totalMs, vehicle, isPaint(body.paint) ? body.paint : null, JSON.stringify(splits), Buffer.from(path, 'base64')]);
+    const user = await this.currentUser(pool, request);
+    return { user, data: await this.leaderboard(pool, course.id, user) };
   }
 
   /** `paint`가 null이면 기본색으로 되돌린다. */

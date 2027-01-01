@@ -6,10 +6,11 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import mysql from 'mysql2/promise';
-import { hashPassword, readSignup, verifyPassword } from './accounts.mjs';
+import { Accounts, hashPassword, readSignup, verifyPassword } from './accounts.mjs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { createMailer } from './mail.mjs';
-import { databaseConfig } from './db.mjs';
+import { Database, databaseConfig } from './db.mjs';
 
 const { TEST_DB_USER = '', TEST_DB_PASSWORD = '', TEST_DB_HOST = '127.0.0.1', TEST_DB_PORT = '3306' } = process.env;
 const PRIVACY = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8')).privacyVersion;
@@ -328,6 +329,72 @@ test('a member races under the nickname, and a guest cannot borrow it', { skip: 
     for (const ws of sockets) ws.close();
     await server.stop();
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
+    await admin.end();
+  }
+});
+
+test('기록은 검사를 통과한 것만 순위표에 오르고, 더 빠른 기록만 남는다', { skip: !TEST_DB_USER && 'TEST_DB_USER is not set' }, async () => {
+  const { course, fast, slow } = JSON.parse(readFileSync(new URL('./fixtures/runs.json', import.meta.url), 'utf8'));
+  const name = `${DB_NAME}_records`;
+  const admin = await mysql.createConnection({ host: TEST_DB_HOST, port: Number(TEST_DB_PORT), user: TEST_DB_USER, password: TEST_DB_PASSWORD, allowPublicKeyRetrieval: true });
+  const database = new Database(databaseConfig({ DB_HOST: TEST_DB_HOST, DB_PORT: TEST_DB_PORT, DB_USER: TEST_DB_USER, DB_PASSWORD: TEST_DB_PASSWORD, DB_NAME: name }));
+  // 몇 분을 기다리지 않도록 시계를 손으로 돌린다.
+  let clock = 1_000_000;
+  const accounts = new Accounts(database, { starters: ['kart'], allowOrigin: () => true, now: () => clock });
+  const http = createHttpServer((request, response) => void accounts.handle(request, response, new URL(request.url, 'http://localhost').pathname));
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  const browser = () => {
+    let cookie = '';
+    return async (method, path, body) => {
+      const response = await fetch(`http://127.0.0.1:${http.address().port}${path}`, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
+      cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie;
+      return { status: response.status, body: await response.json() };
+    };
+  };
+  const splits = totalMs => Array.from({ length: 36 }, (_, i) => Math.round(totalMs * (i + 1) / 36));
+  const run = async (user, ghost, waited = ghost.totalMs + 3000) => {
+    const { ticket } = (await user('POST', '/api/records/start', { course })).body;
+    clock += waited;
+    return user('POST', '/api/records', { ticket, ...ghost, splits: splits(ghost.totalMs) });
+  };
+  try {
+    const member = browser(), rival = browser(), guest = browser();
+    await member('POST', '/api/signup', { username: 'racer_1', nickname: '번개', password: 'race-day-7', privacy: PRIVACY });
+    await rival('POST', '/api/signup', { username: 'racer_2', nickname: '천둥', password: 'race-day-7', privacy: PRIVACY });
+
+    assert.equal((await guest('POST', '/api/records/start', { course })).status, 401);
+    assert.equal((await guest('GET', '/api/records?course=nowhere')).status, 404);
+    assert.deepEqual((await guest('GET', `/api/records?course=${course}`)).body.top, []);
+
+    // 출발한 지 10초 만에 낸 3랩 기록, 꾸며 낸 자취, 이미 쓴 표는 받지 않는다.
+    assert.deepEqual([(await run(member, slow, 10_000)).status, (await run(member, { ...slow, totalMs: slow.totalMs - 9000 })).status, (await run(member, { ...slow, vehicle: 'constructor' })).status], [422, 422, 422]);
+    assert.equal((await member('POST', '/api/records', { ticket: 'x', ...slow, splits: [] })).status, 409);
+    assert.deepEqual((await guest('GET', `/api/records?course=${course}`)).body.top, []);
+
+    const first = await run(member, slow);
+    assert.deepEqual([first.status, first.body.mine.rank, first.body.mine.totalMs], [200, 1, slow.totalMs]);
+    const second = await run(rival, fast);
+    assert.deepEqual(second.body.top.map(row => [row.rank, row.nickname, row.totalMs, row.own]), [[1, '천둥', fast.totalMs, true], [2, '번개', slow.totalMs, false]]);
+    // 느린 기록은 최고 기록을 덮지 않는다.
+    assert.equal((await run(rival, slow)).body.mine.totalMs, fast.totalMs);
+    assert.equal((await rival('GET', `/api/records/ghost?course=${course}`)).body.ghost.path, fast.path);
+    assert.equal((await run(member, fast)).body.mine.rank, 2);
+    assert.deepEqual((await member('GET', '/api/records')).body.records, [{ course, totalMs: fast.totalMs, splits: splits(fast.totalMs) }]);
+
+    // 10위 밖이어도 내 순위는 알려 준다.
+    for (let i = 0; i < 12; i += 1) {
+      await admin.query(`INSERT INTO ${name}.users (username, nickname, password_hash, selected_vehicle, created_at) VALUES (?, ?, 'x', 'kart', NOW())`, [`bot_${i}`, `봇${i}`]);
+      await admin.query(`INSERT INTO ${name}.course_records SELECT LAST_INSERT_ID(), course_id, layout, ?, vehicle_id, paint, splits, path, set_at FROM ${name}.course_records LIMIT 1`, [50_000 + i]);
+    }
+    const board = (await member('GET', `/api/records?course=${course}`)).body;
+    assert.deepEqual([board.top.length, board.mine.rank, board.mine.own], [10, 14, true]);
+    // 탈퇴하면 기록도 사라진다.
+    await rival('POST', '/api/account/delete', { password: 'race-day-7' });
+    assert.equal((await member('GET', `/api/records?course=${course}`)).body.mine.rank, 13);
+  } finally {
+    await new Promise(resolve => http.close(resolve));
+    await database.close();
+    await admin.query(`DROP DATABASE IF EXISTS \`${name}\``);
     await admin.end();
   }
 });

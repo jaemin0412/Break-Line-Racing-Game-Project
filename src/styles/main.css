@@ -335,8 +335,9 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .hud-panel > * { transform: skewX(8deg); }
 .hud-room b { font: 800 16px var(--display); letter-spacing: 0.08em; }
 .hud-status { width: 12px; height: 12px; border-radius: 50%; background: var(--red); box-shadow: 0 0 10px currentColor; }
-.screen-hud[data-mode='time-attack'] .hud-status { display: none; }
+.screen-hud:is([data-mode='time-attack'], [data-mode='ai']) .hud-status { display: none; }
 .screen-hud[data-mode='time-attack'] :is(.hud-invite, .hud-place, .hud-standings) { display: none; }
+.screen-hud[data-mode='ai'] .hud-invite { display: none; }
 .hud-status[data-status='waiting'] { background: var(--gold); }
 .hud-status:is([data-status='countdown'], [data-status='live'], [data-status='finished']) { background: #4cc46f; }
 .hud-invite { padding: 8px 16px; font-size: 13px; }
@@ -792,7 +793,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .key-guide p + p { margin-top: 3px; padding-top: 0; border-top: 0; }
 .key-guide p { margin: 9px 0 0; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.14); color: var(--gold); font: 600 12px/1.4 var(--body); word-break: keep-all; }
 @media (max-height: 640px) { .key-guide { left: calc(240px + var(--safe-l)); } }
-@media (max-height: 800px) { .screen-hud[data-mode='online'] .key-guide { left: calc(240px + var(--safe-l)); } }
+@media (max-height: 800px) { .screen-hud:is([data-mode='online'], [data-mode='ai']) .key-guide { left: calc(240px + var(--safe-l)); } }
 .hud-guide[aria-pressed='true'] { border-color: var(--cyan); color: var(--cyan); }
 
 @media (max-height: 800px) and (min-width: 721px) {
@@ -987,16 +988,36 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .race-result header b { font: 800 18px/1.2 var(--display); }
 .race-result header span { flex: 1; font: 700 13px/1.2 var(--body); opacity: .72; }
 .race-result header button { width: 30px; height: 30px; border: 0; border-radius: 7px; background: rgba(226, 239, 248, .1); color: #fff; font-size: 18px; line-height: 1; cursor: pointer; }
-.race-result table { width: 100%; border-collapse: collapse; font: 700 14px/1.3 var(--body); font-variant-numeric: tabular-nums; }
-.race-result th { padding: 4px 8px; font-size: 12px; text-align: left; opacity: .66; }
-.race-result td { padding: 8px; border-top: 1px solid rgba(226, 239, 248, .12); white-space: nowrap; }
-.race-result :is(th, td):nth-child(n + 4) { text-align: right; }
-.race-result td:first-child { border-left: 4px solid var(--seat); font-family: var(--display); }
-.race-result tr.is-own td { background: rgba(226, 239, 248, .1); }
-.race-result td.is-fastest { color: #6ee787; }
+.race-table { width: 100%; border-collapse: collapse; font: 700 14px/1.3 var(--body); font-variant-numeric: tabular-nums; }
+.race-table th { padding: 4px 8px; font-size: 12px; text-align: left; opacity: .66; }
+.race-table td { padding: 8px; border-top: 1px solid rgba(226, 239, 248, .12); white-space: nowrap; }
+.race-table :is(th, td):nth-child(n + 4) { text-align: right; }
+.race-table td:first-child { border-left: 4px solid var(--seat); font-family: var(--display); }
+.race-table tr.is-own td { background: rgba(226, 239, 248, .1); }
+.race-table td.is-fastest { color: #6ee787; }
 .screen-hud[data-phase='finished'] .hud-banner { top: 20%; }
 @media (max-width: 720px), (max-height: 480px) {
   .race-result { top: 34%; padding: 10px 12px; }
   .race-result :is(th, td):nth-child(3), .race-result :is(th, td):nth-child(5) { display: none; }
   .race-result td { padding: 5px 6px; }
+}
+
+/* ─── 고스트, AI 레이스, 순위표 ─────────────────────────────────────────── */
+.ai-level-label { color: rgba(234,243,250,.72); }
+.title-block .seg { display: grid; grid-template-columns: repeat(3, 1fr); padding: 2px; border: 1px solid rgba(213,230,241,.17); border-radius: 8px; background: rgba(4,11,18,.74); }
+.title-block .seg button { padding: 6px 4px; font: 700 13px/1.2 var(--body); letter-spacing: 0; }
+.result-standings { display: none; text-align: left; }
+.result-panel[data-kind='ai'] { width: min(640px, calc(100vw - 32px)); }
+.result-panel[data-kind='ai'] .result-standings { display: table; }
+.result-panel[data-kind='ai'] :is(.result-times, .result-laps, .result-record-board, .result-server, .result-ranking) { display: none; }
+.result-server { margin: 0; font: 600 14px/1.45 var(--body); color: var(--cyan); }
+.race-table.ranking-table :is(th, td):nth-child(4) { text-align: right; }
+.race-table tr.is-apart td { border-top: 2px dashed rgba(226, 239, 248, .4); }
+.ranking-table td:first-child { border-left: 0; }
+.ranking-modal { width: min(560px, calc(100vw - 32px)); gap: 16px; }
+.ranking-modal .ranking-select { width: 100%; }
+.ranking-note { margin: 0; text-align: center; font: 600 14px/1.5 var(--body); opacity: .8; }
+.hud-minimap[data-ghost='true'] .map-seat-p2 { opacity: .6; }
+@media (max-width: 560px) {
+  .result-standings :is(th, td):is(:nth-child(3), :nth-child(5)) { display: none; }
 }

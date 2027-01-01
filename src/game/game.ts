@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { SEATS, type CourseUpdate, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
+import { SEATS, type CourseUpdate, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type SeatState, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
 import type { RemoteEngineState } from '../engine/audio'
 import { ChaseCamera } from './camera'
 import { CarView, SEAT_COLORS } from './carView'
@@ -18,10 +18,15 @@ import { DEFAULT_TRACK, Track, type TrackData, type TrackShortcut } from './trac
 import { checkpointsForShortcut, ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
+import { AiDriver, RaceDistance, type Traffic } from './aiDriver'
+import type { AiLevel } from './aiLevels'
+import { resolveContact } from './carContact'
+import { GhostRecorder, type Ghost } from './ghost'
+import { GhostCar } from './ghostCar'
 import { TrackEffects, type EffectCar } from './trackEffects'
 import { VEHICLE_MODELS } from './vehicleModels'
 import { readPaints, type VehiclePaints } from './paint'
-import { DEFAULT_VEHICLE_ID, vehicleRules, type VehicleCarRules } from './vehicles'
+import { DEFAULT_VEHICLE_ID, VEHICLES, vehicleRules, type VehicleCarRules } from './vehicles'
 import rulesJson from '../../shared/rules.json'
 
 export type Mode = 'attract' | 'online' | 'time-attack'
@@ -31,7 +36,9 @@ export type GameHooks = {
   contact(round: number, target: Seat): void
   launchBoost(): void
   timeAttackStart(): void
-  timeAttackFinish(totalMs: number, splits: number[], lapTimes: number[]): void
+  timeAttackFinish(totalMs: number, splits: number[], lapTimes: number[], ghost: Ghost | null): void
+  /** AI 레이스에서 내가 완주했다. 남은 AI는 계속 달린다. */
+  aiRaceFinish(): void
   /** 타임어택 구간 통과. 최고 기록과의 차이(ms)이며 음수면 앞선 것이다. */
   timeAttackSplit(deltaMs: number): void
 }
@@ -48,6 +55,10 @@ const CHECKPOINT_REACH = 14
 const SPLIT_STRIDE = 3
 /** 상대 차 엔진음이 들리는 거리(m). */
 const REMOTE_ENGINE_RANGE = 70
+/** AI 상대가 앉는 자리. 사람은 늘 p1이고 맨 뒤에서 출발한다. */
+const RIVAL_SEATS = ['p2', 'p3', 'p4'] as const
+const RIVAL_GRID = ['p1', 'p2', 'p3'] as const
+type Rival = { seat: Seat; driver: AiDriver; steerVisual: number }
 function timeAttackRules(data: TimeAttackTrack): Rules {
   return {
     ...(rulesJson as Omit<Rules, 'track'>),
@@ -147,6 +158,13 @@ export class Game {
   private timeAttackSplits: number[] = []
   private timeAttackPaused = false
   private timeAttackFinished = false
+  /** AI 레이스의 상대. 비어 있으면 타임어택이다. */
+  private rivals: Rival[] = []
+  private readonly rivalContactAt = new Map<string, number>()
+  private ownDistance = new RaceDistance(1)
+  private aiState: RoomState | null = null
+  private readonly recorder = new GhostRecorder()
+  private ghost: GhostCar | null = null
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks, initialVehicle: VehicleId = DEFAULT_VEHICLE_ID) {
     this.localVehicle = initialVehicle
@@ -178,6 +196,7 @@ export class Game {
     this.hudMapCache.localSeat = localSeat
     for (const seat of SEATS) {
       if (this.mode === 'time-attack' && seat === 'p1') this.hudMapCache.players[seat] = this.own
+      else if (this.mode === 'time-attack') this.hudMapCache.players[seat] = this.rivals.find(rival => rival.seat === seat)?.driver.car ?? (seat === 'p2' && this.ghost?.visible ? this.ghost.pose : null)
       else if (seat === localSeat) this.hudMapCache.players[seat] = this.own
       else {
         const state = this.state?.seats[seat]
@@ -185,6 +204,16 @@ export class Game {
       }
     }
     return this.hudMapCache
+  }
+
+  /** AI 상대와 달리는 중인지. */
+  get aiRace(): boolean {
+    return this.rivals.length > 0
+  }
+
+  /** 화면에 보여 줄 경주 상태. AI 레이스는 서버가 없어 같은 모양으로 직접 만든다. */
+  get raceState(): RoomState | null {
+    return this.aiRace ? this.aiState : this.state
   }
 
   get totalLaps(): number {
@@ -223,8 +252,9 @@ export class Game {
 
   /** The server's current authoritative place, never a client-estimated rank. */
   get place(): number {
-    if (this.role === 'spectator' || !this.state) return 0
-    return this.state.seats[this.role].place
+    const state = this.raceState
+    if (this.role === 'spectator' || !state) return 0
+    return state.seats[this.role].place
   }
 
   /** Seconds left in the current timed phase (countdown). */
@@ -281,7 +311,7 @@ export class Game {
   private applyPaint(seat: Seat, view: CarView): void {
     const chosen = this.chosenPaint(seat, view.vehicleId)
     view.setColor(chosen ?? SEAT_COLORS[seat], chosen !== null)
-    view.setMarker(this.mode === 'online' && seat !== this.ownSeat ? SEAT_COLORS[seat] : null)
+    view.setMarker((this.mode === 'online' || this.aiRace) && seat !== this.ownSeat ? SEAT_COLORS[seat] : null)
     view.setName(this.mode === 'online' && seat !== this.ownSeat ? this.names[seat] : null)
   }
 
@@ -297,17 +327,36 @@ export class Game {
     this.refreshPaint()
   }
 
-  startTimeAttack(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[] = []): void {
+  startTimeAttack(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[] = [], ghost: Ghost | null = null): void {
+    this.startSolo(trackData, bestTotalMs, bestSplits, null)
+    if (ghost) this.setGhost(ghost)
+  }
+
+  /** 계정에 저장된 고스트처럼 출발한 뒤에 도착한 고스트를 더한다. */
+  setGhost(ghost: Ghost): void {
+    if (this.mode !== 'time-attack' || this.aiRace || this.timeAttackFinished) return
+    this.ghost?.dispose()
+    this.ghost = new GhostCar(ghost, this.track, this.world.scene)
+  }
+
+  /** AI 세 대와 3랩을 달린다. 지름길은 온라인처럼 쓰지 않는다. */
+  startAiRace(trackData: TimeAttackTrack, level: AiLevel): void {
+    this.startSolo({ ...trackData, shortcuts: undefined }, 0, [], level)
+  }
+
+  private startSolo(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[], aiLevel: AiLevel | null): void {
+    this.clearSolo()
     this.mode = 'time-attack'
     this.role = 'p1'
     this.replaceView('p1', this.localVehicle)
-    for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
-    this.clearRemotePaints()
+    if (aiLevel === null) for (const seat of SEATS) if (seat !== 'p1') this.replaceView(seat, DEFAULT_VEHICLE_ID)
     this.state = null
     this.rules = timeAttackRules(trackData)
     this.refreshCarRules()
     this.rebuild(this.rules, trackData.shortcuts)
-    this.grid = { ...this.grid, p1: this.track.pointAt(TIME_ATTACK_START_OFFSET, 0) }
+    if (aiLevel !== null) this.addRivals(aiLevel)
+    else this.grid = { ...this.grid, p1: this.track.pointAt(TIME_ATTACK_START_OFFSET, 0) }
+    this.clearRemotePaints()
     this.round = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.timeAttackCountdownMs = this.rules.countdown_ms
@@ -329,11 +378,103 @@ export class Game {
     this.cam.snapTo({ ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y })
   }
 
+  private addRivals(level: AiLevel): void {
+    const grid = gridFor(this.track)
+    const vehicles = VEHICLES.map(item => item.id).filter(id => id !== this.localVehicle)
+    this.grid = { ...grid, p1: grid.p4 }
+    this.rivals = RIVAL_SEATS.map((seat, i) => {
+      const point = grid[RIVAL_GRID[i]]
+      const vehicle = vehicles[i % vehicles.length]
+      const driver = new AiDriver(this.track, vehicle, vehicleRules(this.rules!, vehicle), level, i)
+      driver.place(point.x, point.z, point.yaw)
+      this.grid[seat] = point
+      this.replaceView(seat, vehicle)
+      return { seat, driver, steerVisual: 0 }
+    })
+    this.ownDistance = new RaceDistance(this.track.length)
+    this.ownDistance.reset(this.track.nearest(this.grid.p1.x, this.grid.p1.z, this.track.id).pathS)
+    this.refreshAiState()
+  }
+
+  /** 고스트와 AI 상대를 치운다. */
+  private clearSolo(): void {
+    this.ghost?.dispose()
+    this.ghost = null
+    this.rivals = []
+    this.rivalContactAt.clear()
+    this.aiState = null
+    this.recorder.reset()
+  }
+
+  /** 순위표와 결과 화면이 온라인과 같은 모양으로 읽을 수 있게 지금 경주를 정리한다. */
+  private refreshAiState(): void {
+    const laps = this.track.laps
+    const bestLap = (ends: readonly number[]) => Math.round(Math.min(...ends.map((end, i) => end - (ends[i - 1] ?? 0))))
+    const seat = (vehicle: VehicleId, finishMs: number, ends: readonly number[], lap: number, place: number): SeatState => ({
+      connected: true, ready: true, playing: true, lap, cp: 0, finished: finishMs > 0, place, time_ms: Math.round(finishMs),
+      vehicle, paint: null, name: null, best_lap_ms: ends.length > 0 ? bestLap(ends) : 0,
+    })
+    const own = { seat: 'p1' as Seat, total: this.ownDistance.total, finishMs: this.timeAttackFinished ? this.finalTime : 0 }
+    const order = [own, ...this.rivals.map(({ seat, driver }) => ({ seat, total: driver.distance.total, finishMs: driver.finishMs }))]
+      .sort((a, b) => (a.finishMs || Infinity) - (b.finishMs || Infinity) || b.total - a.total)
+    const place = (id: Seat) => order.findIndex(item => item.seat === id) + 1
+    const seats = {} as Record<Seat, SeatState>
+    seats.p1 = seat(this.localVehicle, own.finishMs, this.lapEnds, Math.min(laps, this.progress.lap + 1), place('p1'))
+    for (const { seat: id, driver } of this.rivals) seats[id] = seat(driver.vehicle, driver.finishMs, driver.lapEnds, Math.min(laps, driver.laps + 1), place(id))
+    this.aiState = {
+      type: 'room', marker: '', room: '', seq: 0, round: 0, phase: this.timeAttackCountdownMs > 0 ? 'countdown' : this.timeAttackFinished ? 'finished' : 'live',
+      phase_ends_in_ms: 0, race_elapsed_ms: this.timeAttackElapsedMs, host: null, course: this.track.id, max_players: 4, seats,
+      winner: order[0].finishMs > 0 ? order[0].seat : '', event: { seq: 0, kind: '', seat: '' },
+    }
+  }
+
+  private stepRivals(seconds: number): void {
+    const own: Traffic = { total: this.ownDistance.total, lateral: 0, speed: this.own.forward }
+    const near = this.track.nearest(this.own.x, this.own.z, this.track.id)
+    this.ownDistance.update(near.pathS)
+    own.total = this.ownDistance.total
+    own.lateral = near.lateral
+    const traffic = this.rivals.map(({ driver }) => ({ total: driver.distance.total, lateral: driver.lateral, speed: driver.car.forward }))
+    this.rivals.forEach((rival, i) => {
+      const lead = this.timeAttackFinished ? 0 : own.total - rival.driver.distance.total
+      rival.driver.step(seconds, this.timeAttackElapsedMs, [own, ...traffic.filter((_, j) => j !== i)], lead)
+      rival.steerVisual += (rival.driver.input.steer - rival.steerVisual) * Math.min(1, seconds * 12)
+    })
+    const cars = [{ seat: 'p1' as Seat, car: this.own, vehicle: this.localVehicle }, ...this.rivals.map(({ seat, driver }) => ({ seat, car: driver.car, vehicle: driver.vehicle }))]
+    for (let i = 0; i < cars.length; i += 1) for (let j = i + 1; j < cars.length; j += 1) this.collideRivals(cars[i], cars[j])
+  }
+
+  private collideRivals(a: { seat: Seat; car: OwnCar; vehicle: VehicleId }, b: { seat: Seat; car: OwnCar; vehicle: VehicleId }): void {
+    const pair = `${a.seat}:${b.seat}`
+    const rules = this.rules!
+    if (this.timeAttackElapsedMs - (this.rivalContactAt.get(pair) ?? -Infinity) < rules.collision.cooldown_ms) return
+    const mass = (vehicle: VehicleId) => rules.vehicles?.[vehicle].mass ?? 1
+    const contact = resolveContact(a.car, b.car, mass(a.vehicle), mass(b.vehicle), rules.car.carRadius, rules.collision)
+    if (!contact) return
+    this.rivalContactAt.set(pair, this.timeAttackElapsedMs)
+    a.car.applyImpact(contact.separationA, contact.impulseA)
+    b.car.applyImpact(contact.separationB, contact.impulseB)
+    const { point, severity } = contact
+    this.views[a.seat].applyCollisionReaction(severity, contact.impulseA.roll)
+    this.views[b.seat].applyCollisionReaction(severity, contact.impulseB.roll)
+    this.views[a.seat].spawnCollisionSparks(point.x, this.track.nearest(point.x, point.z).y + 0.22, point.z, severity, Math.round(this.timeAttackElapsedMs))
+    const participant = a.seat === 'p1'
+    if (participant && !this.timeAttackFinished) this.cam.addShake(Math.min(0.65, 0.08 + severity * 0.55))
+    const dx = point.x - this.own.x
+    const dz = point.z - this.own.z
+    const distance = Math.hypot(dx, dz)
+    // 추적 카메라에서 차체의 +X 방향은 화면 왼쪽이다.
+    const pan = distance > 0.01 ? Math.max(-1, Math.min(1, -(dx * Math.cos(this.own.yaw) - dz * Math.sin(this.own.yaw)) / distance)) : 0
+    const volume = participant ? 1 : Math.max(0, 1 - distance / 45) * 0.65
+    if (!this.timeAttackFinished) this.audio.playCollision(severity * volume, pan)
+  }
+
   setTimeAttackBestTotal(bestTotalMs: number): void { this.timeAttackBestTotal = bestTotalMs }
 
   setTimeAttackPaused(paused: boolean): void { this.timeAttackPaused = paused }
 
   welcome(message: Welcome): void {
+    this.clearSolo()
     this.mode = 'online'
     this.role = message.role
     this.onlineLaunchTiming.clear()
@@ -537,6 +678,7 @@ export class Game {
 
   /** Back to the title orbit; the connection is already closed by the caller. */
   leave(): void {
+    this.clearSolo()
     this.mode = 'attract'
     this.role = 'spectator'
     this.replaceView('p1', this.localVehicle)
@@ -590,6 +732,7 @@ export class Game {
 
   step(seconds: number): void {
     this.own.capture()
+    for (const { driver } of this.rivals) driver.car.capture()
     if (this.mode === 'time-attack') {
       this.stepTimeAttack(seconds)
       return
@@ -661,7 +804,8 @@ export class Game {
       for (const seat of SEATS) {
         const seatState = state?.seats[seat]
         const remoteAlive = seat === this.role || !this.remote[seat].isStale(now)
-        const shown = timeAttack ? seat === 'p1' : !!seatState && seatState.connected && remoteAlive && (seatState.playing || state!.phase === 'countdown' || state!.phase === 'waiting')
+        const rival = timeAttack ? this.rivals.find(item => item.seat === seat) : undefined
+        const shown = timeAttack ? seat === 'p1' || rival !== undefined : !!seatState && seatState.connected && remoteAlive && (seatState.playing || state!.phase === 'countdown' || state!.phase === 'waiting')
         this.views[seat].setVisible(shown)
         if (!shown) continue
         if (seat === this.role) {
@@ -669,6 +813,12 @@ export class Game {
           this.views[seat].update(ownPose.x, ownPose.z, ownPose.yaw, this.own.vx, this.own.vz, this.steerVisual, frameSeconds, surface.y, surface.grade, this.own.boostRemaining > 0, this.input.brake > 0 || this.input.handbrake || this.input.brakeLightOverride === true)
           const live = this.ownsLiveCar()
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: ownPose.x, y: surface.y, z: ownPose.z, yaw: ownPose.yaw, vx: this.own.vx, vz: this.own.vz, drift: this.own.driftStrength, brake: live ? this.input.brake : 0, throttle: live ? this.input.throttle : 0, surface })
+        } else if (rival) {
+          const { car, input } = rival.driver
+          const pose = car.renderPose(alpha)
+          const surface = this.track.nearest(pose.x, pose.z, this.track.id)
+          this.views[seat].update(pose.x, pose.z, pose.yaw, car.vx, car.vz, rival.steerVisual, frameSeconds, surface.y, surface.grade, car.boostRemaining > 0, input.brake > 0)
+          this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: pose.x, y: surface.y, z: pose.z, yaw: pose.yaw, vx: car.vx, vz: car.vz, drift: car.driftStrength, brake: input.brake, throttle: input.throttle, surface })
         } else {
           this.remote[seat].update(now, frameSeconds)
           const car = this.remote[seat]
@@ -677,6 +827,7 @@ export class Game {
           this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: car.x, y: surface.y, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, drift: car.driftStrength, brake: car.brake, throttle: car.throttle, surface })
         }
       }
+      if (this.ghost) this.ghost.update(this.timeAttackCountdownMs > 0 ? 0 : this.timeAttackElapsedMs, ownPose, frameSeconds)
       const focusSeat = SEATS.find(seat => state?.seats[seat].connected && state.seats[seat].playing) ?? 'p1'
       const focus = this.role === 'spectator' ? this.remote[focusSeat] : ownPose
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
@@ -688,7 +839,7 @@ export class Game {
       this.gearbox.update(this.speedRatio(), throttle, frameSeconds)
       this.audio.setEngine(this.gearbox.rpm, throttle, this.gearbox.shifting)
       this.audio.setMusicDrive(timeAttack ? this.timeAttackCountdownMs <= 0 && !this.timeAttackFinished : state?.phase === 'live')
-      this.audio.setRemoteEngines(timeAttack ? [] : this.remoteEngines(focus, frameSeconds, now))
+      this.audio.setRemoteEngines(this.remoteEngines(focus, frameSeconds, now))
       const speed = Math.abs(this.own.forward)
       const slipAngle = Math.atan2(Math.abs(this.own.lateral), Math.max(1, speed))
       const slipIntensity = speed > 3 ? Math.min(1, Math.max(0, (slipAngle - 0.07) / 0.65)) : 0
@@ -718,21 +869,29 @@ export class Game {
   /** 달리는 상대 차의 엔진음. 듣는 쪽 차를 기준으로 방향과 거리를 정한다. */
   private remoteEngines(listener: { x: number; z: number; yaw: number }, seconds: number, nowMs: number): RemoteEngineState[] {
     const engines: RemoteEngineState[] = []
-    if (this.state?.phase !== 'live') return engines
-    for (const seat of SEATS) {
-      const car = this.remote[seat]
-      const seatState = this.state.seats[seat]
-      if (seat === this.role || !seatState.playing || !seatState.connected || !car.hasPose || car.isStale(nowMs)) continue
+    const add = (seat: Seat, car: { x: number; z: number; vx: number; vz: number }, vehicle: VehicleId, throttle: number) => {
       const gearbox = this.remoteGearboxes[seat]
-      const top = vehicleRules(this.rules!, car.vehicle).maxSpeed
-      gearbox.update(Math.hypot(car.vx, car.vz) / top, car.throttle, seconds)
+      const top = vehicleRules(this.rules!, vehicle).maxSpeed
+      gearbox.update(Math.hypot(car.vx, car.vz) / top, throttle, seconds)
       const dx = car.x - listener.x
       const dz = car.z - listener.z
       const distance = Math.hypot(dx, dz)
       const gain = Math.max(0, 1 - distance / REMOTE_ENGINE_RANGE) ** 2
       // 추적 카메라에서 차체의 +X 방향은 화면 왼쪽이다.
       const pan = distance > 0.5 ? -(dx * Math.cos(listener.yaw) - dz * Math.sin(listener.yaw)) / Math.max(8, distance) : 0
-      engines.push({ seat, vehicle: car.vehicle, rpm: gearbox.rpm, gain, pan })
+      engines.push({ seat, vehicle, rpm: gearbox.rpm, gain, pan })
+    }
+    if (this.mode === 'time-attack') {
+      if (this.timeAttackCountdownMs > 0 || this.timeAttackPaused || this.timeAttackFinished) return engines
+      for (const { seat, driver } of this.rivals) add(seat, driver.car, driver.vehicle, driver.input.throttle)
+      return engines
+    }
+    if (this.state?.phase !== 'live') return engines
+    for (const seat of SEATS) {
+      const car = this.remote[seat]
+      const seatState = this.state.seats[seat]
+      if (seat === this.role || !seatState.playing || !seatState.connected || !car.hasPose || car.isStale(nowMs)) continue
+      add(seat, car, car.vehicle, car.throttle)
     }
     return engines
   }
@@ -777,6 +936,7 @@ export class Game {
   private stepTimeAttack(seconds: number): void {
     if (this.timeAttackFinished) {
       this.wrongWayDetector.reset()
+      if (this.aiRace) this.stepAfterFinish(seconds)
       return
     }
     if (this.timeAttackPaused) return
@@ -786,6 +946,8 @@ export class Game {
       this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
       if (this.timeAttackCountdownMs === 0) {
         if (this.timeAttackLaunchTiming.begin()) this.triggerLaunchBoost()
+        this.recorder.record(0, this.own)
+        for (const { driver } of this.rivals) driver.launch()
         this.audio.startEngine()
         this.hooks.timeAttackStart()
       }
@@ -802,7 +964,18 @@ export class Game {
       this.cam.addShake(Math.min(0.9, wall * CONFIG.look.wallShake))
     }
     this.timeAttackElapsedMs += seconds * 1000
+    if (this.aiRace) this.stepRivals(seconds)
+    else this.recorder.record(this.timeAttackElapsedMs, this.own)
     this.updateTimeAttackProgress()
+    if (this.aiRace) this.refreshAiState()
+  }
+
+  /** 내가 완주한 뒤에도 남은 AI가 들어올 때까지 경주를 이어 간다. */
+  private stepAfterFinish(seconds: number): void {
+    this.timeAttackElapsedMs += seconds * 1000
+    this.own.step(seconds, { ...IDLE_INPUT, brake: this.own.forward > 1 ? 0.4 : 0 }, this.track, this.carRules!, this.track.id)
+    this.stepRivals(seconds)
+    this.refreshAiState()
   }
 
   private updateTimeAttackProgress(): void {
@@ -858,7 +1031,12 @@ export class Game {
       this.finalTime = this.timeAttackElapsedMs
       this.audio.play('finish')
       this.audio.stopEngine()
-      this.hooks.timeAttackFinish(this.finalTime, this.timeAttackSplits, this.lapTimesMs)
+      if (this.aiRace) {
+        this.refreshAiState()
+        this.hooks.aiRaceFinish()
+        return
+      }
+      this.hooks.timeAttackFinish(this.finalTime, this.timeAttackSplits, this.lapTimesMs, this.recorder.finish(this.finalTime, this.own, this.localVehicle, this.paints[this.localVehicle] ?? null))
       return
     }
   }

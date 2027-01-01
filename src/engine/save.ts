@@ -1,3 +1,5 @@
+import { isAiLevel, type AiLevel } from '../game/aiLevels'
+
 /**
  * Versioned local save. Everything the player keeps between sessions lives in one JSON record so
  * it is easy to migrate. Corrupt or foreign data falls back to defaults instead of crashing.
@@ -12,6 +14,9 @@ export type SaveData = {
   muted: boolean
   quality: Quality
   reducedMotion: boolean
+  /** 타임어택에서 내 최고 기록 고스트를 보여 줄지. */
+  ghost: boolean
+  aiLevel: AiLevel
 }
 
 export const SAVE_KEY = 'brakeline.save'
@@ -24,6 +29,8 @@ export function defaultSave(): SaveData {
     muted: false,
     quality: 'high',
     reducedMotion: false,
+    ghost: true,
+    aiLevel: 'normal',
   }
 }
 
@@ -49,6 +56,8 @@ export function parseSave(raw: string | null): SaveData {
     muted: data.muted === true,
     quality: data.quality === 'low' || data.quality === 'medium' || data.quality === 'high' ? data.quality : base.quality,
     reducedMotion: data.reducedMotion === true,
+    ghost: data.ghost !== false,
+    aiLevel: isAiLevel(data.aiLevel) ? data.aiLevel : base.aiLevel,
   }
 }
 
