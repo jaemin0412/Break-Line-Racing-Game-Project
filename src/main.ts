@@ -608,6 +608,7 @@ async function boot(): Promise<void> {
       boost: input.held('boost'),
       brakeLightOverride: input.brakeLightOverride,
       digitalSteer: input.method === 'keyboard',
+      autoInstant: input.method === 'touch' && save.data.autoThrottle,
     }
   }
 
@@ -689,6 +690,8 @@ async function boot(): Promise<void> {
           drifting: g.drifting,
           redrift: g.redrift,
           boosting: g.boosting,
+          cut: g.cut,
+          instantReady: g.instantReady,
           turbo: g.turbo,
           draft: g.draft,
           wrongWay: g.wrongWay,

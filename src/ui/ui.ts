@@ -98,7 +98,11 @@ export type HudView = {
   /** 드리프트가 풀리자마자 다시 건 직후. */
   redrift: boolean
   boosting: boolean
-  /** 드리프트를 놓고 나서 미니 터보로 밀리는 중. */
+  /** 드리프트가 풀린 직후 반대로 꺾어 빨리 빠져나왔다(커팅). */
+  cut: boolean
+  /** 지금 가속 키를 다시 누르면 순간 부스터가 나간다. */
+  instantReady: boolean
+  /** 순간 부스터로 밀리는 중. */
   turbo: boolean
   /** 앞차의 바람길을 타는 정도(0~1). */
   draft: number
@@ -634,6 +638,7 @@ export class Ui {
       : view.mode === 'time-attack' ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
     this.q<HTMLElement>('.hud-best').dataset.split = splitVisible ? (this.splitDelta < 0 ? 'ahead' : 'behind') : ''
     this.updateCorner(view.corner)
+    const instantText = view.instantReady ? this.input.method === 'touch' ? t('hud.instant.ready.touch') : t('hud.instant.ready', { key: this.input.method === 'gamepad' ? 'RT' : 'W' }) : ''
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
     const stage = driftStage(view.driftStrength)
     // 지금 드리프트로 모으는 양까지 더해, 놓으면 얼마나 차는지 미리 보여 준다.
@@ -719,10 +724,10 @@ export class Ui {
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
-    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
+    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.instantReady ? instantText : view.cut ? t('hud.cut') : view.turbo ? t('hud.turbo') : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
+    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.instantReady ? 'instant' : view.cut ? 'cut' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
     const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
@@ -1506,6 +1511,7 @@ ${REPLAY_TEMPLATE}
     <header><b id="key-guide-title" data-i18n="guide.title"></b><button type="button" data-action="guide-close" data-i18n-label="guide.close">×</button></header>
     <ul></ul>
     <p data-i18n="guide.tip"></p>
+    <p data-i18n="guide.tip.instant"></p>
     ${canLockKeys() ? '<p data-i18n="guide.fullscreenTip"></p>' : ''}
   </aside>
 </section>
