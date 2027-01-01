@@ -75,11 +75,11 @@ describe('track sampling', () => {
     }
   })
 
-  it('provides five two-lap time-attack tracks with one star level each', () => {
+  it('provides five three-lap time-attack tracks with one star level each', () => {
     expect(TIME_ATTACK_TRACKS.map(item => item.difficulty)).toEqual([1, 2, 3, 4, 5])
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
-      expect(course.laps, data.id).toBe(2)
+      expect(course.laps, data.id).toBe(3)
       expect(course.checkpoints, data.id).toBe(12)
       expect(course.length, data.id).toBeGreaterThan(700)
       expect(course.length, data.id).toBeLessThan(1400)
@@ -88,15 +88,15 @@ describe('track sampling', () => {
     }
   })
 
-  it('gives each time-attack course a narrowed shortcut saving at least 20% over 2–3 checkpoints', () => {
+  it('gives each time-attack course a narrowed shortcut saving at least 20% over 2–4 checkpoints', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       expect(course.shortcuts.length, data.id).toBeGreaterThan(0)
       for (const shortcut of course.shortcuts) {
         const checkpointSpan = (shortcut.toCheckpoint - shortcut.fromCheckpoint + course.checkpoints) % course.checkpoints
-        const replacedMainLength = (course.length / course.checkpoints) * checkpointSpan
+        const replacedMainLength = (shortcut.toS - shortcut.fromS + course.length) % course.length
         expect(checkpointSpan, data.id).toBeGreaterThanOrEqual(2)
-        expect(checkpointSpan, data.id).toBeLessThanOrEqual(3)
+        expect(checkpointSpan, data.id).toBeLessThanOrEqual(4)
         expect(shortcut.length, `${data.id}/${shortcut.id} should save at least 20%`).toBeLessThan(replacedMainLength * 0.8)
         expect(shortcut.width, data.id).toBeLessThan(course.width)
         expect(shortcut.width, data.id).toBeGreaterThan(course.width * 0.65)
@@ -143,11 +143,11 @@ describe('track sampling', () => {
         const first = shortcut.samples[0]
         const middle = shortcut.samples[Math.floor(shortcut.samples.length / 2)]
         const last = shortcut.samples[shortcut.samples.length - 1]
-        const entryY = course.pointAt(shortcut.fromCheckpoint / course.checkpoints * course.length, 0).y
-        const exitY = course.pointAt(shortcut.toCheckpoint / course.checkpoints * course.length, 0).y
+        const entryY = course.pointAt(shortcut.fromS, 0).y
+        const exitY = course.pointAt(shortcut.toS, 0).y
         expect(first.y, `${data.id}/${shortcut.id} entry`).toBeCloseTo(entryY, 1)
         expect(last.y, `${data.id}/${shortcut.id} exit`).toBeCloseTo(exitY, 1)
-        expect(middle.y, `${data.id}/${shortcut.id} clearance`).toBeGreaterThan((entryY + exitY) / 2 + shortcut.bridgeLift * 0.98)
+        expect(middle.lift, `${data.id}/${shortcut.id} lift`).toBeGreaterThan(shortcut.bridgeLift * 0.9)
         expect(course.nearest(middle.x, middle.z, shortcut.id).pathId, data.id).toBe(shortcut.id)
       }
     }
@@ -163,16 +163,41 @@ describe('track sampling', () => {
     }
   })
 
+  it('본선과 지름길의 벽이 갈림목에서 끊기거나 튀지 않는다', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      for (const route of course.shortcuts) {
+        // 지름길의 본선 쪽이 아닌 가장자리를 따라가면 벽까지의 거리와 노면 높이가 계속 이어져야 한다.
+        for (const [s, sign] of [[route.fromS, 1], [route.toS, -1]] as const) {
+          let path = sign > 0 ? course.id : route.id
+          let previousY: number | undefined
+          for (let k = -12; k < Math.min(45, route.length / 2); k += 0.5) {
+            const along = sign > 0 ? k : route.length - k
+            const sample = route.samples[Math.max(0, Math.min(route.samples.length - 1, Math.round(along / route.length * (route.samples.length - 1))))]
+            const outer = route.joinSide * ((sample.half ?? 0) - 0.5)
+            const point = k < 0 ? course.pointAt(s + k * sign, route.joinSide * (course.halfWidth - 0.5)) : { x: sample.x + sample.rx * outer, z: sample.z + sample.rz * outer }
+            const near = course.nearest(point.x, point.z, path)
+            path = near.pathId
+            // 가장자리 안쪽 0.5m이므로 어느 도로로 보더라도 벽 안에 있어야 한다.
+            expect(near.distance, `${data.id} ${k}`).toBeLessThan(near.halfWidth + 0.6)
+            if (previousY !== undefined) expect(Math.abs(near.y - previousY), `${data.id} ${k}`).toBeLessThan(0.5)
+            previousY = near.y
+          }
+        }
+        for (const sample of route.samples) expect(Math.abs(sample.grade), data.id).toBeLessThan(0.4)
+      }
+    }
+  })
+
   it('keeps shortcut joins level and tangent-continuous, with clearance at raised crossings', () => {
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       for (const route of course.shortcuts) {
         const joins = [
-          { sample: route.samples[0], checkpoint: route.fromCheckpoint },
-          { sample: route.samples[route.samples.length - 1], checkpoint: route.toCheckpoint },
+          { sample: route.samples[0], mainS: route.fromS },
+          { sample: route.samples[route.samples.length - 1], mainS: route.toS },
         ]
-        for (const { sample, checkpoint } of joins) {
-          const mainS = checkpoint / course.checkpoints * course.length
+        for (const { sample, mainS } of joins) {
           const edgeBefore = course.pointAt(mainS - 2, route.joinSide * route.joinOffset)
           const edgeAfter = course.pointAt(mainS + 2, route.joinSide * route.joinOffset)
           const edgeYaw = Math.atan2(edgeAfter.x - edgeBefore.x, edgeAfter.z - edgeBefore.z)
@@ -184,27 +209,12 @@ describe('track sampling', () => {
           expect(tangentError, `${data.id}/${route.id} join tangent`).toBeLessThanOrEqual(18 * Math.PI / 180)
         }
 
-        if (route.bridgeLift && route.bridgeLift > 0) {
-          let minClearance = Infinity
-          let overlapSamples = 0
-          for (const branch of route.samples) {
-            if (branch.s < 32 || route.length - branch.s < 32) continue
-            let nearest = course.samples[0]
-            let nearestDistance = Infinity
-            for (const main of course.samples) {
-              const distance = Math.hypot(branch.x - main.x, branch.z - main.z)
-              if (distance < nearestDistance) {
-                nearestDistance = distance
-                nearest = main
-              }
-            }
-            if (nearestDistance > course.halfWidth + route.width / 2) continue
-            overlapSamples += 1
-            minClearance = Math.min(minClearance, Math.abs(branch.y - nearest.y))
-          }
-          if (overlapSamples > 0) {
-            expect(minClearance, `${data.id}/${route.id} interior vertical clearance`).toBeGreaterThan(3)
-          }
+        // 갈라진 뒤에는 합쳐질 때까지 본선 위를 다시 지나지 않는다.
+        for (const branch of route.samples) {
+          if (branch.s <= route.clearFrom || branch.s >= route.clearTo) continue
+          expect(course.nearest(branch.x, branch.z, course.id).pathId === route.id || course.outsideMain(branch.x, branch.z, branch.y) > 0, `${data.id}/${route.id} at ${branch.s}`).toBe(true)
+          const nearest = Math.min(...course.samples.map(main => Math.hypot(branch.x - main.x, branch.z - main.z)))
+          expect(nearest, `${data.id}/${route.id} at ${branch.s}`).toBeGreaterThan(course.halfWidth + branch.half! - 0.2)
         }
       }
     }

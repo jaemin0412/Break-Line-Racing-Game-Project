@@ -14,7 +14,7 @@ import { LaunchBoostTiming } from './launchBoostTiming'
 import { angleDelta, RemoteCar } from './remoteCar'
 import { SteeringRamp } from './steering'
 import { WrongWayDetector } from './wrongWay'
-import { DEFAULT_TRACK, Track, type TrackData } from './track'
+import { DEFAULT_TRACK, Track, type TrackData, type TrackShortcut } from './track'
 import { checkpointsForShortcut, ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
 import { World } from './world'
@@ -31,7 +31,7 @@ export type GameHooks = {
   contact(round: number, target: Seat): void
   launchBoost(): void
   timeAttackStart(): void
-  timeAttackFinish(totalMs: number, splits: number[]): void
+  timeAttackFinish(totalMs: number, splits: number[], lapTimes: number[]): void
   /** 타임어택 구간 통과. 최고 기록과의 차이(ms)이며 음수면 앞선 것이다. */
   timeAttackSplit(deltaMs: number): void
 }
@@ -115,6 +115,8 @@ export class Game {
   private raceStartedAt = 0
   private raceElapsed = 0
   private finalTime = 0
+  /** 랩마다 완주한 시점의 경주 시간(ms). */
+  private lapEnds: number[] = []
   private urgent = false
   private lastCount = 0
   private wallCooldown = 0
@@ -130,6 +132,8 @@ export class Game {
   private timeAttackElapsedMs = 0
   private timeAttackStartCrossed = false
   private activeTimeAttackShortcut: string | null = null
+  /** 지금 지름길에서 입구부터 달려온 거리(m). */
+  private timeAttackShortcutS = 0
   private timeAttackBestTotal = 0
   private timeAttackBestSplits: readonly number[] = []
   private timeAttackSplits: number[] = []
@@ -187,6 +191,19 @@ export class Game {
 
   get speedKmh(): number {
     return Math.hypot(this.own.vx, this.own.vz) * 3.6
+  }
+
+  /** 끝낸 랩의 기록(ms). 재접속처럼 시작 시점을 모르는 랩은 0. */
+  get lapTimesMs(): number[] {
+    return Array.from(this.lapEnds, (end, i) => {
+      const start = i === 0 ? 0 : this.lapEnds[i - 1]
+      return end !== undefined && start !== undefined ? end - start : 0
+    })
+  }
+
+  /** 지금 달리는 랩이 시작된 경주 시간(ms). 모르면 -1. */
+  get lapStartMs(): number {
+    return this.lapNumber === 1 ? 0 : this.lapEnds[this.lapNumber - 2] ?? -1
   }
 
   get raceTimeMs(): number {
@@ -287,6 +304,7 @@ export class Game {
     this.timeAttackElapsedMs = 0
     this.timeAttackStartCrossed = false
     this.activeTimeAttackShortcut = null
+    this.timeAttackShortcutS = 0
     this.wrongWayDetector.reset()
     this.timeAttackBestTotal = bestTotalMs
     this.timeAttackBestSplits = bestSplits
@@ -294,6 +312,7 @@ export class Game {
     this.timeAttackPaused = false
     this.timeAttackFinished = false
     this.finalTime = 0
+    this.lapEnds = []
     this.placeAll()
     this.cam.snapTo({ ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y })
   }
@@ -316,6 +335,7 @@ export class Game {
     this.lastEventSeq = -1
     this.round = message.round
     this.finalTime = 0
+    this.lapEnds = []
     this.lastSnapshotFrame = -1
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
@@ -362,6 +382,7 @@ export class Game {
       this.raceStartedAt = 0
       this.raceElapsed = 0
       this.finalTime = 0
+      this.lapEnds = []
       this.lastSnapshotFrame = -1
       this.placeAll()
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
@@ -427,6 +448,7 @@ export class Game {
     const wasFinished = this.progress.lap > this.track.laps
     this.progress = { lap, cp }
     this.urgent = true
+    this.lapEnds.length = Math.min(this.lapEnds.length, Math.max(0, lap - 1))
     if (!wasFinished) return
     this.finalTime = 0
     this.audio.startEngine()
@@ -502,8 +524,10 @@ export class Game {
     this.timeAttackFinished = false
     this.wrongWayDetector.reset()
     this.activeTimeAttackShortcut = null
+    this.timeAttackShortcutS = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.finalTime = 0
+    this.lapEnds = []
     this.raceStartedAt = 0
     this.audio.stopEngine()
     this.placeAll()
@@ -706,6 +730,7 @@ export class Game {
     this.urgent = true
     if (next !== 0) return
     this.progress.lap += 1
+    if (this.progress.lap > 1) this.lapEnds[this.progress.lap - 2] = this.raceTimeMs
     if (this.progress.lap > this.track.laps) {
       this.audio.play('finish')
       this.audio.stopEngine()
@@ -754,26 +779,34 @@ export class Game {
 
   private updateTimeAttackProgress(): void {
     if (this.timeAttackFinished) return
-    const shortcut = this.track.shortcuts.find(route => route.fromCheckpoint === this.progress.cp)
+    const surface = this.track.nearest(this.own.x, this.own.z, this.activeTimeAttackShortcut ?? this.track.id)
+    const shortcut = this.track.shortcuts.find(route => route.id === surface.pathId)
+    this.activeTimeAttackShortcut = shortcut?.id ?? null
     if (shortcut) {
-      if (this.track.nearest(this.own.x, this.own.z, this.activeTimeAttackShortcut ?? this.track.id).pathId === shortcut.id) this.activeTimeAttackShortcut = shortcut.id
-      if (this.activeTimeAttackShortcut === shortcut.id
-        && Math.hypot(this.own.x - shortcut.samples[shortcut.samples.length - 1].x, this.own.z - shortcut.samples[shortcut.samples.length - 1].z) <= CHECKPOINT_REACH) {
-        for (const checkpoint of checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, this.track.checkpoints)) {
-          this.advanceTimeAttackCheckpoint(checkpoint)
-          if (this.timeAttackFinished) return
-        }
-        this.activeTimeAttackShortcut = null
-        return
-      }
-    } else {
-      this.activeTimeAttackShortcut = null
+      // 입구부터 이어서 달린 거리만 센다. 출구로 거꾸로 들어오면 올라가지 않는다.
+      if (surface.pathS <= this.timeAttackShortcutS + 25) this.timeAttackShortcutS = Math.max(this.timeAttackShortcutS, surface.pathS)
+      if (shortcut.fromCheckpoint === this.progress.cp && this.timeAttackShortcutS >= shortcut.length - CHECKPOINT_REACH) this.creditShortcut(shortcut)
+      // 지름길 옆을 지나는 본선 체크포인트는 지름길 위에서 통과한 것으로 보지 않는다.
+      return
+    }
+    // 합류 구간에서 끝까지 가지 않고 본선으로 넘어와도 지름길을 지나온 것으로 본다.
+    const travelled = this.track.shortcuts.find(route => route.fromCheckpoint === this.progress.cp && this.timeAttackShortcutS > route.length * 0.6)
+    this.timeAttackShortcutS = 0
+    if (travelled) {
+      this.creditShortcut(travelled)
+      return
     }
 
     const next = (this.progress.cp + 1) % this.track.checkpoints
     if (this.track.distanceToCheckpoint(this.own.x, this.own.z, next) > CHECKPOINT_REACH) return
-    this.activeTimeAttackShortcut = null
     this.advanceTimeAttackCheckpoint(next)
+  }
+
+  private creditShortcut(shortcut: TrackShortcut): void {
+    for (const checkpoint of checkpointsForShortcut(shortcut.fromCheckpoint, shortcut.toCheckpoint, this.track.checkpoints)) {
+      this.advanceTimeAttackCheckpoint(checkpoint)
+      if (this.timeAttackFinished) return
+    }
   }
 
   private advanceTimeAttackCheckpoint(next: number): void {
@@ -791,12 +824,13 @@ export class Game {
     }
     this.audio.play('lap')
     this.progress.lap += 1
+    this.lapEnds[this.progress.lap - 1] = this.timeAttackElapsedMs
     if (this.progress.lap >= this.track.laps) {
       this.timeAttackFinished = true
       this.finalTime = this.timeAttackElapsedMs
       this.audio.play('finish')
       this.audio.stopEngine()
-      this.hooks.timeAttackFinish(this.finalTime, this.timeAttackSplits)
+      this.hooks.timeAttackFinish(this.finalTime, this.timeAttackSplits, this.lapTimesMs)
       return
     }
   }

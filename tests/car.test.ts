@@ -327,6 +327,43 @@ describe('own car', () => {
     expect(Math.hypot(car.x - sample.x, car.z - sample.z)).toBeLessThan(1.5)
   })
 
+  it('본선에서 지름길로 들어가 다시 본선으로 나올 때까지 벽에 걸리거나 튀지 않는다', () => {
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      const route = course.shortcuts[0]
+      const line = [
+        ...Array.from({ length: 30 }, (_, i) => course.pointAt(route.fromS - 30 + i, route.joinSide * route.joinOffset)),
+        ...route.samples,
+        ...Array.from({ length: 30 }, (_, i) => course.pointAt(route.toS + 1 + i, route.joinSide * route.joinOffset)),
+      ]
+      const car = new OwnCar()
+      const start = course.pointAt(route.fromS - 30, route.joinSide * route.joinOffset)
+      car.place(start.x, start.z, start.yaw)
+      let at = 0
+      let path = course.id
+      const paths = [path]
+      let wall = 0
+      let height = course.nearest(car.x, car.z, path).y
+      for (let t = 0; t < 30 && at < line.length - 8; t += STEP) {
+        while (at < line.length - 1 && Math.hypot(line[at + 1].x - car.x, line[at + 1].z - car.z) <= Math.hypot(line[at].x - car.x, line[at].z - car.z)) at += 1
+        const aim = line[Math.min(line.length - 1, at + 7)]
+        const error = Math.atan2(aim.x - car.x, aim.z - car.z) - car.yaw
+        const steer = Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5))
+        const before = { x: car.x, z: car.z }
+        wall = Math.max(wall, car.step(STEP, { ...throttle(steer), throttle: car.forward < 15 ? 1 : 0 }, course, rules, path))
+        expect(Math.hypot(car.x - before.x, car.z - before.z), `${data.id} 순간 이동`).toBeLessThan(0.6)
+        const surface = course.nearest(car.x, car.z, path)
+        path = surface.pathId
+        if (path !== paths[paths.length - 1]) paths.push(path)
+        expect(Math.abs(surface.y - height), `${data.id} 높이`).toBeLessThan(0.25)
+        height = surface.y
+      }
+      expect(at, data.id).toBeGreaterThanOrEqual(line.length - 8)
+      expect(wall, `${data.id} 벽`).toBe(0)
+      expect(paths, data.id).toEqual([course.id, route.id, course.id])
+    }
+  })
+
   it('caps a long frame instead of teleporting', () => {
     const car = onGrid()
     car.step(2, throttle(), track, rules)

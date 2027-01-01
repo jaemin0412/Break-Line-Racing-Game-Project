@@ -342,13 +342,13 @@ async function boot(): Promise<void> {
     launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
     timeAttackSplit: deltaMs => ui.split(deltaMs),
-    timeAttackFinish: (totalMs, splits) => {
+    timeAttackFinish: (totalMs, splits, lapTimes) => {
       const previousMs = readBestTotal(timeAttackTrackId)
       const bestTotalMs = recordBestTotal(timeAttackTrackId, totalMs)
       if (bestTotalMs !== previousMs) recordBestSplits(timeAttackTrackId, splits)
       game?.setTimeAttackBestTotal(bestTotalMs)
       ui.refreshTrackRecords()
-      ui.showTimeAttackResults(timeAttackTrackId, totalMs, bestTotalMs)
+      ui.showTimeAttackResults(timeAttackTrackId, totalMs, bestTotalMs, lapTimes)
     },
   }, selectedVehicle)
   game.setPaints(paints)
@@ -389,6 +389,7 @@ async function boot(): Promise<void> {
     },
     render: (alpha, frameSeconds) => {
       // Pause toggles only between the HUD and the menu; Settings owns its own Back.
+      if (input.consume('guide') && active && ui.screen === 'hud') ui.toggleGuide()
       if (input.consume('pause') && active && (ui.screen === 'hud' || ui.screen === 'menu')) ui.show(ui.screen === 'hud' ? 'menu' : 'hud')
       ui.frame(frameSeconds)
       audio.setPaused(active && ui.screen !== 'hud')
@@ -416,6 +417,8 @@ async function boot(): Promise<void> {
           laps: g.totalLaps,
           place: g.place,
           timeMs: g.raceTimeMs,
+          lapTimes: g.lapTimesMs,
+          lapStartMs: g.lapStartMs,
           bestTotalMs: g.timeAttackBestTotalMs,
           driftCharge: g.driftCharge,
           boostCharge: g.boostCharge,
