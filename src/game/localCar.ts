@@ -16,6 +16,9 @@ const DRIFT_CHARGE_RATE = 2
 const DRIFT_ANGLE = [0.18, 0.84] as const
 /** 최대 각도를 넘으면 이 폭 안에서 회전이 멎어, 오래 눌러도 차가 돌아 버리지 않는다. */
 const DRIFT_ANGLE_FADE = 0.15
+/** 부스터 중 가장 깊은 드리프트에서 더해지는 회전 배율과 접지력. 빨라진 만큼 바깥으로 밀려 벽에 박는 일을 막는다. */
+const BOOST_DRIFT_TURN = 0.5
+const BOOST_DRIFT_GRIP = 1.6
 const MIN_DRIFT_RELEASE_CHARGE = 0.08
 export const MAX_BOOST_SLOTS = 3
 const BOOST_DURATION = 2
@@ -201,6 +204,9 @@ export class OwnCar implements Motion {
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
     let turn = rules.turnRate * (this.drifting ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
+    // 부스터가 막 끝나 아직 최고 속도보다 빠를 때도 넘친 만큼 도와준다.
+    const boostDrift = this.driftStrength * (boostActive ? 1 : Math.max(0, Math.min(1, (vf / rules.maxSpeed - 1) / (BOOST_CAP - 1))))
+    turn *= 1 + BOOST_DRIFT_TURN * boostDrift
     if (this.drifting && vf > 0) {
       const angle = Math.atan2(vr, vf) * Math.sign(input.steer)
       const limit = DRIFT_ANGLE[0] + (DRIFT_ANGLE[1] - DRIFT_ANGLE[0]) * this.driftStrength
@@ -217,7 +223,7 @@ export class OwnCar implements Motion {
     const ncos = Math.cos(this.yaw)
     vf = this.vx * nsin + this.vz * ncos
     vr = this.vx * ncos - this.vz * nsin
-    const grip = rules.grip + (rules.driftGrip - rules.grip) * this.driftStrength
+    const grip = rules.grip + (rules.driftGrip - rules.grip) * this.driftStrength + BOOST_DRIFT_GRIP * boostDrift
     vr *= Math.exp(-grip * dt)
     this.vx = nsin * vf + ncos * vr
     this.vz = ncos * vf - nsin * vr
