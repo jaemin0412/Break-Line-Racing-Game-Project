@@ -13,7 +13,7 @@ import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom }
 import { Ui, type NetStatus } from './ui/ui'
 import { toggleFullscreen } from './engine/fullscreen'
 import { DEFAULT_TRACK } from './game/track'
-import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
+import { getTimeAttackTrack, ONLINE_COURSES, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
 import { readPaints, writePaints, type VehiclePaints } from './game/paint'
 import { readVehiclePreference, writeVehiclePreference, type VehicleId } from './game/vehicles'
@@ -38,6 +38,7 @@ async function boot(): Promise<void> {
   let selectedVehicle = readVehiclePreference()
   let paints: VehiclePaints = readPaints()
   const paintTimers = new Map<VehicleId, number>()
+  const account = new AccountClient()
   let game: Game | undefined
   let room = resolveRoom()
   let status: NetStatus = 'connecting'
@@ -125,8 +126,11 @@ async function boot(): Promise<void> {
       g.welcome(message)
       status = 'online'
       audio.play('join')
+      sendName()
     } else if (!welcomed) {
       return
+    } else if (message.type === 'course') {
+      g.course(message)
     } else if (message.type === 'room') {
       lastSeq = message.seq
       g.room(message, performance.now())
@@ -148,6 +152,15 @@ async function boot(): Promise<void> {
       packetsReceived += 1
       g.snapshot(message, clockOffsetMs, receivedAt)
     }
+  }
+
+  /** 로그인한 회원이면 방에 닉네임을 알린다. 이름은 서버가 표로 확인한다. */
+  const sendName = () => {
+    const target = room
+    if (!welcomed || game?.role === 'spectator') return
+    void account.raceTicket().then(ticket => {
+      if (ticket && welcomed && room === target) connection.send(JSON.stringify({ type: 'room:name', marker: BUILD, room, ticket }))
+    })
   }
 
   const publish = (nowMs: number) => {
@@ -184,7 +197,6 @@ async function boot(): Promise<void> {
     })
   }
 
-  const account = new AccountClient()
   const applyVehicle = (id: VehicleId) => {
     if (id === selectedVehicle) return
     selectedVehicle = id
@@ -239,6 +251,7 @@ async function boot(): Promise<void> {
   const ui = new Ui(i18n, save, audio, input, {
     play,
     ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle, paint: paints[selectedVehicle] ?? null })),
+    course: id => connection.send(JSON.stringify({ type: 'room:course', marker: BUILD, room, course: id })),
     startRace: () => connection.send(JSON.stringify({ type: 'room:start', marker: BUILD, room })),
     vehicle: id => {
       applyVehicle(id)
@@ -312,7 +325,7 @@ async function boot(): Promise<void> {
       applySettings(save.data)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
-  }, TIME_ATTACK_TRACKS, selectedVehicle, paints)
+  }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints)
   ui.show('boot')
   ui.setRoom(room)
   applySettings(save.data)
@@ -450,7 +463,10 @@ async function boot(): Promise<void> {
   window.setTimeout(() => ui.show('title'), 250)
   // 회원 서버를 기다리지 않고 시작한다. 그 사이 경주에 들어갔다면 타고 있는 차는 바꾸지 않는다.
   void account.refresh().then(() => {
-    if (active) ui.setAccount(account.state)
+    if (active) {
+      ui.setAccount(account.state)
+      sendName()
+    }
     else syncAccount()
   })
   // Debug/test hook (read-only use): smoke tests inspect race state through it.

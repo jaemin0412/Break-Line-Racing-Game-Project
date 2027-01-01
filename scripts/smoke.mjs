@@ -73,7 +73,7 @@ try {
   const port = await serverPort()
   console.log(`smoke: local referee listening on ${port}`)
   const origin = `http://127.0.0.1:${port}`
-  writeFileSync(join(site, 'multiplayer/bootstrap.json'), JSON.stringify({ version: 1, build: 'brakeline-v3', signalingUrl: `ws://127.0.0.1:${port}/ws` }))
+  writeFileSync(join(site, 'multiplayer/bootstrap.json'), JSON.stringify({ version: 1, build: 'brakeline-v4', signalingUrl: `ws://127.0.0.1:${port}/ws` }))
 
   browser = await chromium.launch({ args: ['--ignore-gpu-blocklist'] })
   console.log('smoke: Chromium started')

@@ -1,6 +1,6 @@
 # 브레이크라인 심판 서버
 
-이 디렉터리는 `brakeline-v3` 방·진행·순위 심판을 맡는 Node.js 서비스다. 클라이언트 정적 파일과 별도로 실행되며, 이 저장소를 설치한다고 컴퓨터나 외부 인프라가 생기거나 서버가 자동으로 배포되지는 않는다.
+이 디렉터리는 `brakeline-v4` 방·진행·순위 심판을 맡는 Node.js 서비스다. 클라이언트 정적 파일과 별도로 실행되며, 이 저장소를 설치한다고 컴퓨터나 외부 인프라가 생기거나 서버가 자동으로 배포되지는 않는다.
 
 각 플레이어는 자기 차량의 물리를 즉시 로컬에서 계산하고 pose를 보고한다. 서버는 물리 시뮬레이터가 아니라 방·좌석·준비 상태·라운드, 체크포인트와 랩 검증, 완주 순위, 제한된 차량 접촉 심판을 소유한다. 수신 pose를 즉시 중계하지 않고 매 50ms(20Hz) 방 전체에 검증된 `snapshot`을 보낸다.
 
@@ -13,7 +13,7 @@ pnpm --dir server install --frozen-lockfile
 HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 ```
 
-`PORT=0`은 빈 포트를 사용하며 실제 포트는 첫 stdout JSON에 기록된다. `GET /healthz`는 프로세스 생존과 `brakeline-v3` 빌드를 확인한다. WebSocket 경로는 `/ws?room=ABCD`이며 방 코드는 대문자 영숫자 4~8자다.
+`PORT=0`은 빈 포트를 사용하며 실제 포트는 첫 stdout JSON에 기록된다. `GET /healthz`는 프로세스 생존과 `brakeline-v4` 빌드를 확인한다. WebSocket 경로는 `/ws?room=ABCD`이며 방 코드는 대문자 영숫자 4~8자다.
 
 ## 같은 Wi-Fi/LAN에서 같이 달리기
 
@@ -48,6 +48,7 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | `POST /api/account/email` | `email, password` | 새 주소로 인증 코드를 보낸다. `email`이 빈 문자열이면 등록된 주소를 지운다 |
 | `POST /api/account/email/confirm` | `code` | 코드를 확인하고 이메일을 등록한다 |
 | `POST /api/account/delete` | `password` | 회원 탈퇴. 계정 정보를 바로 지운다 |
+| `POST /api/race-name` | `{}` | 경주 방에서 닉네임을 쓰는 일회용 표 `ticket` |
 | `PUT /api/garage/vehicle` | `vehicle` | 타는 차 변경. 보유한 차만 된다 |
 | `PUT /api/garage/paint` | `vehicle`, `paint` | 차체 색 변경. `#rrggbb` 소문자, `null`이면 기본색 |
 
@@ -59,9 +60,9 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 - 공개하기 전에 `OPERATOR_NAME`과 `OPERATOR_CONTACT`를 채운다. 게임의 개인정보 안내에 그대로 나온다.
 - 쿠키 때문에 게임 화면과 API는 같은 주소여야 한다. 인터넷에 배포할 때는 HTTPS를 쓰고 `TRUST_PROXY=1`, `COOKIE_SECURE=1`을 켠다. `TRUST_PROXY`는 프록시가 `X-Forwarded-For`를 덧붙일 때만 켠다.
 
-## 프로토콜 `brakeline-v3`
+## 프로토콜 `brakeline-v4`
 
-모든 클라이언트 메시지는 `marker: "brakeline-v3"`와 연결된 `room`을 포함해야 한다. 메시지 최대 크기는 4KB다. 좌석은 `p1`–`p4` 네 개이며 관전자는 방당 최대 8명이다. 방 초대 코드는 계정 인증 수단이 아니다.
+모든 클라이언트 메시지는 `marker: "brakeline-v4"`와 연결된 `room`을 포함해야 한다. 메시지 최대 크기는 4KB다. 좌석은 `p1`–`p4` 네 개이며 관전자는 방당 최대 8명이다. 방 초대 코드는 계정 인증 수단이 아니다.
 
 ### 방 연결 및 좌석
 
@@ -73,9 +74,13 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 
 대기실에서 좌석 클라이언트가 `{type:"room:ready", marker, room, ready, vehicle, paint}`를 보낸다. 차량은 `kart`, `bike`, `atv` 중 하나이며 준비할 때 고른 차종과 차체 색(`paint`, 생략 가능)은 준비부터 해당 라운드 종료까지 고정된다. `room:start`는 호스트만 요청할 수 있고, 대기 단계에서 두 명 이상의 연결된 좌석이 모두 준비됐을 때만 카운트다운을 시작한다. 자동 시작은 없다. 준비·시작 명령은 올바른 `marker`와 `room`이 필요하다.
 
+방장은 대기 단계에서 `{type:"room:course", marker, room, course}`로 코스를 바꾼다. 기본은 `harbor-sprint`(`shared/track.json`)이고 나머지는 `shared/bonus-tracks.json`의 `id`다. 바꾸면 모두의 준비가 풀리고, 방 전체에 새 `rules`와 `grid`를 담은 `course` 메시지를 보낸다. 지름길은 온라인에서 쓰지 않는다. 첫 완주 후 제한시간은 코스 길이에 비례해 늘어난다.
+
+회원은 `POST /api/race-name`으로 30초짜리 일회용 표를 받아 `{type:"room:name", marker, room, ticket}`로 보내면 좌석에 닉네임이 표시된다. 클라이언트가 적은 이름은 받지 않는다.
+
 연결 좌석을 즉시 비우려면 `{type:"room:leave", marker, room}`을 보낸다. 라운드 중 자리를 비운 차량은 이후 스냅샷에서 빠진다. 카운트다운 참가자가 두 명 미만으로 줄면 카운트다운이 취소된다. 경기가 끝난 뒤에는 대기실로 돌아오며, 다시 준비하고 호스트가 시작해야 다음 라운드가 열린다. 경주 중 참가자가 모두 퇴장하거나 재접속 유예가 끝나면 결과 없이 바로 대기실로 돌아온다.
 
-`room` 상태 메시지는 변경 시 전송되며 `seq`, `round`, `phase`, phase 제한시간, 호스트, 최대 좌석 수, `seats`와 심판 이벤트가 포함된다. 각 좌석 상태에는 `connected`, `ready`, `playing`, `lap`, `cp`, `finished`, 서버 순위 `place`, `time_ms`, `vehicle`, `paint`(`#rrggbb` 또는 `null`)가 있다.
+`room` 상태 메시지는 변경 시 전송되며 `seq`, `round`, `phase`, phase 제한시간, 호스트, 고른 코스(`course`), 최대 좌석 수, `seats`와 심판 이벤트가 포함된다. 각 좌석 상태에는 `connected`, `ready`, `playing`, `lap`, `cp`, `finished`, 서버 순위 `place`, `time_ms`, 가장 빠른 랩 `best_lap_ms`, 회원 닉네임 `name`(비회원은 `null`), `vehicle`, `paint`(`#rrggbb` 또는 `null`)가 있다.
 
 ### Pose, snapshot, 진행 심판
 

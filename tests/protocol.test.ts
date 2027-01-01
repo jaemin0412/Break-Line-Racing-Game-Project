@@ -8,7 +8,7 @@ const seats = () => Object.fromEntries(['p1', 'p2', 'p3', 'p4'].map((seat, index
 const grid = () => Object.fromEntries(['p1', 'p2', 'p3', 'p4'].map((seat, index) => [seat, { x: index, z: -index, yaw: 0.5 }]))
 const baseWelcome = () => ({ type: 'welcome', marker: BUILD, room: ROOM, role: 'p1', host: 'p1', max_players: 4, resume_token: 'x'.repeat(24), rules: { track: TRACK, car: CAR, collision: { restitution: 0.28, max_impulse: 12, cooldown_ms: 250, pose_grace_ms: 180 }, countdown_ms: 3000, race_timeout_ms: 45000 }, grid: grid(), round: 1, phase: 'waiting', resumed: false, progress: { lap: 0, cp: 11 }, resume_pose: null })
 const welcome = (overrides: Record<string, unknown> = {}) => JSON.stringify({ ...baseWelcome(), ...overrides })
-const baseRoom = () => ({ type: 'room', marker: BUILD, room: ROOM, seq: 4, round: 1, phase: 'live', phase_ends_in_ms: 0, race_elapsed_ms: 1200, host: 'p1', max_players: 4, seats: seats(), winner: '', event: { seq: 2, kind: 'start', seat: '' } })
+const baseRoom = () => ({ type: 'room', marker: BUILD, room: ROOM, seq: 4, round: 1, phase: 'live', phase_ends_in_ms: 0, race_elapsed_ms: 1200, host: 'p1', course: 'harbor-sprint', max_players: 4, seats: seats(), winner: '', event: { seq: 2, kind: 'start', seat: '' } })
 const room = (overrides: Record<string, unknown> = {}) => JSON.stringify({ ...baseRoom(), ...overrides })
 const pose = (overrides: Record<string, unknown> = {}) => JSON.stringify({ type: 'pose', marker: BUILD, room: ROOM, round: 1, seq: 9, x: 12, z: -4, vx: 3, vz: 20, yaw: 0.4, lap: 1, cp: 3, lat: 40, steer: -0.2, throttle: 0.8, brake: 0, drifting: false, boosting: true, vehicle: 'kart', ...overrides })
 const car = (seat: string, place: number) => ({ seat, seq: 3, x: 12, z: -4, vx: 3, vz: 20, yaw: 0.4, steer: -0.2, throttle: 0.8, brake: 0, drifting: false, boosting: true, vehicle: 'kart', lap: 1, cp: 3, lat: 20, place })
@@ -67,6 +67,17 @@ describe('v3 room lifecycle', () => {
     expect((painted('#2376ff') as RoomState).seats.p1.paint).toBe('#2376ff')
     expect(painted(null)).not.toBeNull()
     expect(painted('red')).toBeNull()
+  })
+  it('닉네임과 최고 랩, 코스 변경 메시지를 검사한다', () => {
+    const named = (name: unknown) => decode(room({ seats: { ...seats(), p1: { ...seats().p1, name, best_lap_ms: 41_200 } } }), ROOM, 0) as RoomState | null
+    expect(named('번개')?.seats.p1.name).toBe('번개')
+    expect(named(null)).not.toBeNull()
+    expect(named('x'.repeat(60))).toBeNull()
+    expect(decode(room({ course: 3 }), ROOM, 0)).toBeNull()
+    const { rules } = baseWelcome()
+    const course = { type: 'course', marker: BUILD, room: ROOM, rules, grid: grid() }
+    expect(decode(JSON.stringify(course), ROOM, -1)?.type).toBe('course')
+    expect(decode(JSON.stringify({ ...course, grid: null }), ROOM, -1)).toBeNull()
   })
   it('rejects invalid finish events and ranks', () => {
     expect(decode(room({ winner: 'p5' }), ROOM, 0)).toBeNull()

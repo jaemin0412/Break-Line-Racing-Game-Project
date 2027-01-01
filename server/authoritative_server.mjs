@@ -10,17 +10,18 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { Accounts, isPaint } from './accounts.mjs';
 import { createMailer } from './mail.mjs';
 import { Database, databaseConfig } from './db.mjs';
-import { checkpointPoints, sampleTrack } from './track.mjs';
+import { checkpointPoints, courseMaxSpeed, pointAt, sampleTrack } from './track.mjs';
 
 // 이미 있는 환경 변수는 덮어쓰지 않는다. 파일이 없으면 환경 변수만 쓴다.
 try { process.loadEnvFile(join(dirname(fileURLToPath(import.meta.url)), '.env')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
-const MARKER = 'brakeline-v3';
+const MARKER = 'brakeline-v4';
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
 const STATIC_ROOT = resolve(process.env.STATIC_ROOT || join(dirname(fileURLToPath(import.meta.url)), '../dist'));
 const TRACK_FILE = process.env.TRACK_FILE || join(dirname(fileURLToPath(import.meta.url)), '../shared/track.json');
 const RULES_FILE = process.env.RULES_FILE || join(dirname(fileURLToPath(import.meta.url)), '../shared/rules.json');
+const BONUS_TRACKS_FILE = join(dirname(fileURLToPath(import.meta.url)), '../shared/bonus-tracks.json');
 const SNAPSHOT_HZ = 20;
 const RECONNECT_GRACE_MS = 60_000;
 const ROOM_IDLE_MS = 10 * 60_000;
@@ -71,15 +72,28 @@ for (const id of VEHICLE_IDS) for (const key of VEHICLE_KEYS) {
 }
 const COLLISION = rulesData.collision;
 if (!COLLISION || !['restitution', 'max_impulse', 'cooldown_ms', 'pose_grace_ms'].every(key => typeof COLLISION[key] === 'number' && Number.isFinite(COLLISION[key]))) throw new Error('Invalid collision rules');
-const trackData = JSON.parse(readFileSync(TRACK_FILE, 'utf8'));
-const sampled = sampleTrack(trackData);
-const TRACK = { id: trackData.id, name: trackData.name, width: trackData.width, laps: trackData.laps, checkpoints: trackData.checkpoints, points: trackData.points };
-const CHECKPOINTS = checkpointPoints(sampled, TRACK.checkpoints);
-const GRID = Object.fromEntries(SEATS.map((seat, index) => {
-  const wrapped = ((GRID_OFFSETS[index] % sampled.length) + sampled.length) % sampled.length;
-  const sample = sampled.samples[Math.floor(wrapped / sampled.length * sampled.samples.length)];
-  return [seat, { x: sample.x + sample.rx * GRID_LANES[index], z: sample.z + sample.rz * GRID_LANES[index], yaw: Math.atan2(sample.tx, sample.tz) }];
-}));
+const DEFAULT_COURSE = 'harbor-sprint';
+/** 방장이 고를 수 있는 코스. 하버 타임어택과 온라인 기본 코스는 배경(track.id)이 같아 따로 이름을 붙인다. */
+const COURSES = new Map();
+function addCourse(id, data, maxSpeed) {
+  const sampled = sampleTrack(data);
+  const { name, width, laps, checkpoints, points, heights } = data;
+  // 좁은 코스에서는 바깥 줄이 갓길로 나가지 않도록 출발 줄을 안쪽으로 모은다. 클라이언트 gridFor와 같다.
+  const spread = Math.min(1, (width / 2 - 1.8) / 7.2);
+  COURSES.set(id, {
+    id, sampled, checkpoints: checkpointPoints(sampled, checkpoints),
+    track: { id: data.id, name, width, laps, checkpoints, points, ...(heights ? { heights } : {}) },
+    car: maxSpeed ? { ...CAR, maxSpeed: maxSpeed(sampled.length) } : CAR,
+    grid: Object.fromEntries(SEATS.map((seat, index) => [seat, pointAt(sampled, GRID_OFFSETS[index], GRID_LANES[index] * spread)])),
+  });
+}
+addCourse(DEFAULT_COURSE, JSON.parse(readFileSync(TRACK_FILE, 'utf8')));
+for (const data of JSON.parse(readFileSync(BONUS_TRACKS_FILE, 'utf8'))) addCourse(data.id, data, courseMaxSpeed);
+const BASE_LENGTH = COURSES.get(DEFAULT_COURSE).sampled.length;
+// 한 바퀴가 긴 코스는 뒤처진 차가 들어올 시간도 그만큼 더 준다.
+for (const course of COURSES.values()) course.raceTimeoutMs = Math.min(300_000, Math.round(RACE_TIMEOUT_MS * Math.max(1, course.sampled.length / BASE_LENGTH)));
+const CHECKPOINT_COUNT = COURSES.get(DEFAULT_COURSE).track.checkpoints;
+if ([...COURSES.values()].some(course => course.track.checkpoints !== CHECKPOINT_COUNT)) throw new Error('Every course needs the same number of checkpoints');
 const MIME = new Map([
   ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'], ['.css', 'text/css; charset=utf-8'], ['.json', 'application/json; charset=utf-8'],
   ['.wasm', 'application/wasm'], ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.webp', 'image/webp'], ['.svg', 'image/svg+xml'], ['.ttf', 'font/ttf'], ['.woff2', 'font/woff2'], ['.glb', 'model/gltf-binary'], ['.ogg', 'audio/ogg'], ['.mp3', 'audio/mpeg'], ['.wav', 'audio/wav'],
@@ -98,7 +112,7 @@ function sendText(ws, text) {
   if (ws.readyState === WebSocket.OPEN) ws.send(text);
 }
 const send = (ws, payload) => sendText(ws, JSON.stringify(payload));
-const emptySeat = () => ({ token: '', socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
+const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
 const emptyCars = () => Object.fromEntries(SEATS.map(seat => [seat, null]));
 const poseFields = pose => ({ x: pose.x, z: pose.z, vx: pose.vx, vz: pose.vz, yaw: pose.yaw, steer: pose.steer, throttle: pose.throttle, brake: pose.brake, drifting: pose.drifting, boosting: pose.boosting, vehicle: pose.vehicle });
 
@@ -113,6 +127,7 @@ class Room {
     this.event = { seq: 0, kind: '', seat: '' };
     this.winner = '';
     this.host = null;
+    this.course = COURSES.get(DEFAULT_COURSE);
     this.phase = 'waiting';
     this.phaseEndsAt = 0;
     this.raceStartedAt = 0;
@@ -175,7 +190,7 @@ class Room {
   }
   /** 빈 좌석을 새 토큰과 함께 배정한다. */
   occupy(ws, seat) {
-    Object.assign(this.seats[seat], { token: token(), ready: false, vehicle: 'kart', paint: null, playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, pose: null });
+    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, pose: null });
     this.attach(ws, seat);
   }
   /** 대기실에 빈 좌석이 있으면 먼저 온 관전자부터 앉힌다. 스스로 나간 사람은 제외한다. */
@@ -196,10 +211,13 @@ class Room {
     const state = role === 'spectator' ? null : this.seats[role];
     send(ws, {
       type: 'welcome', marker: MARKER, room: this.code, role, host: this.host, max_players: MAX_PLAYERS,
-      resume_token: state?.token || '', rules: { track: TRACK, car: CAR, vehicles: VEHICLES, collision: COLLISION, countdown_ms: COUNTDOWN_MS, race_timeout_ms: RACE_TIMEOUT_MS },
-      grid: GRID, round: this.round, phase: this.phase, resumed, progress: state ? { lap: state.lap, cp: state.cp } : { lap: 0, cp: TRACK.checkpoints - 1 },
+      resume_token: state?.token || '', ...this.courseRules(), round: this.round, phase: this.phase, resumed, progress: state ? { lap: state.lap, cp: state.cp } : { lap: 0, cp: CHECKPOINT_COUNT - 1 },
       resume_pose: resumed && state?.pose ? poseFields(state.pose) : null,
     });
+  }
+  courseRules() {
+    const { track, car, grid, raceTimeoutMs } = this.course;
+    return { rules: { track, car, vehicles: VEHICLES, collision: COLLISION, countdown_ms: COUNTDOWN_MS, race_timeout_ms: raceTimeoutMs }, grid };
   }
   release(ws) {
     this.lastActivity = Date.now();
@@ -234,6 +252,27 @@ class Room {
       this.broadcast();
       return;
     }
+    if (message.type === 'room:course') {
+      if (seat !== this.host) { this.sendError(ws, 'not_host'); return; }
+      if (this.phase !== 'waiting') { this.sendError(ws, 'room_locked'); return; }
+      const course = COURSES.get(message.course);
+      if (!course) { this.sendError(ws, 'invalid_message'); return; }
+      if (course === this.course) return;
+      this.course = course;
+      // 코스를 보고 차를 다시 고를 수 있게 준비를 푼다.
+      for (const value of SEATS) this.seats[value].ready = false;
+      this.lastActivity = Date.now();
+      this.broadcastPayload({ type: 'course', marker: MARKER, room: this.code, ...this.courseRules() });
+      this.broadcast();
+      return;
+    }
+    if (message.type === 'room:name') {
+      const name = accounts.redeemNameTicket(message.ticket);
+      if (!name) return;
+      this.seats[seat].name = name;
+      this.broadcast();
+      return;
+    }
     if (message.type === 'room:start') {
       if (seat !== this.host) { this.sendError(ws, 'not_host'); return; }
       if (this.phase !== 'waiting') { this.sendError(ws, 'room_locked'); return; }
@@ -263,9 +302,9 @@ class Room {
     if (![x, z, vx, vz, yaw, steer, throttle, brake].every(finite) || Math.abs(x) > POSE_POSITION_LIMIT || Math.abs(z) > POSE_POSITION_LIMIT) return;
     if (typeof drifting !== 'boolean' || typeof boosting !== 'boolean' || !VEHICLE_IDS.has(vehicle)) return;
     if (Math.abs(steer) > 1 || throttle < 0 || throttle > 1 || brake < 0 || brake > 1) return;
-    if (Math.hypot(vx, vz) > CAR.maxSpeed * 1.6 || Math.abs(yaw) > 20) return;
-    if (!Number.isSafeInteger(lap) || lap < 0 || lap > TRACK.laps + 1 || !Number.isSafeInteger(cp) || cp < 0 || cp >= TRACK.checkpoints) return;
-    if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS || distanceToCenter(x, z) > TRACK.width / 2 + TRACK_MARGIN) return;
+    if (Math.hypot(vx, vz) > this.course.car.maxSpeed * 1.6 || Math.abs(yaw) > 20) return;
+    if (!Number.isSafeInteger(lap) || lap < 0 || lap > this.course.track.laps + 1 || !Number.isSafeInteger(cp) || cp < 0 || cp >= CHECKPOINT_COUNT) return;
+    if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS || distanceToCenter(this.course, x, z) > this.course.track.width / 2 + TRACK_MARGIN) return;
     // The selected vehicle is frozen by room:ready for the entire countdown and race.
     state.poseSeq = message.seq;
     state.pose = { seq: message.seq, x, z, vx, vz, yaw, lat, steer, throttle, brake, drifting, boosting, vehicle: state.vehicle };
@@ -327,15 +366,20 @@ class Room {
     });
   }
   progress(side, state, lap, cp, x, z) {
-    const next = (state.cp + 1) % TRACK.checkpoints;
-    if (cp !== next || lap < state.lap || distanceToCheckpoint(x, z, cp) > CHECKPOINT_REACH) return;
+    const next = (state.cp + 1) % CHECKPOINT_COUNT;
+    if (cp !== next || lap < state.lap || distanceToCheckpoint(this.course, x, z, cp) > CHECKPOINT_REACH) return;
     const now = Date.now();
     state.cp = cp;
     if (cp !== 0) { this.broadcast(); return; }
     if (state.lap > 0 && now - state.lapAt < MIN_LAP_MS) { this.broadcast(); return; }
+    // 첫 랩은 화면의 랩타임과 같이 출발 신호부터 잰다.
+    if (state.lap > 0) {
+      const lapMs = now - (state.lap === 1 ? this.raceStartedAt : state.lapAt);
+      state.bestLapMs = state.bestLapMs ? Math.min(state.bestLapMs, lapMs) : lapMs;
+    }
     state.lap += 1;
     state.lapAt = now;
-    if (state.lap > TRACK.laps) {
+    if (state.lap > this.course.track.laps) {
       state.finished = true;
       state.timeMs = now - this.raceStartedAt;
       this.finishCount += 1;
@@ -359,7 +403,7 @@ class Room {
     this.pairImpactAt.clear();
     for (const seat of SEATS) {
       const state = this.seats[seat];
-      Object.assign(state, { playing: state.ready && this.connected(seat), lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, pose: null, poseAt: 0 });
+      Object.assign(state, { playing: state.ready && this.connected(seat), lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
     }
     this.setPhase('countdown', COUNTDOWN_MS, now);
     this.emit('');
@@ -370,7 +414,7 @@ class Room {
     // 참가자가 모두 나갔거나 재접속 유예가 끝났으면 결과를 낼 대상이 없으므로 바로 대기실로 돌린다.
     if (active.length === 0) { this.resetAfterRace(now); return; }
     const allFinished = active.every(seat => this.seats[seat].finished);
-    const timedOut = (this.firstFinishAt > 0 && now - this.firstFinishAt > RACE_TIMEOUT_MS) || now - this.raceStartedAt > RACE_LIMIT_MS;
+    const timedOut = (this.firstFinishAt > 0 && now - this.firstFinishAt > this.course.raceTimeoutMs) || now - this.raceStartedAt > RACE_LIMIT_MS;
     if (!allFinished && !timedOut) return;
     const rest = active.filter(seat => !this.seats[seat].finished).sort((a, b) => this.seats[b].lap - this.seats[a].lap || this.seats[b].cp - this.seats[a].cp);
     for (const seat of rest) {
@@ -387,7 +431,7 @@ class Room {
     this.winner = '';
     this.firstFinishAt = 0;
     this.finishCount = 0;
-    for (const seat of SEATS) Object.assign(this.seats[seat], { ready: false, playing: false, lap: 0, cp: TRACK.checkpoints - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, pose: null, poseAt: 0 });
+    for (const seat of SEATS) Object.assign(this.seats[seat], { ready: false, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
     this.emit('');
   }
   tick(now) {
@@ -420,9 +464,9 @@ class Room {
     this.seq += 1;
     const seats = Object.fromEntries(SEATS.map(seat => {
       const state = this.seats[seat];
-      return [seat, { connected: this.connected(seat), ready: state.ready, playing: state.playing, lap: state.lap, cp: state.cp, finished: state.finished, place: state.playing ? this.rankOf(seat) : state.place, time_ms: state.timeMs, vehicle: state.vehicle, paint: state.paint }];
+      return [seat, { connected: this.connected(seat), ready: state.ready, playing: state.playing, lap: state.lap, cp: state.cp, finished: state.finished, place: state.playing ? this.rankOf(seat) : state.place, time_ms: state.timeMs, best_lap_ms: state.bestLapMs, vehicle: state.vehicle, paint: state.paint, name: state.name }];
     }));
-    return { type: 'room', marker: MARKER, room: this.code, seq: this.seq, round: this.round, phase: this.phase, phase_ends_in_ms: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - Date.now()) : 0, race_elapsed_ms: this.phase === 'live' && this.raceStartedAt ? Math.max(0, Date.now() - this.raceStartedAt) : 0, host: this.host, max_players: MAX_PLAYERS, seats, winner: this.winner, event: { ...this.event } };
+    return { type: 'room', marker: MARKER, room: this.code, seq: this.seq, round: this.round, phase: this.phase, phase_ends_in_ms: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - Date.now()) : 0, race_elapsed_ms: this.phase === 'live' && this.raceStartedAt ? Math.max(0, Date.now() - this.raceStartedAt) : 0, host: this.host, course: this.course.id, max_players: MAX_PLAYERS, seats, winner: this.winner, event: { ...this.event } };
   }
   broadcastPayload(payload) {
     const text = JSON.stringify(payload);
@@ -454,12 +498,12 @@ class Room {
     return active.indexOf(seat) + 1;
   }
 }
-function distanceToCenter(x, z) {
+function distanceToCenter({ sampled }, x, z) {
   let best = Infinity;
   for (const sample of sampled.samples) best = Math.min(best, (x - sample.x) ** 2 + (z - sample.z) ** 2);
   return Math.sqrt(best);
 }
-function distanceToCheckpoint(x, z, index) { const point = CHECKPOINTS[index]; return Math.hypot(x - point.x, z - point.z); }
+function distanceToCheckpoint(course, x, z, index) { const point = course.checkpoints[index]; return Math.hypot(x - point.x, z - point.z); }
 function roomFor(code) { if (!rooms.has(code)) rooms.set(code, new Room(code)); return rooms.get(code); }
 
 /** 브라우저가 보낸 Origin이 이 서버이거나 허용 목록에 있는지. */
@@ -546,7 +590,7 @@ websocketServer.on('connection', (ws, _request, roomCode, resumeToken) => {
         else send(ws, { type: 'pong', marker: MARKER, room: room.code, t: message.t, server_time_ms: Date.now() });
       } else if (message.type === 'pose' && SEATS.includes(ws.role) && room.seats[ws.role].socket === ws) room.acceptPose(ws.role, message);
       else if (message.type === 'contact' && SEATS.includes(ws.role) && room.seats[ws.role].socket === ws) room.contact(ws.role, message);
-      else if (['room:ready', 'room:start', 'room:leave'].includes(message.type)) room.handleCommand(ws, message);
+      else if (['room:ready', 'room:course', 'room:name', 'room:start', 'room:leave'].includes(message.type)) room.handleCommand(ws, message);
       else room.sendError(ws, 'invalid_message');
     } catch { room.sendError(ws, 'invalid_message'); }
   });
@@ -569,7 +613,7 @@ setInterval(() => {
   }
 }, 50).unref();
 httpServer.listen(PORT, HOST, () => {
-  console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, track: TRACK.id, staticRoot: STATIC_ROOT }));
+  console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, courses: [...COURSES.keys()], staticRoot: STATIC_ROOT }));
   void database.open();
 });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {

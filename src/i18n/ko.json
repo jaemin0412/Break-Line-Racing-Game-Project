@@ -228,7 +228,7 @@
   "privacy.items": "수집하는 정보",
   "privacy.items.body": "필수: 아이디, 닉네임, 비밀번호(되돌릴 수 없는 해시로 저장), 고른 차량과 색, 가입·마지막 로그인·안내 확인 시각\n선택: 이메일. 등록하지 않아도 모든 게임 기능을 쓸 수 있지만 아이디와 비밀번호를 찾을 수 없습니다.\n접속 주소(IP)는 반복 시도를 막는 동안만 서버 메모리에 두고 회원 정보로 저장하지 않습니다.",
   "privacy.purpose": "이용 목적",
-  "privacy.purpose.body": "로그인과 회원 구분, 차고 설정 저장, 아이디와 비밀번호 찾기, 부정 접속 방지에만 씁니다. 광고에 쓰거나 다른 곳에 제공하지 않습니다.",
+  "privacy.purpose.body": "로그인과 회원 구분, 차고 설정 저장, 아이디와 비밀번호 찾기, 부정 접속 방지에만 씁니다. 닉네임은 온라인 경주에서 같은 방에 있는 사람에게 보입니다. 광고에 쓰거나 다른 곳에 제공하지 않습니다.",
   "privacy.period": "보관 기간과 삭제",
   "privacy.period.body": "회원 탈퇴 때까지 보관하고, 탈퇴하면 데이터베이스에서 바로 지웁니다. 로그인 기록은 30일, 메일 인증 코드는 10분 뒤 만료되며 만료된 것은 약 한 시간마다 지웁니다.",
   "privacy.processor": "메일 발송",
@@ -256,5 +256,16 @@
   "guide.toggle": "이 창 열기, 닫기",
   "guide.tip": "출발 순간 가속을 누르면 3초 출발 부스터",
   "guide.fullscreen": "전체 화면",
-  "guide.fullscreenTip": "전체 화면에서는 Ctrl+W를 눌러도 창이 닫히지 않습니다"
+  "guide.fullscreenTip": "전체 화면에서는 Ctrl+W를 눌러도 창이 닫히지 않습니다",
+  "hud.youNamed": "{name} (나)",
+  "room.course": "코스",
+  "race.result": "경주 결과",
+  "race.close": "경주 결과 닫기",
+  "race.place": "순위",
+  "race.driver": "드라이버",
+  "race.vehicle": "차량",
+  "race.time": "기록",
+  "race.gap": "차이",
+  "race.bestLap": "최고 랩",
+  "race.dnf": "미완주"
 }

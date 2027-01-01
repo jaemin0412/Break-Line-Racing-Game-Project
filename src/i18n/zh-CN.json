@@ -113,5 +113,16 @@
   "guide.toggle": "打开或关闭此窗口",
   "guide.tip": "起步瞬间按下加速可获得 3 秒加速",
   "guide.fullscreen": "全屏",
-  "guide.fullscreenTip": "全屏时按 Ctrl+W 不会关闭窗口"
+  "guide.fullscreenTip": "全屏时按 Ctrl+W 不会关闭窗口",
+  "hud.youNamed": "{name}（我）",
+  "room.course": "赛道",
+  "race.result": "比赛结果",
+  "race.close": "关闭比赛结果",
+  "race.place": "名次",
+  "race.driver": "车手",
+  "race.vehicle": "车辆",
+  "race.time": "成绩",
+  "race.gap": "差距",
+  "race.bestLap": "最快圈",
+  "race.dnf": "未完赛"
 }

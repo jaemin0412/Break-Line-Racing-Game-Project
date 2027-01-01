@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import mysql from 'mysql2/promise';
 import { hashPassword, readSignup, verifyPassword } from './accounts.mjs';
 import { createServer as createTcpServer } from 'node:net';
@@ -58,7 +60,7 @@ async function startServer(env) {
     }
     throw new Error(`no mail for ${to}`);
   };
-  return { browser, code, mails, stop: () => new Promise(resolve => { child.once('exit', resolve); child.kill(); }) };
+  return { origin, browser, code, mails, stop: () => new Promise(resolve => { child.once('exit', resolve); child.kill(); }) };
 }
 
 test('password hashes are salted and verifiable', async () => {
@@ -284,4 +286,48 @@ test('mail goes out over SMTP with the configured sender', async () => {
     assert.ok(commands.some(line => line.startsWith('MAIL FROM:<game@example.com>')));
     assert.ok(commands.some(line => line.startsWith('RCPT TO:<me@example.com>')));
   } finally { smtp.close(); }
+});
+
+test('a member races under the nickname, and a guest cannot borrow it', { skip: !TEST_DB_USER }, async () => {
+  const database = `${DB_NAME}_race`;
+  const admin = await mysql.createConnection({ host: TEST_DB_HOST, port: Number(TEST_DB_PORT), user: TEST_DB_USER, password: TEST_DB_PASSWORD });
+  const server = await startServer({ DB_HOST: TEST_DB_HOST, DB_PORT: TEST_DB_PORT, DB_USER: TEST_DB_USER, DB_PASSWORD: TEST_DB_PASSWORD, DB_NAME: database });
+  const sockets = [];
+  try {
+    const member = server.browser(), guest = server.browser();
+    assert.equal((await member('POST', '/api/signup', { username: 'racer_1', nickname: '번개', password: 'race-day-7', privacy: PRIVACY })).status, 201);
+    assert.equal((await guest('POST', '/api/race-name', {})).status, 401);
+    const join = async () => {
+      const ws = new WebSocket(`${server.origin.replace('http', 'ws')}/ws?room=NAMES`);
+      const messages = [];
+      ws.on('message', data => messages.push(JSON.parse(data)));
+      await once(ws, 'open');
+      sockets.push(ws);
+      const until = async predicate => {
+        for (let i = 0; i < 100; i += 1) {
+          const found = messages.findLast(predicate);
+          if (found) return found;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error('no message');
+      };
+      const marker = (await until(value => value.type === 'welcome')).marker;
+      return { until, name: ticket => ws.send(JSON.stringify({ type: 'room:name', marker, room: 'NAMES', ticket })) };
+    };
+    const first = await join(), second = await join();
+    const { ticket } = (await member('POST', '/api/race-name', {})).body;
+    first.name(ticket);
+    const state = await second.until(value => value.type === 'room' && value.seats.p1.name);
+    assert.equal(state.seats.p1.name, '번개');
+    // 한 번 쓴 표와 지어낸 이름은 통하지 않는다.
+    second.name(ticket);
+    second.name('번개');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal((await second.until(value => value.type === 'room')).seats.p2.name, null);
+  } finally {
+    for (const ws of sockets) ws.close();
+    await server.stop();
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
+    await admin.end();
+  }
 });

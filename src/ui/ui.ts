@@ -32,6 +32,8 @@ export type UiActions = AccountActions & MemberActions & {
   play(room: string, action?: 'auto' | 'room:create' | 'room:join'): void
   ready(ready: boolean): void
   startRace(): void
+  /** 대기실에서 방장이 코스를 바꾼다. */
+  course(id: string): void
   timeAttack(trackId: string): void
   vehicle(id: VehicleId): void
   /** 차체 색 변경. null이면 기본색. */
@@ -99,16 +101,19 @@ const GLYPH = {
 
 /** 키 가이드 창의 줄. [키보드, 게임패드, 설명]. 빈 칸이면 그 입력 방식에서는 보이지 않는다. */
 const GUIDE_ROWS: [string[], string[], string][] = [
-  [['W', '↑'], ['L↑'], 'guide.accelerate'],
-  [['S', '↓'], ['L↓'], 'guide.brake'],
+  [['W', '↑'], ['RT'], 'guide.accelerate'],
+  [['S', '↓'], ['LT'], 'guide.brake'],
   [['A', 'D', '←', '→'], ['L←', 'L→'], 'guide.steer'],
-  [['Shift'], ['LT', 'A'], 'guide.drift'],
+  [['Shift'], ['A', 'LB'], 'guide.drift'],
   [['Ctrl'], ['RB'], 'guide.boost'],
   [['R'], ['Y'], 'guide.reset'],
   [['F'], [], 'guide.fullscreen'],
   [['Esc'], ['Start'], 'guide.menu'],
   [['H'], ['Back'], 'guide.toggle'],
 ]
+
+/** 경주 결과표. 대기실로 돌아가면 서버가 기록을 지우므로 끝난 순간의 값을 복사해 둔다. */
+type RaceResult = { room: string; round: number; course: string; rows: { seat: Seat; own: boolean; name: string; vehicle: string; timeMs: number; bestLapMs: number }[] }
 
 const formatTime = (ms: number): string => {
   const total = Math.max(0, ms)
@@ -149,7 +154,10 @@ export class Ui {
   /** 가입할 때 적은 주소가 인증을 기다리는지. */
   private emailPending = false
   private toastTimer = 0
-  private miniMapTrackId = ''
+  private miniMapTrack: Track | null = null
+  private raceResult: RaceResult | null = null
+  private resultClosed = false
+  private resultShown = false
   private miniMapBounds: { cx: number; cz: number; size: number } | null = null
   private miniMapLast = 0
 
@@ -160,6 +168,7 @@ export class Ui {
     private readonly input: Input,
     private readonly actions: UiActions,
     private readonly tracks: readonly TimeAttackTrack[],
+    private readonly courses: readonly { id: string; name: string }[],
     initialVehicleId: VehicleId,
     initialPaints: VehiclePaints,
   ) {
@@ -177,6 +186,7 @@ export class Ui {
     this.member = new MemberPanel(this.root, i18n, actions, key => this.toast(key), () => { if (this.screen === 'member') this.back() })
     this.renderTrackOptions()
     this.renderVehicle()
+    this.q<HTMLSelectElement>('.course-select').replaceChildren(...courses.map(course => new Option(course.name, course.id)))
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
@@ -336,7 +346,7 @@ export class Ui {
   private updateMiniMap(map: HudMapView): void {
     const screen = this.q<HTMLElement>('.screen-hud')
     screen.dataset.trackTheme = map.track.id === 'neon-jetty' ? 'cyberpunk' : 'circuit'
-    if (map.track.id !== this.miniMapTrackId || !this.miniMapBounds) {
+    if (map.track !== this.miniMapTrack || !this.miniMapBounds) {
       const routes = [
         { id: map.track.id, samples: map.track.samples, closed: true, shortcut: false },
         ...map.track.shortcuts.map(shortcut => ({ id: shortcut.id, samples: shortcut.samples, closed: false, shortcut: true })),
@@ -398,7 +408,7 @@ export class Ui {
       const finishD = `M${left[0].toFixed(2)} ${left[1].toFixed(2)}L${right[0].toFixed(2)} ${right[1].toFixed(2)}`
       this.root.querySelector<SVGPathElement>('.minimap-finish-casing')!.setAttribute('d', finishD)
       this.root.querySelector<SVGPathElement>('.minimap-finish')!.setAttribute('d', finishD)
-      this.miniMapTrackId = map.track.id
+      this.miniMapTrack = map.track
     }
 
     const placeMarker = (selector: string, pose: { x: number; z: number; yaw: number } | null) => {
@@ -415,7 +425,11 @@ export class Ui {
   updateHud(view: HudView): void {
     const { role, state } = view
     const t = (key: string, vars?: Record<string, string | number>) => this.i18n.t(key, vars)
-      const name = (seat: Seat) => t(seat === role ? 'hud.you' : `hud.${seat}`)
+      const name = (seat: Seat) => {
+        const nickname = state?.seats[seat].name
+        if (seat !== role) return nickname ?? t(`hud.${seat}`)
+        return nickname ? t('hud.youNamed', { name: nickname }) : t('hud.you')
+      }
     const timeAttack = view.mode === 'time-attack'
     const hud = this.q<HTMLElement>('.screen-hud')
     hud.dataset.mode = view.mode
@@ -461,7 +475,7 @@ export class Ui {
     for (const seat of SEATS) {
       this.set(`name-${seat}`, name(seat))
       const value = state?.seats[seat]
-      this.set(`lap-${seat}`, value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
+      this.set(`lap-${seat}`, value?.finished ? (value.time_ms > 0 ? formatTime(value.time_ms) : t('race.dnf')) : value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
       const row = this.q(`.hud-driver-${seat}`)
       row.classList.toggle('is-away', !!value && !value.connected)
       row.classList.toggle('is-finished', !!value && value.finished)
@@ -469,6 +483,8 @@ export class Ui {
     const controls = this.q<HTMLElement>('.hud-room-controls')
     const lobby = !timeAttack && view.status === 'online' && state?.phase === 'waiting' && role !== 'spectator'
     controls.classList.toggle('is-hidden', !lobby)
+    this.updateCourse(view, lobby)
+    this.updateRaceResult(view, name)
     const ready = state?.seats[role as Seat]?.ready ?? false
     const readyButton = this.q<HTMLButtonElement>('[data-action="ready"]')
     readyButton.dataset.ready = String(ready)
@@ -508,10 +524,67 @@ export class Ui {
     const arcadeText = banner !== '' ? '' : view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
+    const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
     this.q('[data-action="guide"]').setAttribute('aria-pressed', String(this.guideShown))
+  }
+
+  private courseName(id: string | undefined): string {
+    return this.courses.find(course => course.id === id)?.name ?? ''
+  }
+
+  /** 대기실의 코스 줄. 방장은 고르고, 나머지는 이름만 본다. */
+  private updateCourse({ mode, status, state, role }: HudView, lobby: boolean): void {
+    const host = lobby && state?.host === role
+    const select = this.q<HTMLSelectElement>('.course-select')
+    select.classList.toggle('is-hidden', !host)
+    // 목록을 펼친 동안 값을 되돌리면 고르던 항목이 바뀐다.
+    if (state && document.activeElement !== select && select.value !== state.course) select.value = state.course
+    this.q('.course-name').classList.toggle('is-hidden', host)
+    this.set('course', this.courseName(state?.course))
+    this.q('.hud-course').classList.toggle('is-hidden', mode !== 'online' || status !== 'online' || state?.phase !== 'waiting')
+  }
+
+  /** 경주가 끝나면 모두의 순위와 기록을 보여 주고, 대기실에서도 준비하거나 닫을 때까지 남겨 둔다. */
+  private updateRaceResult(view: HudView, name: (seat: Seat) => string): void {
+    const { state, role } = view
+    const online = view.mode === 'online' && state !== null
+    if (!online || state.phase === 'countdown' || state.phase === 'live' || this.raceResult?.room !== view.room) this.raceResult = null
+    if (online && state.phase === 'finished' && this.raceResult?.round !== state.round) {
+      const rows = SEATS.filter(seat => state.seats[seat].playing && state.seats[seat].place > 0)
+        .sort((a, b) => state.seats[a].place - state.seats[b].place)
+        .map(seat => {
+          const { vehicle, time_ms: timeMs, best_lap_ms: bestLapMs = 0 } = state.seats[seat]
+          return { seat, own: seat === role, name: name(seat), vehicle: vehicle ? this.i18n.t(`vehicle.${vehicle}`) : '', timeMs, bestLapMs }
+        })
+      this.raceResult = { room: view.room, round: state.round, course: this.courseName(state.course), rows }
+      this.resultClosed = false
+      this.renderRaceResult(this.raceResult)
+    }
+    const ownReady = online && role !== 'spectator' && state.seats[role].ready && state.phase === 'waiting'
+    this.resultShown = this.raceResult !== null && !this.resultClosed && !ownReady && view.status === 'online'
+    this.q('.race-result').classList.toggle('is-active', this.resultShown)
+  }
+
+  private renderRaceResult(result: RaceResult): void {
+    this.set('race-course', result.course)
+    const fastest = Math.min(...result.rows.map(row => row.bestLapMs || Infinity))
+    const first = result.rows[0]?.timeMs ?? 0
+    this.q('.race-result tbody').replaceChildren(...result.rows.map((row, i) => {
+      const line = document.createElement('tr')
+      line.classList.toggle('is-own', row.own)
+      line.style.setProperty('--seat', SEAT_COLORS[row.seat])
+      const gap = i > 0 && row.timeMs > 0 && first > 0 ? `+${((row.timeMs - first) / 1000).toFixed(2)}` : ''
+      const cells = [String(i + 1), row.name, row.vehicle, row.timeMs > 0 ? formatTime(row.timeMs) : this.i18n.t('race.dnf'), gap, row.bestLapMs > 0 ? formatTime(row.bestLapMs) : '-']
+      line.append(...cells.map((text, column) => {
+        const cell = document.createElement('td')
+        cell.textContent = text
+        cell.classList.toggle('is-fastest', column === 5 && row.bestLapMs === fastest)
+        return cell
+      }))
+      return line
+    }))
   }
 
   /** 끝낸 랩은 기록으로 굳히고, 달리는 랩은 계속 올라가는 시간을 보여 준다. */
@@ -618,6 +691,10 @@ export class Ui {
       case 'room-create': this.play('room:create'); break
       case 'room-join': this.play('room:join'); break
       case 'ready': this.actions.ready(target.dataset.ready !== 'true'); break
+      case 'race-result-close':
+        this.resultClosed = true
+        this.audio.play('ui')
+        break
       case 'start-race': this.actions.startRace(); break
       case 'time-attack': this.actions.timeAttack(this.selectedTrackId); break
       case 'retry': this.actions.timeAttack(this.selectedTrackId); break
@@ -677,6 +754,12 @@ export class Ui {
       this.selectedTrackId = el.value
       try { localStorage.setItem('brakeline.timeAttackTrack', this.selectedTrackId) } catch {}
       this.renderTrackMeta()
+      return
+    }
+    if (el.matches('.course-select')) {
+      this.actions.course(el.value)
+      // 포커스가 남아 있으면 주행 키가 목록을 움직인다.
+      el.blur()
       return
     }
     if (el.matches('.room-input')) {
@@ -1038,6 +1121,14 @@ ${PRIVACY_TEMPLATE}
     <button data-action="ready" data-ready="false" class="btn btn-small" data-i18n="room.ready"></button>
     <button data-action="start-race" class="btn btn-small btn-primary" data-i18n="room.start"></button>
   </div>
+  <label class="hud-course is-hidden"><span data-i18n="room.course"></span><select class="course-select"></select><b class="course-name" data-slot="course"></b></label>
+  <section class="race-result" aria-labelledby="race-result-title">
+    <header><b id="race-result-title" data-i18n="race.result"></b><span data-slot="race-course"></span><button type="button" data-action="race-result-close" data-i18n-label="race.close">×</button></header>
+    <table>
+      <thead><tr><th data-i18n="race.place"></th><th data-i18n="race.driver"></th><th data-i18n="race.vehicle"></th><th data-i18n="race.time"></th><th data-i18n="race.gap"></th><th data-i18n="race.bestLap"></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
   <div class="hud-debug" aria-live="polite"></div>
   <div class="hud-speed" data-speed-zone="cyan">
     <svg class="speed-arc" viewBox="6 34 88 48" aria-hidden="true">

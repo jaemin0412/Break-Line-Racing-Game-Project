@@ -67,6 +67,11 @@ export function sampleTrack(data) {
   return { samples: out, length };
 }
 
+/** 타임어택과 온라인에서 함께 쓰는 코스별 최고 속도(m/s). 클라이언트 `timeAttackMaxSpeed`와 같은 식이다. */
+export function courseMaxSpeed(length) {
+  return Math.round(Math.min(26, Math.max(14, (length / 60) * 1.15)) * 10) / 10 * 2;
+}
+
 /** Checkpoint centres, evenly spaced by arc length. */
 export function checkpointPoints(sampled, count) {
   const points = [];

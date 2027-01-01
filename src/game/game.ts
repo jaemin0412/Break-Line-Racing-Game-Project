@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { SEATS, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
+import { SEATS, type CourseUpdate, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
 import type { RemoteEngineState } from '../engine/audio'
 import { ChaseCamera } from './camera'
 import { CarView, SEAT_COLORS } from './carView'
@@ -59,12 +59,18 @@ function timeAttackRules(data: TimeAttackTrack): Rules {
   }
 }
 
+/** 타임어택의 하버 코스와 온라인 코스는 id가 같으므로 실제 선형까지 넣어 구분한다. */
+const courseKey = (data: Pick<TrackData, 'id' | 'width' | 'laps' | 'checkpoints' | 'points' | 'heights'>, shortcuts?: TrackData['shortcuts']): string =>
+  JSON.stringify([data.id, data.width, data.laps, data.checkpoints, data.points, data.heights ?? null, shortcuts ?? null])
+
 export function gridFor(track: Track): Record<Seat, GridPoint> {
+  // 좁은 코스에서는 바깥 줄이 갓길로 나가지 않도록 출발 줄을 안쪽으로 모은다. 서버 addCourse와 같다.
+  const spread = Math.min(1, (track.halfWidth - 1.8) / 7.2)
   return {
-    p1: track.pointAt(GRID_OFFSETS[0], GRID_LANES[0]),
-    p2: track.pointAt(GRID_OFFSETS[1], GRID_LANES[1]),
-    p3: track.pointAt(GRID_OFFSETS[2], GRID_LANES[2]),
-    p4: track.pointAt(GRID_OFFSETS[3], GRID_LANES[3]),
+    p1: track.pointAt(GRID_OFFSETS[0], GRID_LANES[0] * spread),
+    p2: track.pointAt(GRID_OFFSETS[1], GRID_LANES[1] * spread),
+    p3: track.pointAt(GRID_OFFSETS[2], GRID_LANES[2] * spread),
+    p4: track.pointAt(GRID_OFFSETS[3], GRID_LANES[3] * spread),
   }
 }
 
@@ -84,7 +90,7 @@ export class Game {
   private track: Track
   private world: World
   /** 지금 월드를 만든 코스 데이터. 같은 코스를 다시 시작하면 월드를 재사용한다. */
-  private worldKey = ''
+  private worldKey = courseKey(DEFAULT_TRACK)
   private readonly warmup: Promise<unknown>
   private readonly cam = new ChaseCamera()
   private readonly own = new OwnCar()
@@ -98,6 +104,8 @@ export class Game {
   private paints: VehiclePaints = readPaints()
   /** 상대가 준비할 때 고른 차체 색. 고르지 않았으면 null. */
   private readonly remotePaints: Record<Seat, string | null> = { p1: null, p2: null, p3: null, p4: null }
+  /** 회원의 닉네임. 비회원이면 null. */
+  private readonly names: Record<Seat, string | null> = { p1: null, p2: null, p3: null, p4: null }
   private grid: Record<Seat, GridPoint>
   private progress = { lap: 0, cp: 0 }
   private readonly progressReconciler = new ProgressReconciler()
@@ -274,6 +282,7 @@ export class Game {
     const chosen = this.chosenPaint(seat, view.vehicleId)
     view.setColor(chosen ?? SEAT_COLORS[seat], chosen !== null)
     view.setMarker(this.mode === 'online' && seat !== this.ownSeat ? SEAT_COLORS[seat] : null)
+    view.setName(this.mode === 'online' && seat !== this.ownSeat ? this.names[seat] : null)
   }
 
   private refreshPaint(): void {
@@ -281,7 +290,10 @@ export class Game {
   }
 
   private clearRemotePaints(): void {
-    for (const seat of SEATS) this.remotePaints[seat] = null
+    for (const seat of SEATS) {
+      this.remotePaints[seat] = null
+      this.names[seat] = null
+    }
     this.refreshPaint()
   }
 
@@ -340,11 +352,7 @@ export class Game {
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
     this.progressReconciler.reset()
-    // 타임어택의 하버 코스와 온라인 코스는 id, 랩 수, 폭이 같으므로 실제 선형까지 비교해야 한다.
-    const { data } = this.track
-    const sameTrack = message.rules.track.id === data.id && message.rules.track.laps === data.laps && message.rules.track.width === data.width
-      && !this.track.shortcuts.length && JSON.stringify(message.rules.track.points) === JSON.stringify(data.points)
-    if (!sameTrack) this.rebuild(message.rules)
+    this.rebuild(message.rules)
     this.grid = message.grid
     this.placeAll()
     if (message.resumed && message.resume_pose && this.role !== 'spectator') {
@@ -361,6 +369,19 @@ export class Game {
     } else {
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
     }
+  }
+
+  /** 대기실에서 방장이 코스를 바꿨다. 모두 새 코스의 출발선에 선다. */
+  course(message: CourseUpdate): void {
+    this.rules = message.rules
+    this.refreshCarRules()
+    this.rebuild(message.rules)
+    this.grid = message.grid
+    this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
+    this.progressReconciler.reset()
+    this.wrongWayDetector.reset()
+    this.placeAll()
+    this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
   }
 
   /** A validated `room` message. */
@@ -396,7 +417,10 @@ export class Game {
       this.placeAll()
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
     }
-    for (const seat of SEATS) this.remotePaints[seat] = state.seats[seat].paint ?? null
+    for (const seat of SEATS) {
+      this.remotePaints[seat] = state.seats[seat].paint ?? null
+      this.names[seat] = state.seats[seat].name ?? null
+    }
     this.refreshPaint()
     if (state.phase !== 'live') {
       for (const seat of SEATS) {
@@ -881,7 +905,7 @@ export class Game {
   }
 
   private rebuild(rules: Rules, shortcuts?: TrackData['shortcuts']): void {
-    const key = JSON.stringify([rules.track, shortcuts ?? null])
+    const key = courseKey(rules.track, shortcuts)
     if (key === this.worldKey) {
       this.grid = gridFor(this.track)
       return

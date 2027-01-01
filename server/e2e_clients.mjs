@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { checkpointPoints, pointAt, sampleTrack } from './track.mjs';
 
-const MARKER = 'brakeline-v3';
+const MARKER = 'brakeline-v4';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const track = JSON.parse(readFileSync(resolve(HERE, '../shared/track.json'), 'utf8'));
 const sampled = sampleTrack(track);
