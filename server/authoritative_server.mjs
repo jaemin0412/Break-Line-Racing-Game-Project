@@ -7,7 +7,12 @@ import { pipeline } from 'node:stream/promises';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { Accounts } from './accounts.mjs';
+import { Database, databaseConfig } from './db.mjs';
 import { checkpointPoints, sampleTrack } from './track.mjs';
+
+// 이미 있는 환경 변수는 덮어쓰지 않는다. 파일이 없으면 환경 변수만 쓴다.
+try { process.loadEnvFile(join(dirname(fileURLToPath(import.meta.url)), '.env')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
 const MARKER = 'brakeline-v3';
 const HOST = process.env.HOST || '127.0.0.1';
@@ -456,6 +461,19 @@ function distanceToCenter(x, z) {
 function distanceToCheckpoint(x, z, index) { const point = CHECKPOINTS[index]; return Math.hypot(x - point.x, z - point.z); }
 function roomFor(code) { if (!rooms.has(code)) rooms.set(code, new Room(code)); return rooms.get(code); }
 
+/** 브라우저가 보낸 Origin이 이 서버이거나 허용 목록에 있는지. */
+function originAllowed(request) {
+  const origin = request.headers.origin;
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    if (['http:', 'https:'].includes(url.protocol) && url.host === request.headers.host) return true;
+  } catch {}
+  return allowedOrigins.has(origin);
+}
+const database = new Database(databaseConfig());
+const accounts = new Accounts(database, { starters: [...VEHICLE_IDS], allowOrigin: originAllowed, trustProxy: process.env.TRUST_PROXY === '1', secureCookie: process.env.COOKIE_SECURE === '1' });
+
 const httpServer = createServer(async (request, response) => {
   try {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
@@ -464,6 +482,7 @@ const httpServer = createServer(async (request, response) => {
       response.end(JSON.stringify({ ok: true, marker: MARKER, rooms: rooms.size, uptime: process.uptime() }));
       return;
     }
+    if (url.pathname.startsWith('/api/')) { await accounts.handle(request, response, url.pathname); return; }
     let pathname = decodeURIComponent(url.pathname);
     if (pathname === '/') pathname = '/index.html';
     const relative = normalize(pathname).replace(/^([/\\])+/, '');
@@ -488,10 +507,7 @@ function deny(socket, status = 403) { socket.write(`HTTP/1.1 ${status} Forbidden
 httpServer.on('upgrade', (request, socket, head) => {
   let url;
   try { url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`); } catch { socket.destroy(); return; }
-  const origin = request.headers.origin;
-  let sameOrigin = false;
-  try { sameOrigin = Boolean(origin) && ['http:', 'https:'].includes(new URL(origin).protocol) && new URL(origin).host === request.headers.host; } catch {}
-  if (websocketServer.clients.size >= MAX_CLIENTS || (origin && !sameOrigin && !allowedOrigins.has(origin))) { deny(socket); return; }
+  if (websocketServer.clients.size >= MAX_CLIENTS || !originAllowed(request)) { deny(socket); return; }
   if (url.pathname !== '/ws') { deny(socket, 404); return; }
   const roomCode = cleanRoomCode(url.searchParams.get('room'));
   const action = url.searchParams.get('action') || 'auto';
@@ -551,12 +567,15 @@ setInterval(() => {
     else if (hasSockets) room.broadcastPayload(room.snapshot(now));
   }
 }, 50).unref();
-httpServer.listen(PORT, HOST, () => console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, track: TRACK.id, staticRoot: STATIC_ROOT })));
+httpServer.listen(PORT, HOST, () => {
+  console.log(JSON.stringify({ marker: MARKER, status: 'listening', host: HOST, port: httpServer.address().port, track: TRACK.id, staticRoot: STATIC_ROOT }));
+  void database.open();
+});
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   for (const room of rooms.values()) {
     for (const seat of SEATS) room.seats[seat].socket?.close(1012, 'server restart');
     for (const observer of room.observers) observer.close(1012, 'server restart');
   }
-  httpServer.close(() => process.exit(0));
+  httpServer.close(() => database.close().catch(() => {}).finally(() => process.exit(0)));
   setTimeout(() => process.exit(1), 3000).unref();
 });

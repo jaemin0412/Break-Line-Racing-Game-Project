@@ -6,9 +6,10 @@
   "scripts": {
     "start": "node authoritative_server.mjs",
     "test:e2e": "node e2e_clients.mjs",
-    "test": "node --test server.test.mjs"
+    "test": "node --test server.test.mjs accounts.test.mjs"
   },
   "dependencies": {
+    "mysql2": "^3.27.0",
     "ws": "^8.18.3"
   },
   "engines": {

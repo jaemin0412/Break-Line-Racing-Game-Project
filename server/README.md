@@ -33,6 +33,23 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | `RACE_TIMEOUT_MS` | `shared/rules.json` 값 | 첫 완주 후 남은 경주 제한시간 조정 |
 | `RACE_LIMIT_MS` | `600000` | 완주자가 없어도 경주를 끝내는 전체 제한시간 |
 
+## 회원 API
+
+`server/.env`(예시는 `.env.example`)에 `DB_USER`가 있으면 켜진다. 환경 변수가 `.env`보다 우선한다. DB가 꺼져 있으면 게임은 비회원으로 계속 동작하고, DB가 살아나면 다음 요청부터 다시 연결한다.
+
+| 요청 | 본문 | 결과 |
+| --- | --- | --- |
+| `GET /api/me` | 없음 | 로그인한 회원 또는 `user: null`. DB가 없으면 `available: false` |
+| `POST /api/signup` | `username, nickname, password, vehicle` | 가입하고 로그인한다. 기본 차량 네 대를 지급한다 |
+| `POST /api/login` | `username, password` | 로그인 |
+| `POST /api/logout` | `{}` | 로그아웃 |
+| `PUT /api/garage/vehicle` | `vehicle` | 타는 차 변경. 보유한 차만 된다 |
+
+- 성공은 `{available, user}`, 실패는 `{error, field?}`다. 입력 길이 규칙은 `shared/account.json`을 클라이언트와 함께 쓴다.
+- 비밀번호는 scrypt 해시로, 세션 토큰은 SHA-256 해시로만 저장한다. 브라우저에는 30일짜리 `HttpOnly; SameSite=Lax` 쿠키를 준다.
+- 쓰기 요청은 `Origin`과 JSON 형식을 확인한다. 로그인과 가입은 10분 단위로 횟수를 제한한다.
+- 쿠키 때문에 게임 화면과 API는 같은 주소여야 한다. 인터넷에 배포할 때는 HTTPS를 쓰고 `TRUST_PROXY=1`, `COOKIE_SECURE=1`을 켠다. `TRUST_PROXY`는 프록시가 `X-Forwarded-For`를 덧붙일 때만 켠다.
+
 ## 프로토콜 `brakeline-v3`
 
 모든 클라이언트 메시지는 `marker: "brakeline-v3"`와 연결된 `room`을 포함해야 한다. 메시지 최대 크기는 4KB다. 좌석은 `p1`–`p4` 네 개이며 관전자는 방당 최대 8명이다. 방 초대 코드는 계정 인증 수단이 아니다.
@@ -70,6 +87,8 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 구조화 오류 코드는 `invalid_message`, `room_exists`, `room_not_found`, `not_host`, `not_ready`, `room_locked`다. 방은 최대 128개, 프로세스는 최대 256개 연결을 받고 느린 연결은 종료한다. 서버는 자기 차의 이동을 제한 범위 안에서만 검증하므로 조작된 클라이언트가 물리적으로 불가능한 이동을 할 수 있다. 친선 경주용 referee이며 랭크전·상금전 수준의 완전한 물리 권위 서버는 아니다.
 
 ## 검사
+
+`accounts.test.mjs`의 DB 검사는 `TEST_DB_USER`, `TEST_DB_PASSWORD`(필요하면 `TEST_DB_HOST`, `TEST_DB_PORT`)가 있을 때만 실행된다. `break_line_test_<pid>` 데이터베이스를 만들고 끝나면 지운다.
 
 `pnpm --dir server test`는 로컬 빈 포트에서 서버를 실행해 create/join 오류, 4좌석·호스트·준비·관전 잠금·용량, snapshot 주기와 입력 검증, 차량 외형 입력, 퇴장·재접속, 쌍별 충돌 event/cooldown, 체크포인트와 3랩 순위를 검사한다.
 

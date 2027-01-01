@@ -18,7 +18,7 @@ if (!existsSync('server/node_modules/ws')) throw new Error('smoke: run `pnpm --d
 const site = mkdtempSync(join(tmpdir(), 'brakeline-smoke-'))
 cpSync('dist', site, { recursive: true })
 const server = spawn(process.execPath, ['server/authoritative_server.mjs'], {
-  env: { ...process.env, HOST: '127.0.0.1', PORT: '0', STATIC_ROOT: site, ALLOWED_ORIGINS: '', COUNTDOWN_MS: '1200' },
+  env: { ...process.env, HOST: '127.0.0.1', PORT: '0', STATIC_ROOT: site, ALLOWED_ORIGINS: '', DB_USER: '', COUNTDOWN_MS: '1200' },
   stdio: ['ignore', 'pipe', 'inherit'],
 })
 let browser
@@ -94,9 +94,17 @@ try {
     // Background tabs throttle rAF and timers; each player must be the active tab while used.
     await page.bringToFront()
     await until(page, "document.querySelector('.screen-title')?.classList.contains('is-active')", `${name} title screen`, 30000)
-    await page.selectOption('.vehicle-select', index === 0 ? 'bike' : 'atv')
+    const choice = index === 0 ? 'bike' : 'atv'
+    // 소프트웨어 렌더링에서는 클릭 판정이 밀려 시간 초과가 나므로 이벤트를 직접 보낸다.
+    const press = selector => page.evaluate(value => document.querySelector(value).click(), selector)
+    await press('[data-action="garage"]')
+    await until(page, "document.querySelector('.screen-garage').classList.contains('is-active')", `${name} garage`)
+    await press(`[data-garage-vehicle="${choice}"]`)
+    await until(page, `window.__game.garage.shown === '${choice}'`, `${name} garage preview of ${choice}`, 30000)
+    await press('[data-action="garage-select"]')
+    await until(page, "document.querySelector('.screen-title').classList.contains('is-active')", `${name} back on the title`)
     const storedVehicle = await page.evaluate(() => localStorage.getItem('brakeline.vehicle'))
-    if (storedVehicle !== (index === 0 ? 'bike' : 'atv')) await fail(`${name}: vehicle preference was not saved (${storedVehicle})`)
+    if (storedVehicle !== choice) await fail(`${name}: vehicle preference was not saved (${storedVehicle})`)
     await page.click(index === 0 ? '[data-action="room-create"]' : '[data-action="room-join"]')
     await until(page, "document.querySelector('.screen-hud')?.classList.contains('is-active')", `${name} race HUD`, 15000)
     await page.evaluate(() => window.__game?.game?.renderer?.gl?.setPixelRatio?.(0.5))

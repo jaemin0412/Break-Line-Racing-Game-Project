@@ -33,6 +33,18 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 설정되지 않았습니다"라고 알려 줍니다. Manus 클라우드 Preview는 루프백 서버에 닿을 수 없으므로,
 배포된 `wss://` 서버가 필요합니다.
 
+## 회원과 차고
+
+회원가입을 하면 차고에서 고른 차가 MySQL에 저장되어 다른 PC에서도 이어집니다. DB가 없으면 회원 기능만
+꺼지고 비회원으로 그대로 플레이할 수 있습니다.
+
+1. MySQL 8을 켜고 `server/.env.example`을 `server/.env`로 복사해 `DB_USER`, `DB_PASSWORD`를 채웁니다.
+2. `pnpm dev:server`를 켭니다. 데이터베이스와 테이블은 처음 켤 때 자동으로 만들어집니다.
+   `"status":"accounts-ready"`가 출력되면 연결된 것입니다.
+3. `pnpm dev`는 `/api` 요청을 `http://127.0.0.1:8787`로 넘깁니다. 서버 주소가 다르면 `.env.local`에 `GAME_API_URL`을 적습니다.
+
+테이블 구조는 `database/README.md`, API는 `server/README.md`에 있습니다.
+
 ## 오프라인 타임어택
 
 타이틀에서 **혼자 타임어택**을 선택하면 서버나 인터넷 연결 없이 같은 트랙에서 주행할 수 있습니다.
@@ -41,7 +53,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 
 ## 배포 (후속)
 
-`server/`(소스, `package.json`, `pnpm-lock.yaml`)와 `shared/`(트랙·룰 JSON)를 함께 Node 22+ 서비스로
+`server/`(소스, `package.json`, `pnpm-lock.yaml`), `shared/`(트랙·룰 JSON), `database/`(마이그레이션)를 함께 Node 22+ 서비스로
 올리고, `public/multiplayer/bootstrap.json`의 `signalingUrl`에 `wss://<host>/ws`를 적습니다. 클라이언트와
 서버 오리진이 다르면 서버의 `ALLOWED_ORIGINS`에 그 오리진을 추가합니다. `build`(bootstrap),
 `BUILD`(`src/net/protocol.ts`), `MARKER`(서버)는 모두 `brakeline-v2`이며 함께 바꿉니다.
@@ -51,6 +63,7 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | 경로 | 역할 |
 | --- | --- |
 | `server/authoritative_server.mjs` | 방·좌석·단계·타이머, pose 중계, 차량 접촉 검증·충격량 계산, 체크포인트/랩 판정, 완주 순위 |
+| `server/accounts.mjs`, `db.mjs` | 회원가입·로그인·차량 저장 API, MySQL 연결과 마이그레이션 |
 | `server/track.mjs` | 클라이언트와 같은 Catmull-Rom 샘플링 (심판용) |
 | `shared/track.json` | 트랙 제어점·폭·랩·체크포인트 수 (클라이언트 번들 + 서버 읽기) |
 | `shared/rules.json` | 차량·충돌 수치·카운트다운·경주 제한 시간 |
@@ -62,6 +75,8 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 | `src/game/remoteCar.ts` | 상대 차량 지연 투영·오프셋 페이드·요 스무딩 |
 | `src/game/carView.ts`, `world.ts` | 절차적 차량, 도로·가드레일·출발 게이트·환경 |
 | `src/game/camera.ts` | 추적 카메라, 타이틀 궤도, 충돌 흔들림 |
+| `src/game/garage.ts`, `src/ui/garagePanel.ts` | 차고의 3D 전시대와 차량 선택 화면 |
+| `src/net/account.ts`, `src/ui/accountPanel.ts` | 회원 API 호출, 회원가입·로그인 화면 |
 | `src/game/game.ts` | 단계·진행·순위·이벤트, HUD 게터 |
 | `src/main.ts` | 부트, 입력 매핑, 30Hz pose 발행, 1Hz ping |
 | `src/engine/*` | 루프, 렌더러, 입력, 오디오, 저장, i18n |

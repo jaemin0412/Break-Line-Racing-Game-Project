@@ -6,6 +6,7 @@ import { GameLoop } from './engine/loop'
 import { SAVE_KEY, SaveStore, type SaveData } from './engine/save'
 import type { Game } from './game/game'
 import type { CarInput } from './game/localCar'
+import { AccountClient, type AccountError } from './net/account'
 import { bootstrapUrl, Connection } from './net/connection'
 import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
 import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
@@ -13,7 +14,7 @@ import { Ui, type NetStatus } from './ui/ui'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
-import { readVehiclePreference } from './game/vehicles'
+import { readVehiclePreference, writeVehiclePreference, type VehicleId } from './game/vehicles'
 
 /** The own car is published at 30 Hz, and at most every 16 ms after a lap line or a wall hit. */
 const POSE_INTERVAL_MS = 33
@@ -177,13 +178,44 @@ async function boot(): Promise<void> {
     })
   }
 
+  const account = new AccountClient()
+  const applyVehicle = (id: VehicleId) => {
+    if (id === selectedVehicle) return
+    selectedVehicle = id
+    writeVehiclePreference(id)
+    game?.setVehicle(id)
+    ui.setVehicle(id)
+  }
+  /** 로그인 상태가 바뀌면 화면에 알리고, 회원이면 서버에 저장된 차로 바꾼다. */
+  const syncAccount = () => {
+    ui.setAccount(account.state)
+    if (account.state.user) applyVehicle(account.state.user.selectedVehicle)
+  }
+  const afterAuth = (error: AccountError | null) => {
+    if (!error) syncAccount()
+    return error
+  }
+
   const ui = new Ui(i18n, save, audio, input, {
     play,
     ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle })),
     startRace: () => connection.send(JSON.stringify({ type: 'room:start', marker: BUILD, room })),
     vehicle: id => {
-      selectedVehicle = id
-      game?.setVehicle(id)
+      applyVehicle(id)
+      if (!account.state.user) return
+      void account.selectVehicle(id).then(error => {
+        if (!error) return
+        ui.setAccount(account.state)
+        ui.toast(error.code === 'login_required' ? 'account.expired' : 'garage.saveFailed')
+      })
+    },
+    signup: form => account.signup(form, selectedVehicle).then(afterAuth),
+    login: (username, password) => account.login(username, password).then(afterAuth),
+    logout: () => {
+      void account.logout().then(error => {
+        ui.setAccount(account.state)
+        ui.toast(error ? 'account.error.unavailable' : 'account.loggedOut')
+      })
     },
     timeAttack: trackId => {
       if (!game) return
@@ -232,11 +264,12 @@ async function boot(): Promise<void> {
   // Boot: the UI above is already on screen; three.js and the game load as a separate chunk
   // behind the progress bar.
   let loaded = 0
-  const track = <T>(p: Promise<T>): Promise<T> => p.then(v => (ui.setBootProgress(0.1 + (++loaded / 3) * 0.9), v))
+  const track = <T>(p: Promise<T>): Promise<T> => p.then(v => (ui.setBootProgress(0.1 + (++loaded / 4) * 0.9), v))
   ui.setBootProgress(0.1)
-  const [{ Game }, { Renderer, suggestQuality }] = await Promise.all([
+  const [{ Game }, { Renderer, suggestQuality }, { Garage }] = await Promise.all([
     track(import('./game/game')),
     track(import('./engine/renderer')),
+    track(import('./game/garage')),
     track(document.fonts.ready),
   ])
   if (firstRun) {
@@ -271,6 +304,7 @@ async function boot(): Promise<void> {
     await registerGameTuning(tuning)
   }
   const g = game
+  const garage = new Garage(renderer)
 
   const driving = (): CarInput => {
     if (ui.screen !== 'hud') return { throttle: 0, brake: 0, steer: 0, handbrake: false, handbrakeStrength: 0, boost: false }
@@ -303,7 +337,11 @@ async function boot(): Promise<void> {
       ui.frame(frameSeconds)
       audio.setPaused(active && ui.screen !== 'hud')
       connection.poll(frameSeconds)
-      g.render(frameSeconds, alpha)
+      if (ui.garageVehicle) garage.render(ui.garageVehicle, frameSeconds, save.data.reducedMotion)
+      else {
+        garage.close()
+        g.render(frameSeconds, alpha)
+      }
       publish(performance.now())
       if (active) {
         ui.updateHud({
@@ -341,8 +379,13 @@ async function boot(): Promise<void> {
   loop.start()
 
   window.setTimeout(() => ui.show('title'), 250)
+  // 회원 서버를 기다리지 않고 시작한다. 그 사이 경주에 들어갔다면 타고 있는 차는 바꾸지 않는다.
+  void account.refresh().then(() => {
+    if (active) ui.setAccount(account.state)
+    else syncAccount()
+  })
   // Debug/test hook (read-only use): smoke tests inspect race state through it.
-  ;(window as unknown as { __game: unknown }).__game = { game: g, ui, input, save, connection }
+  ;(window as unknown as { __game: unknown }).__game = { game: g, ui, input, save, connection, garage }
 }
 
 function safeGet(key: string): string | null {

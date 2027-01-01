@@ -1,0 +1,5 @@
+{
+  "username": { "min": 4, "max": 20 },
+  "nickname": { "min": 2, "max": 12 },
+  "password": { "min": 8, "max": 64 }
+}
