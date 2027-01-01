@@ -6,7 +6,7 @@ import { GameLoop } from './engine/loop'
 import { SAVE_KEY, SaveStore, type SaveData } from './engine/save'
 import type { Game } from './game/game'
 import type { CarInput } from './game/localCar'
-import { AccountClient, type AccountError } from './net/account'
+import { AccountClient, type AccountError, type AccountRecord } from './net/account'
 import { bootstrapUrl, Connection } from './net/connection'
 import { BUILD, decode, generateRoom, parseEnvelope } from './net/protocol'
 import { inviteUrl, loadResume, resolveRoom, socketUrl, storeResume, writeRoom } from './net/session'
@@ -15,6 +15,7 @@ import { toggleFullscreen } from './engine/fullscreen'
 import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, ONLINE_COURSES, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
+import { readGhost, recordGhost, type Ghost } from './game/ghost'
 import { readPaints, writePaints, type VehiclePaints } from './game/paint'
 import { readVehiclePreference, writeVehiclePreference, type VehicleId } from './game/vehicles'
 
@@ -49,6 +50,10 @@ async function boot(): Promise<void> {
   /** 이번 play()에서 한 번이라도 입장했는지. 재접속 중에도 유지된다. */
   let joined = false
   let timeAttackTrackId = DEFAULT_TRACK.id
+  /** 계정에 저장된 코스별 최고 기록. 로그인하지 않았으면 비어 있다. */
+  let accountRecords = new Map<string, AccountRecord>()
+  /** 지금 주행의 서버 표. 완주했을 때 기록과 함께 낸다. */
+  let runTicket: Promise<string | null> = Promise.resolve(null)
   let lastSeq = -1
   let poseSeq = 0
   let lastPoseAt = 0
@@ -227,9 +232,56 @@ async function boot(): Promise<void> {
     for (const timer of paintTimers.values()) window.clearTimeout(timer)
     paintTimers.clear()
   }
+  const setRecords = (records: Map<string, AccountRecord>) => {
+    accountRecords = records
+    ui.setAccountRecords(new Map([...records].map(([course, { totalMs }]) => [course, totalMs])))
+  }
+  /** 로그인한 회원의 기록을 받아 온다. 그 사이 로그아웃했으면 버린다. */
+  const syncRecords = () => {
+    const owner = account.state.user?.username
+    setRecords(new Map())
+    if (owner) void account.records().then(records => { if (account.state.user?.username === owner) setRecords(records) })
+  }
+  const startSolo = (): boolean => {
+    if (!game) return false
+    connection.stop()
+    welcomed = false
+    active = true
+    room = 'TIME ATTACK'
+    status = 'online'
+    audio.unlock()
+    audio.startMusic()
+    return true
+  }
+  /** 완주 기록을 계정에 올리고 결과 화면에 순위를 알린다. */
+  const submitRun = async (trackId: string, ghost: Ghost | null, totalMs: number, splits: readonly number[]) => {
+    const owner = account.state.user?.username
+    if (!owner) {
+      ui.setRecordStatus(account.state.available ? 'record.guest' : 'record.off')
+      return
+    }
+    const best = accountRecords.get(trackId)?.totalMs ?? Infinity
+    if (Math.round(totalMs) >= best) {
+      ui.setRecordStatus('record.kept')
+      return
+    }
+    ui.setRecordStatus('record.sending')
+    // 그 사이 다시 출발했으면 결과 화면이 닫혀 문구는 보이지 않는다.
+    const ticket = await runTicket
+    const board = ticket && ghost ? await account.submitRun(ticket, ghost, splits) : null
+    if (account.state.user?.username !== owner) return
+    if (board === null || board === 'rejected') {
+      ui.setRecordStatus(board === null ? 'record.failed' : 'record.rejected')
+      return
+    }
+    setRecords(new Map(accountRecords).set(trackId, { totalMs: Math.round(totalMs), splits: [...splits] }))
+    ui.setRecordStatus('record.saved', { rank: board.mine?.rank ?? 0 })
+  }
+
   /** 로그인 상태가 바뀌면 화면에 알리고, 회원이면 서버에 저장된 차로 바꾼다. */
   const syncAccount = () => {
     ui.setAccount(account.state)
+    syncRecords()
     if (!account.state.user) return
     applyPaints(account.state.user.paints)
     applyVehicle(account.state.user.selectedVehicle)
@@ -272,6 +324,7 @@ async function boot(): Promise<void> {
       cancelPaintSaves()
       void account.logout().then(error => {
         ui.setAccount(account.state)
+        syncRecords()
         ui.toast(error ? 'account.error.unavailable' : 'account.loggedOut')
       })
     },
@@ -283,23 +336,36 @@ async function boot(): Promise<void> {
       cancelPaintSaves()
       const error = await account.deleteAccount(password)
       ui.setAccount(account.state)
+      if (!error) syncRecords()
       if (!error) ui.toast('member.deleted')
       return error
     },
     timeAttack: trackId => {
-      if (!game) return
+      if (!startSolo()) return
       const track = getTimeAttackTrack(trackId)
       timeAttackTrackId = track.id
-      connection.stop()
-      welcomed = false
-      active = true
-      room = 'TIME ATTACK'
-      status = 'online'
-      audio.unlock()
-      audio.startMusic()
-      game.startTimeAttack(track, readBestTotal(track.id), readBestSplits(track.id))
+      runTicket = account.startRun(track.id)
+      const local = readBestTotal(track.id)
+      const saved = accountRecords.get(track.id)
+      // 계정의 기록이 이 브라우저의 기록보다 빠르면 그 기록과 겨룬다.
+      const remote = saved && (local === 0 || saved.totalMs < local) ? saved : null
+      const showGhost = save.data.ghost
+      game!.startTimeAttack(track, remote?.totalMs ?? local, remote?.splits ?? readBestSplits(track.id), showGhost && !remote ? readGhost(track.id) : null)
+      const run = runTicket
+      if (showGhost && remote) void account.recordGhost(track.id).then(ghost => {
+        if (ghost && run === runTicket && active && room === 'TIME ATTACK') game?.setGhost(ghost)
+      })
       ui.show('hud')
     },
+    aiRace: trackId => {
+      if (!startSolo()) return
+      const track = getTimeAttackTrack(trackId)
+      timeAttackTrackId = track.id
+      runTicket = Promise.resolve(null)
+      game!.startAiRace(track, save.data.aiLevel)
+      ui.show('hud')
+    },
+    leaderboard: trackId => account.leaderboard(trackId),
     menu: open => {
       if (!active) return
       ui.show(open ? 'menu' : 'hud')
@@ -356,13 +422,19 @@ async function boot(): Promise<void> {
     launchBoost: () => ui.launchBoost(),
     timeAttackStart: () => ui.go(),
     timeAttackSplit: deltaMs => ui.split(deltaMs),
-    timeAttackFinish: (totalMs, splits, lapTimes) => {
+    aiRaceFinish: () => ui.showAiResults(timeAttackTrackId, game!.raceState!),
+    timeAttackFinish: (totalMs, splits, lapTimes, ghost) => {
       const previousMs = readBestTotal(timeAttackTrackId)
       const bestTotalMs = recordBestTotal(timeAttackTrackId, totalMs)
-      if (bestTotalMs !== previousMs) recordBestSplits(timeAttackTrackId, splits)
-      game?.setTimeAttackBestTotal(bestTotalMs)
+      if (bestTotalMs !== previousMs) {
+        recordBestSplits(timeAttackTrackId, splits)
+        if (ghost) recordGhost(timeAttackTrackId, ghost)
+      }
       ui.refreshTrackRecords()
-      ui.showTimeAttackResults(timeAttackTrackId, totalMs, bestTotalMs, lapTimes)
+      const best = ui.bestTotal(timeAttackTrackId)
+      game?.setTimeAttackBestTotal(best)
+      ui.showTimeAttackResults(timeAttackTrackId, totalMs, best, lapTimes)
+      void submitRun(timeAttackTrackId, ghost, totalMs, splits)
     },
   }, selectedVehicle)
   game.setPaints(paints)
@@ -424,12 +496,13 @@ async function boot(): Promise<void> {
       }
       publish(performance.now())
       if (active) {
+        if (ui.screen === 'results' && g.aiRace) ui.updateAiResults(g.raceState!)
         ui.updateHud({
-          mode: g.mode === 'time-attack' ? 'time-attack' : 'online',
+          mode: g.aiRace ? 'ai' : g.mode === 'time-attack' ? 'time-attack' : 'online',
           room,
           role: g.role,
           status,
-          state: g.state,
+          state: g.raceState,
           phaseSeconds: g.phaseSeconds(),
           speed: g.speedKmh,
           topSpeed: g.topSpeedKmh,
@@ -465,6 +538,7 @@ async function boot(): Promise<void> {
   void account.refresh().then(() => {
     if (active) {
       ui.setAccount(account.state)
+      syncRecords()
       sendName()
     }
     else syncAccount()

@@ -49,6 +49,10 @@ HOST=127.0.0.1 PORT=8787 pnpm --dir server start
 | `POST /api/account/email/confirm` | `code` | 코드를 확인하고 이메일을 등록한다 |
 | `POST /api/account/delete` | `password` | 회원 탈퇴. 계정 정보를 바로 지운다 |
 | `POST /api/race-name` | `{}` | 경주 방에서 닉네임을 쓰는 일회용 표 `ticket` |
+| `GET /api/records?course=ID` | 없음 | 코스 순위표 `top`(10명)과 내 순위 `mine`. 비회원도 볼 수 있다. `course`가 없으면 내 코스별 기록 `records` |
+| `GET /api/records/ghost?course=ID` | 없음 | 내 최고 기록의 고스트 |
+| `POST /api/records/start` | `course` | 타임어택 출발. 기록을 낼 때 쓰는 일회용 표 `ticket` |
+| `POST /api/records` | `ticket, vehicle, paint, totalMs, splits, path` | 완주 기록. 자취를 검사해 통과하면 내 최고 기록일 때만 저장한다. 통과하지 못하면 `422 record_rejected` |
 | `PUT /api/garage/vehicle` | `vehicle` | 타는 차 변경. 보유한 차만 된다 |
 | `PUT /api/garage/paint` | `vehicle`, `paint` | 차체 색 변경. `#rrggbb` 소문자, `null`이면 기본색 |
 

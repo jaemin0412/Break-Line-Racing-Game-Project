@@ -8,17 +8,19 @@ import { MAX_BOOST_SLOTS } from '../game/localCar'
 import type { CornerPreview } from '../game/cornerPreview'
 import type { Track } from '../game/track'
 import { readBestTotal } from '../game/timeAttackRecord'
+import { AI_LEVELS, type AiLevel } from '../game/aiLevels'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, type VehicleId } from '../game/vehicles'
 import type { VehiclePaints } from '../game/paint'
-import { NO_SERVICE, type AccountState, type ServiceInfo } from '../net/account'
+import { NO_SERVICE, type AccountState, type Leaderboard, type ServiceInfo } from '../net/account'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 import { ACCOUNT_TEMPLATE, AccountPanel, type AccountActions } from './accountPanel'
 import { MEMBER_TEMPLATE, MemberPanel, type MemberActions } from './memberPanel'
+import { RANKING_TEMPLATE, RankingPanel } from './rankingPanel'
 import { PRIVACY_TEMPLATE, renderPrivacy } from './privacyPanel'
 import { GARAGE_TEMPLATE, GaragePanel, renderStats, statBars } from './garagePanel'
 
-export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account' | 'member' | 'privacy'
+export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account' | 'member' | 'privacy' | 'ranking'
 /** Connection status shown before the first snapshot or when the service is not usable. */
 export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'room-not-found' | 'room-exists' | 'online'
 
@@ -35,6 +37,9 @@ export type UiActions = AccountActions & MemberActions & {
   /** 대기실에서 방장이 코스를 바꾼다. */
   course(id: string): void
   timeAttack(trackId: string): void
+  /** AI 세 대와 달린다. */
+  aiRace(trackId: string): void
+  leaderboard(trackId: string): Promise<Leaderboard | null>
   vehicle(id: VehicleId): void
   /** 차체 색 변경. null이면 기본색. */
   paint(id: VehicleId, color: string | null): void
@@ -46,7 +51,7 @@ export type UiActions = AccountActions & MemberActions & {
 }
 
 export type HudView = {
-  mode: 'online' | 'time-attack'
+  mode: 'online' | 'time-attack' | 'ai'
   room: string
   role: Role
   status: NetStatus
@@ -113,7 +118,8 @@ const GUIDE_ROWS: [string[], string[], string][] = [
 ]
 
 /** 경주 결과표. 대기실로 돌아가면 서버가 기록을 지우므로 끝난 순간의 값을 복사해 둔다. */
-type RaceResult = { room: string; round: number; course: string; rows: { seat: Seat; own: boolean; name: string; vehicle: string; timeMs: number; bestLapMs: number }[] }
+type ResultRow = { seat: Seat; own: boolean; name: string; vehicle: string; timeMs: number; bestLapMs: number }
+type RaceResult = { room: string; round: number; course: string; rows: ResultRow[] }
 
 const formatTime = (ms: number): string => {
   const total = Math.max(0, ms)
@@ -157,6 +163,12 @@ export class Ui {
   private miniMapTrack: Track | null = null
   private raceResult: RaceResult | null = null
   private resultClosed = false
+  /** 마지막으로 끝낸 것이 AI 레이스인지. 다시 달리기가 같은 방식으로 시작한다. */
+  private aiResult = false
+  private aiResultKey = ''
+  private readonly ranking: RankingPanel
+  /** 계정에 저장된 코스별 최고 기록(ms). */
+  private accountBest: ReadonlyMap<string, number> = new Map()
   private resultShown = false
   private miniMapBounds: { cx: number; cz: number; size: number } | null = null
   private miniMapLast = 0
@@ -184,6 +196,7 @@ export class Ui {
       if (this.emailPending) this.openMember()
     })
     this.member = new MemberPanel(this.root, i18n, actions, key => this.toast(key), () => { if (this.screen === 'member') this.back() })
+    this.ranking = new RankingPanel(this.root, i18n, tracks, id => actions.leaderboard(id), formatTime, () => this.nickname !== null)
     this.renderTrackOptions()
     this.renderVehicle()
     this.q<HTMLSelectElement>('.course-select').replaceChildren(...courses.map(course => new Option(course.name, course.id)))
@@ -309,12 +322,62 @@ export class Ui {
     this.copiedUntil = performance.now() + 1500
   }
 
-  showTimeAttackResults(trackId: string, totalMs: number, bestTotalMs: number, lapTimes: readonly number[]): void {
-    const track = this.tracks.find(item => item.id === trackId) ?? this.tracks[0]
+  /** 로그인한 회원의 기록. 로그아웃하면 빈 목록을 준다. */
+  setAccountRecords(records: ReadonlyMap<string, number>): void {
+    this.accountBest = records
+    this.renderTrackOptions()
+  }
+
+  /** 이 브라우저와 계정의 기록 중 빠른 쪽. 없으면 0. */
+  bestTotal(trackId: string): number {
+    const local = readBestTotal(trackId)
+    const account = this.accountBest.get(trackId) ?? 0
+    return local > 0 && account > 0 ? Math.min(local, account) : local || account
+  }
+
+  /** 완주 기록을 서버에 올린 결과 한 줄. */
+  setRecordStatus(key: string, vars?: Record<string, string | number>): void {
+    this.q('.result-server').textContent = this.i18n.t(key, vars)
+  }
+
+  private showResults(track: TimeAttackTrack, ai: boolean): void {
+    this.aiResult = ai
     this.selectedTrackId = track.id
     this.q('.result-track').textContent = track.name
     this.q('.result-stars').textContent = `${'★'.repeat(track.difficulty)}${'☆'.repeat(5 - track.difficulty)}`
-    this.set('result-total', formatTime(totalMs))
+    this.q('.result-panel').dataset.kind = ai ? 'ai' : 'time-attack'
+    this.q('.result-eyebrow').textContent = this.i18n.t(ai ? 'result.aiComplete' : 'result.complete')
+    this.show('results')
+  }
+
+  showAiResults(trackId: string, state: RoomState): void {
+    this.aiResultKey = ''
+    this.showResults(this.tracks.find(item => item.id === trackId) ?? this.tracks[0], true)
+    this.updateAiResults(state)
+  }
+
+  /** 남은 AI가 들어올 때마다 표를 고친다. */
+  updateAiResults(state: RoomState): void {
+    const order = [...SEATS].sort((a, b) => state.seats[a].place - state.seats[b].place)
+    const key = order.map(seat => `${seat}:${state.seats[seat].time_ms}`).join()
+    if (key === this.aiResultKey) return
+    this.aiResultKey = key
+    const place = state.seats.p1.place
+    this.q('.result-title').textContent = place === 1 ? this.i18n.t('status.won') : this.i18n.t('status.place', { place })
+    this.fillResult('.result-standings tbody', order.map(seat => {
+      const { vehicle, time_ms: timeMs, best_lap_ms: bestLapMs = 0 } = state.seats[seat]
+      return { seat, own: seat === 'p1', name: seat === 'p1' ? this.i18n.t('hud.you') : this.rivalName(seat), vehicle: vehicle ? this.i18n.t(`vehicle.${vehicle}`) : '', timeMs, bestLapMs }
+    }), 'race.running')
+  }
+
+  private rivalName(seat: Seat): string {
+    return this.i18n.t('ai.rival', { number: SEATS.indexOf(seat) })
+  }
+
+  showTimeAttackResults(trackId: string, totalMs: number, bestTotalMs: number, lapTimes: readonly number[]): void {
+    const track = this.tracks.find(item => item.id === trackId) ?? this.tracks[0]
+    this.q('.result-title').textContent = this.i18n.t('result.title')
+    this.set('result-total', formatTime(Math.round(totalMs)))
     this.set('result-best', bestTotalMs > 0 ? formatTime(bestTotalMs) : this.i18n.t('hud.noBest'))
     const fastest = Math.min(...lapTimes)
     this.q('.result-laps').replaceChildren(...lapTimes.map((time, i) => {
@@ -327,7 +390,7 @@ export class Ui {
       row.append(label, value)
       return row
     }))
-    this.show('results')
+    this.showResults(track, false)
   }
 
   refreshTrackRecords(): void {
@@ -426,11 +489,13 @@ export class Ui {
     const { role, state } = view
     const t = (key: string, vars?: Record<string, string | number>) => this.i18n.t(key, vars)
       const name = (seat: Seat) => {
+        if (view.mode === 'ai') return seat === role ? t('hud.you') : this.rivalName(seat)
         const nickname = state?.seats[seat].name
         if (seat !== role) return nickname ?? t(`hud.${seat}`)
         return nickname ? t('hud.youNamed', { name: nickname }) : t('hud.you')
       }
-    const timeAttack = view.mode === 'time-attack'
+    // 혼자 하는 두 모드는 서버 없이 달린다.
+    const timeAttack = view.mode !== 'online'
     const hud = this.q<HTMLElement>('.screen-hud')
     hud.dataset.mode = view.mode
     hud.dataset.phase = timeAttack ? 'live' : state?.phase ?? 'waiting'
@@ -439,14 +504,14 @@ export class Ui {
     const wrongWayAlert = this.q<HTMLElement>('.hud-wrong-way')
     wrongWayAlert.classList.toggle('is-active', view.wrongWay)
     wrongWayAlert.setAttribute('aria-hidden', String(!view.wrongWay))
-    this.set('room', timeAttack ? t('hud.timeAttack') : t('hud.room', { room: view.room }))
+    this.set('room', timeAttack ? t(view.mode === 'ai' ? 'hud.aiRace' : 'hud.timeAttack') : t('hud.room', { room: view.room }))
     this.set('invite', t(performance.now() < this.copiedUntil ? 'hud.copied' : 'hud.invite'))
     this.set('lap', t('hud.lap', { lap: view.lap, laps: view.laps }))
     this.set('time', formatTime(view.timeMs))
     this.updateLaps(view)
     const splitVisible = timeAttack && performance.now() < this.splitUntil
     this.set('best', splitVisible ? `${this.splitDelta < 0 ? '−' : '+'}${(Math.abs(this.splitDelta) / 1000).toFixed(2)}`
-      : timeAttack ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
+      : view.mode === 'time-attack' ? t('hud.best', { time: view.bestTotalMs > 0 ? formatTime(view.bestTotalMs) : t('hud.noBest') }) : '')
     this.q<HTMLElement>('.hud-best').dataset.split = splitVisible ? (this.splitDelta < 0 ? 'ahead' : 'behind') : ''
     this.updateCorner(view.corner)
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
@@ -469,6 +534,8 @@ export class Ui {
     this.set('gear', String(view.gear))
     if (performance.now() - this.miniMapLast >= 80) {
       this.updateMiniMap(view.map)
+      // 타임어택에서 p2 표시는 고스트다.
+      this.q<HTMLElement>('.hud-minimap').dataset.ghost = String(view.mode === 'time-attack')
       this.miniMapLast = performance.now()
     }
 
@@ -477,6 +544,8 @@ export class Ui {
       const value = state?.seats[seat]
       this.set(`lap-${seat}`, value?.finished ? (value.time_ms > 0 ? formatTime(value.time_ms) : t('race.dnf')) : value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
       const row = this.q(`.hud-driver-${seat}`)
+      // 혼자 하는 레이스는 순위대로 줄을 세운다.
+      row.style.order = view.mode === 'ai' ? String(value?.place ?? 0) : ''
       row.classList.toggle('is-away', !!value && !value.connected)
       row.classList.toggle('is-finished', !!value && value.finished)
     }
@@ -569,14 +638,19 @@ export class Ui {
 
   private renderRaceResult(result: RaceResult): void {
     this.set('race-course', result.course)
-    const fastest = Math.min(...result.rows.map(row => row.bestLapMs || Infinity))
-    const first = result.rows[0]?.timeMs ?? 0
-    this.q('.race-result tbody').replaceChildren(...result.rows.map((row, i) => {
+    this.fillResult('.race-result tbody', result.rows, 'race.dnf')
+  }
+
+  /** `missing`은 기록이 없는 사람에게 보여 줄 말이다. */
+  private fillResult(body: string, rows: readonly ResultRow[], missing: string): void {
+    const fastest = Math.min(...rows.map(row => row.bestLapMs || Infinity))
+    const first = rows[0]?.timeMs ?? 0
+    this.q(body).replaceChildren(...rows.map((row, i) => {
       const line = document.createElement('tr')
       line.classList.toggle('is-own', row.own)
       line.style.setProperty('--seat', SEAT_COLORS[row.seat])
       const gap = i > 0 && row.timeMs > 0 && first > 0 ? `+${((row.timeMs - first) / 1000).toFixed(2)}` : ''
-      const cells = [String(i + 1), row.name, row.vehicle, row.timeMs > 0 ? formatTime(row.timeMs) : this.i18n.t('race.dnf'), gap, row.bestLapMs > 0 ? formatTime(row.bestLapMs) : '-']
+      const cells = [String(i + 1), row.name, row.vehicle, row.timeMs > 0 ? formatTime(row.timeMs) : this.i18n.t(missing), gap, row.bestLapMs > 0 ? formatTime(row.bestLapMs) : '-']
       line.append(...cells.map((text, column) => {
         const cell = document.createElement('td')
         cell.textContent = text
@@ -632,14 +706,13 @@ export class Ui {
     this.q<HTMLInputElement>('[name="musicVolume"]').value = String(d.musicVolume)
     this.q<HTMLInputElement>('[name="sfxVolume"]').value = String(d.sfxVolume)
     for (const t of this.qa<HTMLButtonElement>('.toggle')) {
-      const on = d[t.dataset.setting as 'muted' | 'reducedMotion'] === true
+      const on = d[t.dataset.setting as 'muted' | 'reducedMotion' | 'ghost'] === true
       t.setAttribute('aria-pressed', String(on))
       t.querySelector('span')!.setAttribute('data-i18n', on ? 'settings.on' : 'settings.off')
     }
     for (const b of this.qa<HTMLButtonElement>('.seg button')) {
-      const key = b.parentElement!.dataset.setting as 'quality'
-      const current = key === 'quality' ? d.quality : ''
-      b.setAttribute('aria-pressed', String(b.dataset.value === current))
+      const key = b.parentElement!.dataset.setting as 'quality' | 'aiLevel'
+      b.setAttribute('aria-pressed', String(b.dataset.value === d[key]))
     }
     for (const r of this.qa<HTMLInputElement>('input[type="range"]')) r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
     const muteButton = this.q<HTMLButtonElement>('.audio-toggle')
@@ -658,7 +731,7 @@ export class Ui {
     if (!target) return
     this.audio.unlock()
     if (target.matches('.toggle')) {
-      const key = target.dataset.setting as 'muted' | 'reducedMotion'
+      const key = target.dataset.setting as 'muted' | 'reducedMotion' | 'ghost'
       this.actions.settings({ [key]: !this.save.data[key] })
       this.refreshSettings()
       this.audio.play('ui')
@@ -667,6 +740,7 @@ export class Ui {
     if (target.matches('.seg button')) {
       const key = target.parentElement!.dataset.setting
       if (key === 'quality') this.actions.settings({ quality: target.dataset.value as Quality })
+      if (key === 'aiLevel') this.actions.settings({ aiLevel: target.dataset.value as AiLevel })
       this.refreshSettings()
       this.audio.play('ui')
       return
@@ -697,7 +771,15 @@ export class Ui {
         break
       case 'start-race': this.actions.startRace(); break
       case 'time-attack': this.actions.timeAttack(this.selectedTrackId); break
-      case 'retry': this.actions.timeAttack(this.selectedTrackId); break
+      case 'ai-race': this.actions.aiRace(this.selectedTrackId); break
+      case 'retry':
+        if (this.aiResult) this.actions.aiRace(this.selectedTrackId)
+        else this.actions.timeAttack(this.selectedTrackId)
+        break
+      case 'ranking':
+        this.push('ranking')
+        void this.ranking.open(this.selectedTrackId)
+        break
       case 'menu': this.actions.menu(true); break
       case 'guide': this.toggleGuide(); break
       case 'fullscreen': void toggleFullscreen(); break
@@ -750,6 +832,10 @@ export class Ui {
 
   private onInput(e: Event): void {
     const el = e.target as HTMLInputElement
+    if (el.matches('.ranking-select')) {
+      void this.ranking.open(el.value)
+      return
+    }
     if (el.matches('.track-select')) {
       this.selectedTrackId = el.value
       try { localStorage.setItem('brakeline.timeAttackTrack', this.selectedTrackId) } catch {}
@@ -917,11 +1003,11 @@ export class Ui {
   }
 
   private renderTrackOptions(): void {
-    const select = this.q<HTMLSelectElement>('.track-select')
+    const select = this.q<HTMLSelectElement>('#track-select')
     select.replaceChildren(...this.tracks.map(track => {
       const option = document.createElement('option')
       option.value = track.id
-      const bestTotalMs = readBestTotal(track.id)
+      const bestTotalMs = this.bestTotal(track.id)
       const bestLabel = bestTotalMs > 0
         ? this.i18n.t('menu.track.best', { time: formatTime(bestTotalMs) })
         : this.i18n.t('menu.track.noBest')
@@ -966,7 +1052,7 @@ export class Ui {
     this.q('.track-stars').textContent = stars
     this.q('.track-stars').setAttribute('aria-label', this.i18n.t('menu.track.stars', { difficulty: track.difficulty }))
     this.q('.track-difficulty').textContent = `${track.difficulty}/5`
-    const bestTotalMs = readBestTotal(track.id)
+    const bestTotalMs = this.bestTotal(track.id)
     const bestLabel = bestTotalMs > 0
       ? this.i18n.t('menu.track.best', { time: formatTime(bestTotalMs) })
       : this.i18n.t('menu.track.noBest')
@@ -983,7 +1069,7 @@ export class Ui {
         const name = document.createElement('span')
         name.textContent = track.name
         const time = document.createElement('b')
-        const totalMs = readBestTotal(track.id)
+        const totalMs = this.bestTotal(track.id)
         time.textContent = totalMs > 0 ? formatTime(totalMs) : this.i18n.t('menu.track.noBest')
         item.append(name, time)
         return item
@@ -1037,6 +1123,8 @@ export class Ui {
       <button data-nav class="btn btn-primary" data-action="room-create"><span data-i18n="menu.createRoom"></span></button>
       <button data-nav class="btn" data-action="room-join"><span data-i18n="menu.joinRoom"></span></button>
       <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
+      <button data-nav class="btn" data-action="ai-race"><span data-i18n="menu.aiRace"></span></button>
+      <button data-nav class="btn" data-action="ranking"><span data-i18n="ranking.title"></span></button>
       <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
     </nav>
     <div class="vehicle-card">
@@ -1048,6 +1136,8 @@ export class Ui {
       <label for="track-select" data-i18n="menu.track"></label>
       <select data-nav class="track-select" id="track-select" aria-label="타임어택 코스"></select>
       <div class="track-picker-meta"><b class="track-stars"></b><span class="track-difficulty"></span><span data-i18n="menu.lapGuide"></span><span class="track-best"></span></div>
+      <span class="ai-level-label" data-i18n="menu.aiLevel"></span>
+      <div class="seg" data-setting="aiLevel">${AI_LEVELS.map(level => `<button data-nav type="button" data-value="${level}" data-i18n="ai.${level}"></button>`).join('')}</div>
     </div>
     <p class="title-note" data-i18n="menu.note"></p>
   </div>
@@ -1063,12 +1153,13 @@ ${GARAGE_TEMPLATE}
 ${ACCOUNT_TEMPLATE}
 ${MEMBER_TEMPLATE}
 ${PRIVACY_TEMPLATE}
+${RANKING_TEMPLATE}
 <div class="toast" role="status"></div>
 
 <section class="screen screen-results screen-modal" data-screen="results">
   <div class="modal result-panel">
-    <p class="result-eyebrow" data-i18n="result.complete"></p>
-    <h2 class="modal-title" data-i18n="result.title"></h2>
+    <p class="result-eyebrow"></p>
+    <h2 class="modal-title result-title"></h2>
     <p class="result-track"></p>
     <p class="result-stars"></p>
     <div class="result-times">
@@ -1076,12 +1167,18 @@ ${PRIVACY_TEMPLATE}
       <div><span data-i18n="result.bestTotal"></span><b data-slot="result-best"></b></div>
     </div>
     <ol class="result-laps"></ol>
+    <p class="result-server" role="status"></p>
+    <table class="race-table result-standings">
+      <thead><tr><th data-i18n="race.place"></th><th data-i18n="race.driver"></th><th data-i18n="race.vehicle"></th><th data-i18n="race.time"></th><th data-i18n="race.gap"></th><th data-i18n="race.bestLap"></th></tr></thead>
+      <tbody></tbody>
+    </table>
     <section class="track-record-board result-record-board" aria-labelledby="result-track-records-heading">
       <h2 id="result-track-records-heading" data-i18n="menu.track.records"></h2>
       <ul class="track-record-list result-record-list"></ul>
     </section>
     <nav class="menu menu-row">
       <button data-nav class="btn btn-primary" data-action="retry"><span data-i18n="result.retry"></span></button>
+      <button data-nav class="btn result-ranking" data-action="ranking"><span data-i18n="ranking.title"></span></button>
       <button data-nav class="btn" data-action="leave"><span data-i18n="menu.back"></span></button>
     </nav>
   </div>
@@ -1124,7 +1221,7 @@ ${PRIVACY_TEMPLATE}
   <label class="hud-course is-hidden"><span data-i18n="room.course"></span><select class="course-select"></select><b class="course-name" data-slot="course"></b></label>
   <section class="race-result" aria-labelledby="race-result-title">
     <header><b id="race-result-title" data-i18n="race.result"></b><span data-slot="race-course"></span><button type="button" data-action="race-result-close" data-i18n-label="race.close">×</button></header>
-    <table>
+    <table class="race-table">
       <thead><tr><th data-i18n="race.place"></th><th data-i18n="race.driver"></th><th data-i18n="race.vehicle"></th><th data-i18n="race.time"></th><th data-i18n="race.gap"></th><th data-i18n="race.bestLap"></th></tr></thead>
       <tbody></tbody>
     </table>
@@ -1180,6 +1277,7 @@ ${PRIVACY_TEMPLATE}
           <button data-nav data-value="low" data-i18n="settings.quality.low"></button><button data-nav data-value="medium" data-i18n="settings.quality.medium"></button><button data-nav data-value="high" data-i18n="settings.quality.high"></button>
         </div></div>
         ${toggle('reducedMotion', 'settings.reducedMotion')}
+        ${toggle('ghost', 'settings.ghost')}
       </fieldset>
     </div>
     <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>

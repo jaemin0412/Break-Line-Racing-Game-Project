@@ -54,15 +54,15 @@ try {
   await page.waitForSelector('.screen-title.is-active', { timeout: 30_000 })
   const titleRecordRows = await page.locator('.screen-title .track-record-list li').count()
   if (titleRecordRows !== 5) throw new Error(`title screen did not list all five course records: ${titleRecordRows}`)
-  const gamepadBefore = await page.locator('.track-select').inputValue()
+  const gamepadBefore = await page.locator('#track-select').inputValue()
   await page.evaluate(`(() => {
     const pad = { connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
     Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
     window.__smokeGamepad = pad
-    document.querySelector('.track-select').focus()
+    document.querySelector('#track-select').focus()
   })()`)
   const gamepadNavigation = await page.evaluate(`(() => {
-    const select = document.querySelector('.track-select')
+    const select = document.querySelector('#track-select')
     const before = select.value
     window.__smokeGamepad.axes[0] = 1
     window.__game.input.update()
@@ -82,7 +82,7 @@ try {
   if (gamepadNavigation.right === gamepadNavigation.before || gamepadNavigation.left !== gamepadNavigation.before) {
     throw new Error(`gamepad track navigation failed: ${JSON.stringify(gamepadNavigation)}`)
   }
-  await page.selectOption('.track-select', 'sunset-coast')
+  await page.selectOption('#track-select', 'sunset-coast')
   await page.click('[data-action="time-attack"]')
   await page.waitForFunction("window.__game?.game?.mode === 'time-attack'")
   const startGrid = await page.evaluate(`(() => {
@@ -242,8 +242,8 @@ try {
     hudLaps: [...document.querySelectorAll('.hud-laps b')].map(item => item.textContent).join(' '),
     resultLaps: [...document.querySelectorAll('.result-laps b')].map(item => item.textContent).join(' '),
     trackBest: document.querySelector('.track-best').textContent,
-    sunsetOption: [...document.querySelector('.track-select').options].find(option => option.value === 'sunset-coast').textContent,
-    otherOption: [...document.querySelector('.track-select').options].find(option => option.value === 'neon-jetty').textContent,
+    sunsetOption: [...document.querySelector('#track-select').options].find(option => option.value === 'sunset-coast').textContent,
+    otherOption: [...document.querySelector('#track-select').options].find(option => option.value === 'neon-jetty').textContent,
     titleRows: [...document.querySelectorAll('.screen-title .track-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent })),
     resultRows: [...document.querySelectorAll('.result-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent, current: row.classList.contains('is-current') })),
   }))()`)
@@ -262,6 +262,15 @@ try {
   await page.waitForFunction("window.__game?.game?.timeAttackFinished === false && window.__game?.ui?.screen === 'hud'")
   const retryTrack = await page.evaluate('window.__game.game.track.id')
   if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
+  await page.evaluate(`document.querySelector('.screen-menu [data-action="leave"]').click(); document.querySelector('[data-action="ai-race"]').click()`)
+  const ai = await page.evaluate(`(() => {
+    const game = window.__game.game
+    const start = game.place
+    game.timeAttackCountdownMs = 1
+    for (let i = 0; i < 600; i += 1) game.step(1 / 60)
+    return { start, place: game.place, moved: game.rivals.map(rival => Math.round(rival.driver.distance.total)) }
+  })()`)
+  if (ai.start !== 4 || ai.moved.length !== 3 || ai.moved.some(distance => distance < 50)) throw new Error(`AI race failed: ${JSON.stringify(ai)}`)
   if (errors.length) throw new Error(`browser errors: ${errors.join('\n')}`)
   console.log('time-attack smoke: OK — shortcut savings/skip progression, screen-direction steering, offline three-lap results and retry passed')
 } finally {
