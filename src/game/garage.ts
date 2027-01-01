@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { Renderer } from '../engine/renderer'
 import { CarView, SEAT_COLORS } from './carView'
+import { DEFAULT_DRIVER_ID, type DriverId } from './drivers'
 import { VEHICLES, type VehicleId } from './vehicles'
 import { VEHICLE_MODELS } from './vehicleModels'
 
@@ -44,6 +45,7 @@ export class Garage {
   private environment: THREE.WebGLRenderTarget | null = null
   private open = false
   private current: VehicleId | null = null
+  private driver: DriverId = DEFAULT_DRIVER_ID
   private angle = START_ANGLE
   private pitch = 0.2
   private zoom = 1
@@ -82,7 +84,7 @@ export class Garage {
     return this.current && this.slots.get(this.current)?.ready ? this.current : null
   }
 
-  render(vehicle: VehicleId, color: string | undefined, seconds: number, reducedMotion: boolean): void {
+  render(vehicle: VehicleId, driver: DriverId, color: string | undefined, seconds: number, reducedMotion: boolean): void {
     if (!this.open) {
       this.open = true
       this.environment ??= studioEnvironment(this.renderer.gl)
@@ -91,12 +93,14 @@ export class Garage {
       this.pitch = 0.2
       this.zoom = 1
     }
+    this.driver = driver
     if (vehicle !== this.current) {
       this.current = vehicle
       this.pop = 0
       this.load(vehicle)
     }
     const slot = this.slots.get(vehicle)!
+    slot.view.setDriver(driver)
     slot.view.setColor(color ?? SEAT_COLORS.p1, color !== undefined)
     for (const other of this.slots.values()) other.holder.visible = other === slot && slot.ready
     this.idle += seconds
@@ -126,7 +130,7 @@ export class Garage {
 
   private load(vehicle: VehicleId): void {
     if (this.slots.has(vehicle)) return
-    const view = new CarView(SEAT_COLORS.p1, vehicle, 1)
+    const view = new CarView(SEAT_COLORS.p1, vehicle, 1, this.driver)
     // 차에 달린 노면 조명을 끄면 어느 차를 올려도 조명 수가 같아 셰이더를 다시 만들지 않는다.
     view.root.traverse(object => { if (object instanceof THREE.PointLight) object.visible = false })
     const holder = new THREE.Group()

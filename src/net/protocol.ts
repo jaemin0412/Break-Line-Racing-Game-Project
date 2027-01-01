@@ -3,6 +3,7 @@
  * Clients simulate their own cars immediately. The server owns rooms, readiness, race phases,
  * checkpoint/lap progress and ranks, and emits fixed-rate timestamped vehicle snapshots.
  */
+import RULES from '../../shared/rules.json'
 import { isPaint } from '../game/paint'
 
 export const BUILD = 'brakeline-v4'
@@ -12,7 +13,8 @@ export const MAX_PLAYERS = 4
 
 export type Seat = 'p1' | 'p2' | 'p3' | 'p4'
 export type Role = Seat | 'spectator'
-export type VehicleId = 'kart' | 'bike' | 'atv' | 'car'
+/** 차종 목록은 서버와 함께 쓰는 `shared/rules.json`의 `vehicles`가 정한다. */
+export type VehicleId = keyof typeof RULES.vehicles
 export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: round ended. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
@@ -58,6 +60,8 @@ export type SeatState = {
   vehicle?: VehicleId
   /** 준비할 때 고른 차체 색(#rrggbb). 고르지 않았으면 null이고 좌석 색으로 그린다. */
   paint?: string | null
+  /** 고른 드라이버. 이 버전이 모르는 ID면 기본 드라이버로 그린다. */
+  driver?: string
   /** 로그인한 회원의 닉네임. 비회원이면 null. */
   name?: string | null
   /** 가장 빠른 랩(ms). 끝낸 랩이 없으면 0. */
@@ -165,7 +169,7 @@ const PHASES: readonly string[] = ['waiting', 'countdown', 'live', 'finished']
 const EVENTS: readonly string[] = ['', 'start', 'lap', 'finish', 'race']
 const TYPES: readonly string[] = ['welcome', 'course', 'room', 'pose', 'snapshot', 'race:collision', 'pong', 'error']
 const ERROR_CODES: readonly string[] = ['invalid_message', 'room_exists', 'room_not_found', 'not_host', 'not_ready', 'room_locked']
-const VEHICLE_IDS: readonly string[] = ['kart', 'bike', 'atv', 'car']
+const VEHICLE_IDS: readonly string[] = Object.keys(RULES.vehicles)
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const WORLD_LIMIT = 500
 const SPEED_LIMIT = 200
@@ -281,6 +285,7 @@ function validSeat(raw: unknown, checkpoints: number): raw is SeatState {
     && isUint(raw.time_ms) && raw.time_ms <= 86_400_000
     && (raw.vehicle === undefined || isVehicle(raw.vehicle))
     && (raw.paint === undefined || raw.paint === null || isPaint(raw.paint))
+    && (raw.driver === undefined || (typeof raw.driver === 'string' && /^[a-z0-9-]{1,20}$/.test(raw.driver)))
     && (raw.name === undefined || raw.name === null || (typeof raw.name === 'string' && raw.name.length > 0 && raw.name.length <= 48))
     && (raw.best_lap_ms === undefined || (isUint(raw.best_lap_ms) && raw.best_lap_ms <= 86_400_000))
 }

@@ -25,6 +25,9 @@ export type RemoteEngineState = { seat: Seat; vehicle: VehicleId; rpm: number; g
 /** 차종마다 다른 엔진 음색. ATV는 카트 루프를 낮고 둔하게 재생한다. */
 const ENGINE_TONES: Record<VehicleId, { rate: number; brightness: number }> = {
   kart: { rate: 1, brightness: 1 },
+  formula: { rate: 1.2, brightness: 1.3 },
+  aero: { rate: 1.08, brightness: 1.05 },
+  turbo: { rate: 1.3, brightness: 1.45 },
   bike: { rate: 1.12, brightness: 1.25 },
   atv: { rate: 0.78, brightness: 0.72 },
   car: { rate: 0.88, brightness: 1.15 },

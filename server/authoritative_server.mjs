@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { Accounts, isPaint } from './accounts.mjs';
+import { Accounts, DRIVER_IDS, isPaint } from './accounts.mjs';
 import { createMailer } from './mail.mjs';
 import { Database, databaseConfig } from './db.mjs';
 import { checkpointPoints, courseMaxSpeed, pointAt, sampleTrack } from './track.mjs';
@@ -37,7 +37,6 @@ const MAX_LATENCY_MS = 1000;
 const POSE_STALE_MS = 1000;
 // 양쪽 예측 위치의 오차로 허용하는 충돌 거리 여유(m).
 const CONTACT_TOLERANCE = 2;
-const VEHICLE_IDS = new Set(['kart', 'bike', 'atv', 'car']);
 const MAX_MESSAGES_PER_SECOND = 90;
 const MAX_ROOMS = 128;
 const MAX_CLIENTS = 256;
@@ -65,6 +64,7 @@ for (const key of CAR_KEYS) {
 }
 const CAR = Object.fromEntries(CAR_KEYS.map(key => [key, rulesData.car[key]]));
 const VEHICLES = rulesData.vehicles;
+const VEHICLE_IDS = new Set(Object.keys(VEHICLES));
 const VEHICLE_KEYS = ['accel', 'brake', 'maxSpeed', 'grip', 'driftGrip', 'turnRate', 'driftTurn', 'driftCharge', 'mass'];
 for (const id of VEHICLE_IDS) for (const key of VEHICLE_KEYS) {
   const value = VEHICLES?.[id]?.[key];
@@ -112,7 +112,7 @@ function sendText(ws, text) {
   if (ws.readyState === WebSocket.OPEN) ws.send(text);
 }
 const send = (ws, payload) => sendText(ws, JSON.stringify(payload));
-const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
+const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
 const emptyCars = () => Object.fromEntries(SEATS.map(seat => [seat, null]));
 const poseFields = pose => ({ x: pose.x, z: pose.z, vx: pose.vx, vz: pose.vz, yaw: pose.yaw, steer: pose.steer, throttle: pose.throttle, brake: pose.brake, drifting: pose.drifting, boosting: pose.boosting, vehicle: pose.vehicle });
 
@@ -190,7 +190,7 @@ class Room {
   }
   /** 빈 좌석을 새 토큰과 함께 배정한다. */
   occupy(ws, seat) {
-    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, pose: null });
+    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, pose: null });
     this.attach(ws, seat);
   }
   /** 대기실에 빈 좌석이 있으면 먼저 온 관전자부터 앉힌다. 스스로 나간 사람은 제외한다. */
@@ -247,7 +247,7 @@ class Room {
       if (typeof message.ready !== 'boolean' || !VEHICLE_IDS.has(message.vehicle)) { this.sendError(ws, 'invalid_message'); return; }
       const state = this.seats[seat];
       state.ready = message.ready;
-      if (message.ready) Object.assign(state, { vehicle: message.vehicle, paint: isPaint(message.paint) ? message.paint : null });
+      if (message.ready) Object.assign(state, { vehicle: message.vehicle, paint: isPaint(message.paint) ? message.paint : null, driver: DRIVER_IDS.includes(message.driver) ? message.driver : DRIVER_IDS[0] });
       this.lastActivity = Date.now();
       this.broadcast();
       return;
@@ -464,7 +464,7 @@ class Room {
     this.seq += 1;
     const seats = Object.fromEntries(SEATS.map(seat => {
       const state = this.seats[seat];
-      return [seat, { connected: this.connected(seat), ready: state.ready, playing: state.playing, lap: state.lap, cp: state.cp, finished: state.finished, place: state.playing ? this.rankOf(seat) : state.place, time_ms: state.timeMs, best_lap_ms: state.bestLapMs, vehicle: state.vehicle, paint: state.paint, name: state.name }];
+      return [seat, { connected: this.connected(seat), ready: state.ready, playing: state.playing, lap: state.lap, cp: state.cp, finished: state.finished, place: state.playing ? this.rankOf(seat) : state.place, time_ms: state.timeMs, best_lap_ms: state.bestLapMs, vehicle: state.vehicle, paint: state.paint, driver: state.driver, name: state.name }];
     }));
     return { type: 'room', marker: MARKER, room: this.code, seq: this.seq, round: this.round, phase: this.phase, phase_ends_in_ms: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - Date.now()) : 0, race_elapsed_ms: this.phase === 'live' && this.raceStartedAt ? Math.max(0, Date.now() - this.raceStartedAt) : 0, host: this.host, course: this.course.id, max_players: MAX_PLAYERS, seats, winner: this.winner, event: { ...this.event } };
   }

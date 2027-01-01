@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { assetUrl } from '../engine/assets'
+import { DEFAULT_DRIVER_ID, type DriverId } from './drivers'
 import { Rider, isRiderResource } from './rider'
 import { VEHICLE_MODELS, driverFile, modelFiles, type PaintKey, type VehicleModelSpec } from './vehicleModels'
 import type { VehicleId } from './vehicles'
@@ -105,7 +106,7 @@ type VehicleLightRole = 'brake' | 'head' | null
 // 용량을 줄인 GLB(Meshopt 압축)도 읽는다.
 const modelLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
 let manifestPromise: Promise<unknown> | null = null
-let driverPromise: Promise<THREE.Group | null> | null = null
+const driverPromises = new Map<DriverId, Promise<THREE.Group | null>>()
 const DRIVER_PAINT: PaintKey = { from: 0.3, to: 0.55, keepWhite: 1 }
 const externalModels = new Map<VehicleId, Promise<ExternalModelAsset | null>>()
 const pendingExternalModelConsumers = new Map<VehicleId, number>()
@@ -132,6 +133,7 @@ function liveryMaterial(source: THREE.MeshStandardMaterial, color: THREE.Color, 
     name: source.name, color: source.color, map: source.map, normalMap: source.normalMap, normalScale: source.normalScale,
     roughness: source.roughness, roughnessMap: source.roughnessMap, metalness: source.metalness, metalnessMap: source.metalnessMap,
     side: source.side, clearcoat: gloss ? 1 : 0, clearcoatRoughness: 0.07,
+    emissive: source.emissive, emissiveMap: source.emissiveMap,
   })
   material.onBeforeCompile = shader => {
     shader.uniforms.uPaint = { value: color }
@@ -156,12 +158,14 @@ function liveryMaterial(source: THREE.MeshStandardMaterial, color: THREE.Color, 
           diffuseColor.rgb = mix(diffuseColor.rgb, uPaint * min(1.0, high * 1.6), shell);
           paintMask = max(paintMask, shell);
         }`)
+    // 네온 선처럼 빛나는 그림은 차체 색으로 빛난다. 검은색을 골라도 꺼져 보이지 않게 조금은 남긴다.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= max(uPaint, vec3(0.08)) * 2.6;')
     // 천으로 된 옷은 도장처럼 반짝이면 안 된다.
     if (gloss) shader.fragmentShader = shader.fragmentShader
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.4), paintMask);')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 0.12 + 0.88 * paintMask;')
   }
-  material.customProgramCacheKey = () => (gloss ? 'livery-v2' : 'livery-cloth-v2')
+  material.customProgramCacheKey = () => (gloss ? 'livery-v3' : 'livery-cloth-v3')
   return material
 }
 
@@ -173,26 +177,34 @@ function loadManifest(): Promise<unknown> {
   return manifestPromise
 }
 
-/** 네 대가 같은 드라이버를 나눠 쓰므로 한 번 받으면 계속 둔다. */
-function loadDriver(): Promise<THREE.Group | null> {
-  driverPromise ??= loadManifest()
-    .then(async manifest => {
-      const filename = driverFile(manifest)
-      return filename ? (await modelLoader.loadAsync(assetUrl(`models/${filename}`))).scene : null
-    })
-    .catch(error => {
-      console.error('[CarModel] driver GLB load failed; keeping the built-in driver.', error)
-      return null
-    })
-  return driverPromise
+/** 여러 대가 같은 드라이버를 나눠 쓰므로 한 번 받으면 계속 둔다. */
+function loadDriver(driver: DriverId): Promise<THREE.Group | null> {
+  let model = driverPromises.get(driver)
+  if (!model) {
+    model = loadManifest()
+      .then(async manifest => {
+        const filename = driverFile(manifest, driver)
+        return filename ? (await modelLoader.loadAsync(assetUrl(`models/${filename}`))).scene : null
+      })
+      .catch(error => {
+        console.error(`[CarModel] ${driver} driver GLB load failed; keeping the built-in driver.`, error)
+        return null
+      })
+    driverPromises.set(driver, model)
+  }
+  return model
 }
 
-function driverMaterial(scene: THREE.Group, color: THREE.Color): THREE.Material | null {
-  let material: THREE.Material | null = null
-  scene.traverse(object => {
-    if (object instanceof THREE.Mesh && object.material instanceof THREE.MeshStandardMaterial) material = liveryMaterial(object.material, color, DRIVER_PAINT, false)
+/** 복제한 드라이버에 이 차의 색으로 물드는 재질을 입힌다. 옷은 천으로, 헬멧처럼 뼈에 매달린 부품은 도장으로 다룬다. */
+function paintDriver(model: THREE.Object3D, color: THREE.Color): THREE.Material[] {
+  const materials: THREE.Material[] = []
+  model.traverse(object => {
+    if (!(object instanceof THREE.Mesh) || !(object.material instanceof THREE.MeshStandardMaterial)) return
+    const material = liveryMaterial(object.material, color, DRIVER_PAINT, !(object instanceof THREE.SkinnedMesh))
+    object.material = material
+    materials.push(material)
   })
-  return material
+  return materials
 }
 
 function loadExternalModel(vehicle: VehicleId): Promise<ExternalModelAsset | null> {
@@ -263,6 +275,7 @@ export class CarView {
   private readonly alternate = new THREE.Group()
   private readonly spec: VehicleModelSpec
   private rider: Rider | null = null
+  private riderMaterials: THREE.Material[] = []
   private readonly grips = [new THREE.Vector3(), new THREE.Vector3()] as [THREE.Vector3, THREE.Vector3]
   private readonly steeringTurn = new THREE.Quaternion()
   private readonly steeringAxis = new THREE.Vector3()
@@ -330,7 +343,9 @@ export class CarView {
   /** 차체와 드라이버 모델이 모두 붙으면 끝난다. 파일이 없으면 코드로 만든 차로 끝난다. */
   readonly ready: Promise<unknown>
 
-  constructor(color: string, vehicleId: VehicleId = 'kart', number = 1) {
+  constructor(color: string, vehicleId: VehicleId = 'kart', number = 1, private driverId: DriverId = DEFAULT_DRIVER_ID) {
+    // 오토바이와 사륜이 아니면 모델이 오기 전에 상자형 차체를 보여 준다.
+    const boxy = vehicleId !== 'bike' && vehicleId !== 'atv'
     this.vehicleId = vehicleId
     this.spec = VEHICLE_MODELS[vehicleId]
     this.paintHex = color
@@ -380,7 +395,7 @@ export class CarView {
     const kartWheel = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 8, 18), DARK)
     kartWheel.position.set(0, 1.28, 0.72)
     this.shell.add(kartWheel)
-    if (vehicleId === 'kart' || vehicleId === 'car') for (const x of [-0.56, 0.56]) this.addExhaust(this.shell, x, 0.34, -2.13)
+    if (boxy) for (const x of [-0.56, 0.56]) this.addExhaust(this.shell, x, 0.34, -2.13)
 
     // Rear wing.
     this.shell.add(box(0.07, 0.32, 0.12, 0.62, 1.12, -1.96, DARK))
@@ -440,7 +455,6 @@ export class CarView {
     if (vehicleId === 'atv') {
       this.buildAtv(body)
     }
-    const boxy = vehicleId === 'kart' || vehicleId === 'car'
     this.shell.visible = boxy
     this.alternate.visible = !boxy
     let driver: Promise<void> | undefined
@@ -453,10 +467,26 @@ export class CarView {
   }
 
   private async attachDriver(rider: Rider): Promise<void> {
-    const scene = await loadDriver()
-    const material = scene && driverMaterial(scene, this.paintColor)
-    if (!scene || !material || this.disposed) return
-    if (!rider.useModel(cloneSkinned(scene), material)) console.warn('[CarModel] driver GLB has no usable skeleton; keeping the built-in driver.')
+    const driver = this.driverId
+    const scene = await loadDriver(driver)
+    // 받는 사이에 차를 치웠거나 다른 드라이버로 바꿨으면 버린다.
+    if (!scene || this.disposed || driver !== this.driverId) return
+    const model = cloneSkinned(scene)
+    const materials = paintDriver(model, this.paintColor)
+    if (!rider.useModel(model)) {
+      for (const material of materials) material.dispose()
+      console.warn('[CarModel] driver GLB has no usable skeleton; keeping the built-in driver.')
+      return
+    }
+    for (const material of this.riderMaterials) material.dispose()
+    this.riderMaterials = materials
+  }
+
+  /** 드라이버만 바꾼다. 새 모델이 올 때까지는 앞의 드라이버가 그대로 앉아 있다. */
+  setDriver(driver: DriverId): void {
+    if (driver === this.driverId) return
+    this.driverId = driver
+    if (this.rider) void this.attachDriver(this.rider)
   }
 
   private async attachExternalModel(): Promise<void> {

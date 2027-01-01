@@ -16,6 +16,7 @@ import { DEFAULT_TRACK } from './game/track'
 import { getTimeAttackTrack, ONLINE_COURSES, TIME_ATTACK_TRACKS } from './game/tracks'
 import { readBestSplits, readBestTotal, recordBestSplits, recordBestTotal } from './game/timeAttackRecord'
 import { readGhost, recordGhost, type Ghost } from './game/ghost'
+import { readDriverPreference, writeDriverPreference, type DriverId } from './game/drivers'
 import { readPaints, writePaints, type VehiclePaints } from './game/paint'
 import { readVehiclePreference, writeVehiclePreference, type VehicleId } from './game/vehicles'
 
@@ -37,6 +38,7 @@ async function boot(): Promise<void> {
   const input = new Input()
   const audio = new Audio()
   let selectedVehicle = readVehiclePreference()
+  let selectedDriver = readDriverPreference()
   let paints: VehiclePaints = readPaints()
   const paintTimers = new Map<VehicleId, number>()
   const account = new AccountClient()
@@ -211,6 +213,12 @@ async function boot(): Promise<void> {
     game?.setVehicle(id)
     ui.setVehicle(id)
   }
+  const applyDriver = (id: DriverId) => {
+    selectedDriver = id
+    writeDriverPreference(id)
+    game?.setDriver(id)
+    ui.setDriver(id)
+  }
   const applyPaints = (next: VehiclePaints) => {
     paints = next
     writePaints(next)
@@ -290,6 +298,7 @@ async function boot(): Promise<void> {
     if (!account.state.user) return
     applyPaints(account.state.user.paints)
     applyVehicle(account.state.user.selectedVehicle)
+    applyDriver(account.state.user.selectedDriver)
   }
   const afterAuth = (error: AccountError | null) => {
     if (!error) {
@@ -307,12 +316,16 @@ async function boot(): Promise<void> {
 
   const ui = new Ui(i18n, save, audio, input, {
     play,
-    ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle, paint: paints[selectedVehicle] ?? null })),
+    ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle, paint: paints[selectedVehicle] ?? null, driver: selectedDriver })),
     course: id => connection.send(JSON.stringify({ type: 'room:course', marker: BUILD, room, course: id })),
     startRace: () => connection.send(JSON.stringify({ type: 'room:start', marker: BUILD, room })),
     vehicle: id => {
       applyVehicle(id)
       saveGarage(() => account.selectVehicle(id))
+    },
+    driver: id => {
+      applyDriver(id)
+      saveGarage(() => account.selectDriver(id))
     },
     paint: (id, color) => {
       const { [id]: _, ...rest } = paints
@@ -323,7 +336,7 @@ async function boot(): Promise<void> {
         saveGarage(() => account.paintVehicle(id, paints[id] ?? null))
       }, PAINT_SAVE_DELAY_MS))
     },
-    signup: form => account.signup(form, selectedVehicle, paints).then(afterAuth),
+    signup: form => account.signup(form, selectedVehicle, paints, selectedDriver).then(afterAuth),
     login: (username, password) => account.login(username, password).then(afterAuth),
     logout: () => {
       cancelPaintSaves()
@@ -411,7 +424,7 @@ async function boot(): Promise<void> {
       applySettings(save.data)
       if (qualityChanged) game?.setQuality(save.data.quality)
     },
-  }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints)
+  }, TIME_ATTACK_TRACKS, ONLINE_COURSES, selectedVehicle, paints, selectedDriver)
   ui.show('boot')
   ui.setRoom(room)
   applySettings(save.data)
@@ -520,7 +533,7 @@ async function boot(): Promise<void> {
       audio.setPaused(active && ui.screen !== 'hud' && !(ui.screen === 'replay' && replay?.playing))
       if (replay) ui.updateReplay(replay)
       connection.poll(frameSeconds)
-      if (ui.garageVehicle) garage.render(ui.garageVehicle, paints[ui.garageVehicle], frameSeconds, save.data.reducedMotion)
+      if (ui.garageVehicle) garage.render(ui.garageVehicle, selectedDriver, paints[ui.garageVehicle], frameSeconds, save.data.reducedMotion)
       else {
         garage.close()
         g.render(frameSeconds, alpha)

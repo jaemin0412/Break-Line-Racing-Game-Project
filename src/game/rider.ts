@@ -211,8 +211,8 @@ export class Rider {
     this.pose({ steer: 0, lean: 0, pitch: 0, tuck: 0 }, null)
   }
 
-  /** 코드로 만든 몸을 GLB 드라이버로 바꾼다. `model`은 이 드라이버만 쓰는 복제본이어야 한다. 뼈가 모자라면 그대로 둔다. */
-  useModel(model: THREE.Object3D, material: THREE.Material): boolean {
+  /** 코드로 만든 몸이나 앞의 드라이버를 GLB 드라이버로 바꾼다. `model`은 이 드라이버만 쓰는 복제본이어야 한다. 뼈가 모자라면 그대로 둔다. */
+  useModel(model: THREE.Object3D): boolean {
     const bone = (name: string) => model.getObjectByName(name)
     let skin: THREE.SkinnedMesh | null = null
     model.traverse(object => { if (object instanceof THREE.SkinnedMesh) skin = object })
@@ -225,12 +225,15 @@ export class Rider {
     const legs = limbs(['thigh', 'shin', 'boot'])
     if (!skin || !pelvis || !chest || !head || arms.includes(null) || legs.includes(null)) return false
     const mesh = skin as THREE.SkinnedMesh
-    mesh.material = material
-    mesh.castShadow = true
-    mesh.receiveShadow = true
+    model.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return
+      object.castShadow = true
+      object.receiveShadow = true
+      SHARED.add(object.geometry)
+    })
     // 경계가 T자 자세 기준이라 화면 밖 판정에 쓸 수 없다.
     mesh.frustumCulled = false
-    SHARED.add(mesh.geometry)
+    this.skeleton?.skin.skeleton.dispose()
     this.group.clear()
     this.group.add(model)
     // 뼈의 크기가 모델(키 1)을 차체 좌표로 키운다.

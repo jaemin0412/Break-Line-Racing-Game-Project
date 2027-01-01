@@ -848,7 +848,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .garage-info .vehicle-stat i { height: 7px; }
 .garage-hint { position: absolute; left: 0; right: 0; bottom: calc(122px + var(--safe-b)); margin: 0; color: rgba(225,236,244,.55); font-size: 12px; text-align: center; }
 .garage-dock { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: stretch; justify-content: center; gap: 18px; padding: 20px calc(24px + var(--safe-r)) calc(24px + var(--safe-b)) calc(24px + var(--safe-l)); background: linear-gradient(0deg, rgba(4,9,14,.88), transparent); }
-.garage-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 148px)); gap: 10px; }
+.garage-cards { display: grid; grid-template-columns: repeat(var(--count, 4), minmax(0, 148px)); gap: 10px; }
 .garage-card { display: grid; align-content: center; gap: 5px; min-height: 72px; padding: 10px 14px; border: 1px solid rgba(226,239,248,.16); border-radius: 12px; background: rgba(14,24,34,.84); color: #edf4f9; text-align: left; cursor: pointer; outline: none; transition: border-color .15s, background .15s; }
 .garage-card b { font: 700 16px/1.2 var(--body); }
 .garage-card small { color: rgba(225,236,244,.6); font: 500 12px/1.2 var(--body); }
@@ -856,6 +856,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .garage-card:hover, .garage-card:focus-visible { border-color: rgba(217,255,99,.6); }
 .garage-card[aria-pressed='true'] { border-color: var(--gold); background: rgba(48,62,26,.86); box-shadow: inset 0 0 0 1px var(--gold); }
 .garage-actions { display: flex; gap: 10px; }
+.garage-actions .btn { white-space: nowrap; }
 .garage-actions .btn-primary { min-width: 150px; }
 
 .toast { position: absolute; z-index: 30; top: calc(70px + var(--safe-t)); left: 50%; max-width: min(520px, calc(100vw - 32px)); padding: 12px 20px; border: 1px solid rgba(217,255,99,.45); border-radius: 11px; background: rgba(8,15,22,.94); font: 700 14px/1.45 var(--body); text-align: center; word-break: keep-all; opacity: 0; visibility: hidden; transform: translate(-50%, -8px); transition: opacity .2s, transform .2s, visibility .2s; }
@@ -872,7 +873,8 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .garage-head { top: calc(16px + var(--safe-t)); left: calc(18px + var(--safe-l)); right: calc(64px + var(--safe-r)); }
   .garage-head h2 { font-size: 28px; }
   .garage-dock { flex-direction: column; gap: 10px; padding-top: 12px; }
-  .garage-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  /* 차종이 많아 한 줄로 두고 옆으로 민다. */
+  .garage-cards { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(104px, 1fr); gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; }
   .garage-card { min-height: 56px; padding: 8px; }
   .garage-card b { font-size: 13px; }
   .garage-card small { font-size: 11px; }
@@ -882,6 +884,9 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 @media (max-height: 520px) {
   .account-modal { gap: 8px; padding: 14px 22px; }
   .garage-description { display: none; }
+  .garage-dock { flex-direction: row; gap: 10px; padding-bottom: calc(14px + var(--safe-b)); }
+  .garage-dock .garage-cards { flex: 1; }
+  .garage-dock .garage-actions .btn { flex: none; min-width: 0; padding: 8px 14px; font-size: 13px; }
 }
 @media (max-width: 720px), (max-height: 520px) {
   .account-bar { top: calc(14px + var(--safe-t)); right: calc(58px + var(--safe-r)); height: 38px; }
@@ -901,6 +906,13 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .account-field[data-field='password'] input { padding-right: 76px; }
 .account-reveal { position: absolute; top: 21px; right: 1px; height: 44px; padding: 0 14px; border: 0; border-radius: 9px; background: none; color: rgba(234,243,250,.72); font: 700 12px/1 var(--body); cursor: pointer; }
 .account-reveal:is(:hover, :focus-visible) { color: var(--gold); outline: none; }
+.garage-driver { margin-top: 20px; }
+.garage-driver h4 { margin: 0 0 10px; font: 700 13px/1.2 var(--body); color: rgba(234,243,250,.8); }
+.driver-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.driver-card { min-height: 36px; padding: 6px 10px; border: 1px solid rgba(226,239,248,.2); border-radius: 9px; background: rgba(226,239,248,.06); color: #edf4f9; font: 600 13px/1.2 var(--body); cursor: pointer; }
+.driver-card:is(:hover, :focus-visible) { border-color: rgba(217,255,99,.6); }
+.driver-card[aria-pressed='true'] { border-color: var(--gold); background: rgba(48,62,26,.86); box-shadow: inset 0 0 0 1px var(--gold); }
+.driver-note { margin: 8px 0 0; color: rgba(225,236,244,.62); font: 500 12px/1.45 var(--body); }
 .garage-paint { margin-top: 20px; }
 .garage-paint h4 { margin: 0 0 10px; font: 700 13px/1.2 var(--body); color: rgba(234,243,250,.8); }
 .paint-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; }
@@ -914,13 +926,17 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .paint-note { margin: 10px 0 0; color: rgba(225,236,244,.62); font: 500 12px/1.45 var(--body); word-break: keep-all; }
 @media (max-width: 900px) {
   .garage-paint { margin-top: 12px; }
+  .driver-cards { grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .driver-card { padding: 6px 2px; font-size: 12px; }
+  .garage-driver { margin-top: 12px; }
+  .garage-driver h4 { margin-bottom: 7px; }
   .garage-paint h4 { margin-bottom: 7px; }
   .paint-note { display: none; }
 }
 @media (max-height: 520px) { .garage-info { top: calc(64px + var(--safe-t)); } .garage-info .vehicle-stats, .garage-head p { display: none; } }
 /* 세로 화면에서는 차를 가리지 않게 차량 정보를 아래로 내린다. */
 @media (max-width: 600px) and (min-height: 521px) {
-  .garage-info { top: auto; bottom: calc(184px + var(--safe-b)); right: calc(18px + var(--safe-r)); width: auto; }
+  .garage-info { top: auto; bottom: calc(146px + var(--safe-b)); right: calc(18px + var(--safe-r)); width: auto; }
   .garage-info .garage-description { display: none; }
   .garage-info .garage-name { margin-bottom: 12px; }
   .garage-info .vehicle-stats { grid-template-columns: 1fr 1fr; }

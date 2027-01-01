@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import rules from '../shared/rules.json'
 import { BUILD, decode, generateRoom, MAX_MESSAGE_BYTES, parseEnvelope, sanitizeRoom, validRoom, type Pose, type RoomState, type Welcome } from '../src/net/protocol'
 
 const ROOM = 'ABC123'
@@ -50,9 +51,10 @@ describe('v3 room lifecycle', () => {
       const message = baseWelcome()
       return decode(JSON.stringify({ ...message, rules: { ...message.rules, vehicles } }), ROOM, 0)
     }
-    expect(withVehicles({ kart: tuning, bike: tuning, atv: tuning, car: tuning })).not.toBeNull()
+    const all = Object.fromEntries(Object.keys(rules.vehicles).map(id => [id, tuning]))
+    expect(withVehicles(all)).not.toBeNull()
     expect(withVehicles({ kart: tuning, bike: tuning })).toBeNull()
-    expect(withVehicles({ kart: tuning, bike: { ...tuning, maxSpeed: 9 }, atv: tuning, car: tuning })).toBeNull()
+    expect(withVehicles({ ...all, bike: { ...tuning, maxSpeed: 9 } })).toBeNull()
   })
 
   it('validates room readiness and drops stale state sequence numbers', () => {
@@ -67,6 +69,10 @@ describe('v3 room lifecycle', () => {
     expect((painted('#2376ff') as RoomState).seats.p1.paint).toBe('#2376ff')
     expect(painted(null)).not.toBeNull()
     expect(painted('red')).toBeNull()
+    const driven = (driver: unknown) => decode(room({ seats: { ...seats(), p1: { ...seats().p1, driver } } }), ROOM, 0)
+    expect((driven('robot') as RoomState).seats.p1.driver).toBe('robot')
+    expect(driven(undefined)).not.toBeNull()
+    expect(driven('<b>')).toBeNull()
   })
   it('닉네임과 최고 랩, 코스 변경 메시지를 검사한다', () => {
     const named = (name: unknown) => decode(room({ seats: { ...seats(), p1: { ...seats().p1, name, best_lap_ms: 41_200 } } }), ROOM, 0) as RoomState | null

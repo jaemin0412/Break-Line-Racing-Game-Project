@@ -11,6 +11,7 @@ import { readBestTotal } from '../game/timeAttackRecord'
 import type { AiLevel } from '../game/aiLevels'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, type VehicleId } from '../game/vehicles'
+import type { DriverId } from '../game/drivers'
 import type { VehiclePaints } from '../game/paint'
 import { NO_SERVICE, type AccountState, type Leaderboard, type ServiceInfo } from '../net/account'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
@@ -50,6 +51,7 @@ export type UiActions = AccountActions & MemberActions & {
   vehicle(id: VehicleId): void
   /** 차체 색 변경. null이면 기본색. */
   paint(id: VehicleId, color: string | null): void
+  driver(id: DriverId): void
   /** Open or close the in-match menu. The race keeps running on the server either way. */
   menu(open: boolean): void
   leave(): void
@@ -195,6 +197,7 @@ export class Ui {
     private readonly courses: readonly { id: string; name: string }[],
     initialVehicleId: VehicleId,
     initialPaints: VehiclePaints,
+    initialDriver: DriverId,
   ) {
     this.root = document.getElementById('ui')!
     this.selectedVehicleId = initialVehicleId
@@ -202,7 +205,7 @@ export class Ui {
     try { savedTrack = localStorage.getItem('brakeline.timeAttackTrack') } catch {}
     this.selectedTrackId = tracks.some(track => track.id === savedTrack) ? savedTrack! : tracks[0].id
     this.root.innerHTML = this.template()
-    this.garage = new GaragePanel(this.root, i18n, initialVehicleId, initialPaints)
+    this.garage = new GaragePanel(this.root, i18n, initialVehicleId, initialPaints, initialDriver)
     this.account = new AccountPanel(this.root, i18n, actions, () => {
       this.back()
       if (this.emailPending) this.openMember()
@@ -218,7 +221,7 @@ export class Ui {
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
-      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle, .garage-card, .paint-swatch, .course-card')) this.audio.play('ui')
+      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle, .garage-card, .driver-card, .paint-swatch, .course-card')) this.audio.play('ui')
     })
     window.addEventListener('keydown', e => this.onKey(e))
     i18n.onChange(() => this.translate())
@@ -282,6 +285,10 @@ export class Ui {
     this.selectedVehicleId = id
     this.garage.setSelected(id)
     this.renderVehicle()
+  }
+
+  setDriver(driver: DriverId): void {
+    this.garage.setDriver(driver)
   }
 
   setPaints(paints: VehiclePaints): void {
@@ -786,7 +793,7 @@ export class Ui {
   // ─── events ─────────────────────────────────────────────────────────────
 
   private onClick(e: MouseEvent): void {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], [data-garage-vehicle], [data-paint], [data-course], .toggle, .seg button')
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], [data-garage-vehicle], [data-driver], [data-paint], [data-course], .toggle, .seg button')
     if (!target) return
     this.audio.unlock()
     if (target.matches('.toggle')) {
@@ -806,6 +813,11 @@ export class Ui {
     }
     if (target.dataset.garageVehicle) {
       this.garage.show(target.dataset.garageVehicle as VehicleId)
+      this.audio.play('ui')
+      return
+    }
+    if (target.dataset.driver) {
+      this.actions.driver(target.dataset.driver)
       this.audio.play('ui')
       return
     }
@@ -1011,12 +1023,12 @@ export class Ui {
     }
   }
 
-  /** 좌우 입력. 색 줄에 있으면 색 사이를, 아니면 차량을 옮긴다. */
+  /** 좌우 입력. 색이나 드라이버 줄에 있으면 그 안에서, 아니면 차량을 옮긴다. */
   private garageSide(direction: 1 | -1): void {
     const active = document.activeElement as HTMLElement | null
-    if (active?.matches('.paint-swatch')) {
-      const swatches = this.qa('.paint-swatch')
-      swatches[(swatches.indexOf(active) + direction + swatches.length) % swatches.length].focus()
+    for (const group of ['.paint-swatch', '.driver-card']) if (active?.matches(group)) {
+      const items = this.qa(group)
+      items[(items.indexOf(active) + direction + items.length) % items.length].focus()
       return
     }
     this.garage.cycle(direction)
@@ -1085,7 +1097,7 @@ export class Ui {
     // Buttons inside one segmented control count as a single row.
     const rows: HTMLElement[][] = []
     for (const el of items) {
-      const seg = el.parentElement?.matches('.seg, .paint-swatches, .course-cards') ? el.parentElement : null
+      const seg = el.parentElement?.matches('.seg, .driver-cards, .paint-swatches, .course-cards') ? el.parentElement : null
       const last = rows[rows.length - 1]
       if (seg && last && last[0].parentElement === seg) last.push(el)
       else rows.push([el])

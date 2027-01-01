@@ -1,7 +1,9 @@
 import rulesJson from '../../shared/rules.json'
 import type { I18n } from '../engine/i18n'
+import { DRIVERS, type DriverId } from '../game/drivers'
 import { PAINT_PRESETS, type VehiclePaints } from '../game/paint'
 import { SEAT_COLORS } from '../game/carView'
+import { VEHICLE_MODELS } from '../game/vehicleModels'
 import { VEHICLES, vehicleStats, type VehicleId, type VehicleStat } from '../game/vehicles'
 
 export const VEHICLE_STATS: readonly VehicleStat[] = ['speed', 'accel', 'grip', 'drift']
@@ -22,7 +24,7 @@ export const GARAGE_TEMPLATE = /* html */ `
   <header class="garage-head"><h2 data-i18n="garage.title"></h2><p class="garage-owner"></p></header>
   <p class="garage-hint" data-i18n="garage.hint"></p>
   <div class="garage-dock">
-    <div class="garage-cards" role="group" data-i18n-label="garage.title">
+    <div class="garage-cards" style="--count:${VEHICLES.length}" role="group" data-i18n-label="garage.title">
       ${VEHICLES.map(vehicle => `<button class="garage-card" type="button" data-garage-vehicle="${vehicle.id}" aria-pressed="false"><b data-i18n="${vehicle.label}"></b><small></small></button>`).join('')}
     </div>
     <nav class="garage-actions">
@@ -34,6 +36,13 @@ export const GARAGE_TEMPLATE = /* html */ `
     <h3 class="garage-name" aria-live="polite"></h3>
     <p class="garage-description"></p>
     ${statBars()}
+    <div class="garage-driver">
+      <h4 data-i18n="driver.title"></h4>
+      <div class="driver-cards" role="group" data-i18n-label="driver.title">
+        ${DRIVERS.map(id => `<button data-nav class="driver-card" type="button" data-driver="${id}" aria-pressed="false" data-i18n="driver.${id}"></button>`).join('')}
+      </div>
+      <p class="driver-note" data-i18n="driver.hidden"></p>
+    </div>
     <div class="garage-paint">
       <h4 data-i18n="paint.title"></h4>
       <div class="paint-swatches" role="group" data-i18n-label="paint.title">
@@ -53,7 +62,7 @@ export class GaragePanel {
   private owned: readonly VehicleId[] = VEHICLES.map(vehicle => vehicle.id)
   private nickname: string | null = null
 
-  constructor(private readonly root: HTMLElement, private readonly i18n: I18n, initial: VehicleId, private paints: VehiclePaints) {
+  constructor(private readonly root: HTMLElement, private readonly i18n: I18n, initial: VehicleId, private paints: VehiclePaints, private driver: DriverId) {
     this.selected = this.preview = initial
   }
 
@@ -70,6 +79,11 @@ export class GaragePanel {
   setOwner(nickname: string | null, owned?: readonly VehicleId[]): void {
     this.nickname = nickname
     this.owned = owned ?? VEHICLES.map(vehicle => vehicle.id)
+    this.render()
+  }
+
+  setDriver(driver: DriverId): void {
+    this.driver = driver
     this.render()
   }
 
@@ -102,6 +116,13 @@ export class GaragePanel {
       card.querySelector('small')!.textContent = t(id === this.selected ? 'garage.inUse' : this.owned.includes(id) ? 'garage.owned' : 'garage.locked')
       card.classList.toggle('is-selected', id === this.selected)
     }
+    // 좁은 화면에서는 차량 목록이 옆으로 밀리므로 고른 차가 보이게 한다.
+    const cards = screen.querySelector<HTMLElement>('.garage-cards')!
+    const shown = cards.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (shown && cards.scrollWidth > cards.clientWidth) cards.scrollLeft = shown.offsetLeft - cards.offsetLeft - (cards.clientWidth - shown.offsetWidth) / 2
+    for (const card of screen.querySelectorAll<HTMLElement>('.driver-card')) card.setAttribute('aria-pressed', String(card.dataset.driver === this.driver))
+    // 지붕이 있는 차는 드라이버가 보이지 않는다고 알려 준다.
+    screen.querySelector<HTMLElement>('.driver-note')!.hidden = VEHICLE_MODELS[this.preview].rider !== null
     const color = this.paints[this.preview] ?? ''
     for (const swatch of screen.querySelectorAll<HTMLElement>('.paint-swatch')) swatch.setAttribute('aria-pressed', String(swatch.dataset.paint === color))
     const preset = PAINT_PRESETS.find(item => item.color === color)

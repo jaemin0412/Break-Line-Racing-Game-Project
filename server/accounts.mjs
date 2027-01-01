@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { RECORD_COURSES, RECORD_VERSION, verifyRun } from './verifyRun.mjs';
 
 const LIMITS = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8'));
+export const DRIVER_IDS = JSON.parse(readFileSync(new URL('../shared/drivers.json', import.meta.url), 'utf8'));
 const NAME_TICKET_MS = 30_000;
 const COOKIE = 'brakeline_session';
 const SESSION_DAYS = 30;
@@ -155,6 +156,7 @@ export class Accounts {
       'POST /api/records': this.submitRun,
       'PUT /api/garage/vehicle': this.selectVehicle,
       'PUT /api/garage/paint': this.paintVehicle,
+      'PUT /api/garage/driver': this.selectDriver,
     };
     setInterval(() => { this.limiter.sweep(); void this.deleteExpired(); }, 60 * 60_000).unref();
   }
@@ -206,6 +208,7 @@ export class Accounts {
     const { username, nickname, password, email } = readSignup(body);
     this.limiter.take(`signup:${this.address(request)}`, MAX_SIGNUPS_PER_ADDRESS);
     const vehicle = this.starters.includes(body.vehicle) ? body.vehicle : this.starters[0];
+    const driver = DRIVER_IDS.includes(body.driver) ? body.driver : DRIVER_IDS[0];
     const paints = Object.fromEntries(this.starters.filter(id => isPaint(body.paints?.[id])).map(id => [id, body.paints[id]]));
     const hash = await hashPassword(password);
     const token = randomBytes(32).toString('base64url');
@@ -213,8 +216,8 @@ export class Accounts {
     try {
       await this.transaction(pool, async connection => {
         const [{ insertId }] = await connection.execute(
-          'INSERT INTO users (username, nickname, password_hash, selected_vehicle, privacy_version, privacy_confirmed_at, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())',
-          [username, nickname, hash, vehicle, LIMITS.privacyVersion]);
+          'INSERT INTO users (username, nickname, password_hash, selected_vehicle, selected_driver, privacy_version, privacy_confirmed_at, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())',
+          [username, nickname, hash, vehicle, driver, LIMITS.privacyVersion]);
         userId = insertId;
         await this.grant(connection, userId, this.starters, paints);
         await this.openSession(connection, userId, token);
@@ -266,6 +269,15 @@ export class Accounts {
     if (typeof body.vehicle !== 'string' || !user.vehicles.includes(body.vehicle)) throw new ApiError(403, 'vehicle_not_owned');
     await pool.execute('UPDATE users SET selected_vehicle = ? WHERE username = ?', [body.vehicle, user.username]);
     return { user: { ...user, selectedVehicle: body.vehicle } };
+  }
+
+  /** 드라이버는 모두에게 열려 있어 보유 목록 없이 고른 것만 저장한다. */
+  async selectDriver({ pool, request, body }) {
+    const user = await this.currentUser(pool, request);
+    if (!user) throw new ApiError(401, 'login_required');
+    if (!DRIVER_IDS.includes(body.driver)) throw new ApiError(400, 'invalid_request');
+    await pool.execute('UPDATE users SET selected_driver = ? WHERE username = ?', [body.driver, user.username]);
+    return { user: { ...user, selectedDriver: body.driver } };
   }
 
   /**
@@ -544,7 +556,7 @@ export class Accounts {
 
   async userByToken(pool, token) {
     const [[row]] = await pool.execute(
-      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
+      "SELECT u.id, u.username, u.nickname, u.email, u.selected_vehicle, u.selected_driver, c.email AS pending_email FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN email_codes c ON c.user_id = u.id AND c.purpose = 'verify' AND c.expires_at > UTC_TIMESTAMP() WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()",
       [sha256(token)]);
     if (!row) return null;
     const [owned] = await pool.execute('SELECT vehicle_id, paint_color FROM user_vehicles WHERE user_id = ?', [row.id]);
@@ -553,7 +565,7 @@ export class Accounts {
     // 가입한 뒤에 기본 차량이 늘어나면 기존 회원에게도 준다.
     const missing = this.starters.filter(id => !vehicles.includes(id));
     if (missing.length) await this.grant(pool, row.id, missing);
-    return { username: row.username, nickname: row.nickname, email: row.email, pendingEmail: row.pending_email, selectedVehicle: row.selected_vehicle, vehicles: [...vehicles, ...missing], paints };
+    return { username: row.username, nickname: row.nickname, email: row.email, pendingEmail: row.pending_email, selectedVehicle: row.selected_vehicle, selectedDriver: row.selected_driver, vehicles: [...vehicles, ...missing], paints };
   }
 
   async grant(connection, userId, vehicles, paints = {}) {
