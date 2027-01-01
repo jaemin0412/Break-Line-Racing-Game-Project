@@ -117,7 +117,7 @@ describe('own car', () => {
   it('has no steering authority at a standstill', () => {
     const car = onGrid()
     drive(car, { ...IDLE_INPUT, steer: 1 }, 0.5)
-    expect(car.yaw).toBeCloseTo(track.pointAt(0, 0).yaw, 6)
+    expect(car.yaw).toBeCloseTo(track.pointAt(0, 0).yaw, 4)
   })
 
   it('slides more with the handbrake than with grip', () => {

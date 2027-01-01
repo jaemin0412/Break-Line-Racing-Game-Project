@@ -20,7 +20,7 @@ export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: round ended. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
 
-export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[]; shortcuts?: TrackShortcutData[] }
+export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[]; /** 본선 점프대의 끝(출발선에서부터의 거리, m). */ jumps?: number[]; shortcuts?: TrackShortcutData[] }
 export type CarRules = {
   accel: number
   brake: number
@@ -214,7 +214,7 @@ export function parseEnvelope(text: string): Raw | null {
 
 function validTrack(raw: unknown): raw is TrackRules {
   if (!isObject(raw)) return false
-  const { id, name, width, laps, checkpoints, points, heights, shortcuts } = raw
+  const { id, name, width, laps, checkpoints, points, heights, jumps, shortcuts } = raw
   if (typeof id !== 'string' || id.length < 1 || id.length > 32) return false
   if (typeof name !== 'string' || name.length < 1 || name.length > 48) return false
   if (!within(width, 60) || width < 4) return false
@@ -223,7 +223,9 @@ function validTrack(raw: unknown): raw is TrackRules {
   if (!Array.isArray(points) || points.length < 8 || points.length > MAX_TRACK_POINTS) return false
   const validPoints = points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
   const validHeights = heights === undefined || (Array.isArray(heights) && heights.length === points.length && heights.every(height => within(height, 80) && height >= 0))
-  return validPoints && validHeights && (shortcuts === undefined || (Array.isArray(shortcuts) && shortcuts.length <= 6 && shortcuts.every(route => validShortcut(route, checkpoints, width))))
+  // 출발선에 걸친 점프대는 `Track`이 받아들이지 않는다.
+  const validJumps = jumps === undefined || (Array.isArray(jumps) && jumps.length <= 8 && jumps.every(s => isNumber(s) && s >= 30 && s <= 20_000))
+  return validPoints && validHeights && validJumps && (shortcuts === undefined || (Array.isArray(shortcuts) && shortcuts.length <= 6 && shortcuts.every(route => validShortcut(route, checkpoints, width))))
 }
 
 /** `Track`이 받아들이지 않는 지름길이면 게임이 멈추므로 여기서 거른다. */

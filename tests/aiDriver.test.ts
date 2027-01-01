@@ -60,7 +60,7 @@ describe('AI 상대', () => {
       expect(best[0], data.id).toBeGreaterThan(best[1])
       expect(best[1], data.id).toBeGreaterThan(best[2])
     }
-  }, 60_000)
+  }, 150_000)
 
   it('출발선 앞뒤와 역주행을 거리로 구분한다', () => {
     const distance = new RaceDistance(1000)

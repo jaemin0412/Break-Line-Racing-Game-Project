@@ -1,4 +1,5 @@
 import type { CarRules } from '../net/protocol'
+import { Airtime } from './airtime'
 import { GUARDRAIL_OFFSET, type Track, type TrackNearest, type TrackShortcut } from './track'
 
 /** A car pose on the track plane. Yaw 0 points toward +Z. */
@@ -83,6 +84,10 @@ const JUMP_MIN_SPEED = 28
 const FALL_GRAVITY = 26
 /** 틈의 바닥에 떨어지고 나서 복귀할 때까지의 시간(초). */
 const FALL_REST = 0.4
+/** 본선 점프대에서 떠 있는 동안 차 머리를 돌릴 수 있는 빠르기(rad/s). 나아가는 방향은 내려앉아야 바뀐다. */
+const AIR_TURN = 0.5
+/** 오르막과 내리막에서 속도가 줄고 느는 정도(m/s²). 언덕이 느껴지게 실제 중력보다 크게 둔다. */
+const SLOPE_GRAVITY = 15
 /** 앞차 뒤에 바짝 붙었을 때 더해지는 가속(m/s²)과 최고 속도 배율. */
 const DRAFT_ACCEL = 6
 const DRAFT_CAP = 0.06
@@ -155,6 +160,9 @@ export class OwnCar implements Motion {
   /** 틈으로 떨어진 깊이(m). 그릴 때 길 높이에서 뺀다. */
   drop = 0
   private dropSpeed = 0
+  /** 본선 점프대에서 떠오른 높이. */
+  readonly air = new Airtime()
+  private previousAir = 0
   private grounded = 0
   /** 틈에 떨어져 복귀를 기다린다. 게임이 R 키와 같은 복귀를 부른다. */
   fallen = false
@@ -169,6 +177,7 @@ export class OwnCar implements Motion {
     this.previous.x = this.x
     this.previous.z = this.z
     this.previous.yaw = this.yaw
+    this.previousAir = this.air.height
   }
 
   /** 직전 스텝과 현재 스텝 사이의 화면용 자세. alpha 1이 현재 스텝이다. */
@@ -177,7 +186,18 @@ export class OwnCar implements Motion {
     return { x: x + (this.x - x) * alpha, z: z + (this.z - z) * alpha, yaw: yaw + (this.yaw - yaw) * alpha }
   }
 
+  /** 화면에 그릴 때 노면에서 떠 있는 높이. */
+  airAt(alpha: number): number {
+    return this.previousAir + (this.air.height - this.previousAir) * alpha
+  }
+
+  /** 떠 있는 동안 차체가 기운 경사. */
+  get pitch(): number {
+    return this.air.rise / Math.max(10, this.forward)
+  }
+
   place(x: number, z: number, yaw: number): void {
+    this.air.reset()
     Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, redriftSeconds: 0, lastDrift: { side: 0, strength: 0, left: 0 }, carriedStrength: 0, handbrakeWasHeld: false, cutSeconds: 0, instant: { seconds: 0, left: 0 }, throttleHeld: true, sinceThrottlePress: Infinity, boostWasHeld: false,
       tap: { left: 0, strength: 0 }, steerHeld: 0, driftSeconds: 0, settleSeconds: 0, technique: { id: 'tap', left: 0 }, flight: null, drop: 0, dropSpeed: 0, grounded: 0, fallen: false, landed: false, sinceBoost: Infinity })
     this.capture()
@@ -226,6 +246,8 @@ export class OwnCar implements Motion {
     const gap = track.gapAt(here)
     if (gap) return this.fly(dt, input, track, rules, here, gap, preferredPathId)
     if (this.flight) Object.assign(this, { landed: this.flight === 'clear', flight: null, drop: 0, dropSpeed: 0, grounded: 0 })
+    if (this.air.update(track, here, this.vx * here.tx + this.vz * here.tz, dt)) this.landed = true
+    if (this.air.flying) return this.glide(dt, input, track, rules, preferredPathId)
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
     let vf = this.vx * sin + this.vz * cos
@@ -246,7 +268,7 @@ export class OwnCar implements Motion {
       vf = Math.abs(vf) <= drop ? 0 : vf - Math.sign(vf) * drop
     }
     // Gravity opposes climbs and assists descents; online/default tracks remain flat.
-    vf -= here.grade * 9.81 * dt
+    vf -= here.grade * SLOPE_GRAVITY * dt
     // Drift turn, grip loss and charge all scale continuously with how firmly the brake is held.
     const wasDrifting = this.drifting
     const handbrakeStrength = input.handbrake ? Math.max(0, Math.min(1, input.handbrakeStrength)) : 0
@@ -409,16 +431,37 @@ export class OwnCar implements Motion {
     return tap.strength
   }
 
-  /** 점프 지름길의 틈 위. 부스터를 켠 차는 그대로 날아가고, 아니면 바닥으로 떨어져 복귀를 기다린다. */
-  private fly(dt: number, input: CarInput, track: Track, rules: CarRules, here: TrackNearest, route: TrackShortcut, preferredPathId?: string): number {
-    const along = this.vx * here.tx + this.vz * here.tz
-    this.flight ??= this.sinceBoost <= JUMP_BOOST_GRACE && along >= JUMP_MIN_SPEED ? 'clear' : 'fall'
+  /** 본선 점프대에서 떠 있는 동안. 바퀴가 땅에 닿지 않아 속도는 그대로고, 머리만 조금 돌릴 수 있다. */
+  private glide(dt: number, input: CarInput, track: Track, rules: CarRules, preferredPathId?: string): number {
+    this.float(dt, input)
+    this.yaw -= input.steer * AIR_TURN * dt
+    return this.coast(dt, track, rules, preferredPathId)
+  }
+
+  /** 땅에 닿지 않는 동안 드리프트를 끝내고 부스터 시간만 흘려 보낸다. */
+  private float(dt: number, input: CarInput): void {
     if (this.drifting) this.addCharge(this.driftCharge)
     Object.assign(this, { drifting: false, driftStrength: 0, driftCharge: 0, handbrakeWasHeld: input.handbrake, boostWasHeld: input.boost, steerHeld: intentOf(input) })
     this.boostRemaining = Math.max(0, this.boostRemaining - dt)
     this.turboRemaining = Math.max(0, this.turboRemaining - dt)
     this.yaw += this.yawVelocity * dt
     this.yawVelocity *= Math.exp(-dt * 8)
+  }
+
+  private coast(dt: number, track: Track, rules: CarRules, preferredPathId?: string): number {
+    this.forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw)
+    this.lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw)
+    this.x += this.vx * dt
+    this.z += this.vz * dt
+    this.distance += Math.hypot(this.vx, this.vz) * dt
+    return this.collide(track, rules, preferredPathId)
+  }
+
+  /** 점프 지름길의 틈 위. 부스터를 켠 차는 그대로 날아가고, 아니면 바닥으로 떨어져 복귀를 기다린다. */
+  private fly(dt: number, input: CarInput, track: Track, rules: CarRules, here: TrackNearest, route: TrackShortcut, preferredPathId?: string): number {
+    const along = this.vx * here.tx + this.vz * here.tz
+    this.flight ??= this.sinceBoost <= JUMP_BOOST_GRACE && along >= JUMP_MIN_SPEED ? 'clear' : 'fall'
+    this.float(dt, input)
     if (this.flight === 'fall') {
       const floor = route.samples[here.index].lift ?? 0
       this.dropSpeed += FALL_GRAVITY * dt
@@ -434,12 +477,7 @@ export class OwnCar implements Motion {
       const { takeoffS, landS } = route.jump!
       if ((along > 0 && here.pathS > landS - 1.8) || (along < 0 && here.pathS < takeoffS + 1.8)) this.vx = this.vz = 0
     }
-    this.forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw)
-    this.lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw)
-    this.x += this.vx * dt
-    this.z += this.vz * dt
-    this.distance += Math.hypot(this.vx, this.vz) * dt
-    return this.collide(track, rules, preferredPathId)
+    return this.coast(dt, track, rules, preferredPathId)
   }
 
   /** 가속 키를 다시 누르면 순간 부스터가 나간다. */

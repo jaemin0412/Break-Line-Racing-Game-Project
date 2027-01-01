@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { animateNeonCity, neonCity } from './neonCity'
 import { CornerMap } from './cornerPreview'
-import { GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
+import { MAIN_JUMP_DROP, MAIN_JUMP_RAMP, GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
 import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import text from '../i18n/ko.json'
@@ -511,17 +511,14 @@ function branchRoad(track: Track, samples: readonly TrackSample[], from: readonl
   return geometry
 }
 
-/** 점프대와 착지대의 옆면, 그리고 틈을 마주 보는 경고 무늬의 앞면. */
-function jumpRamps(library: SurfaceLibrary, { samples, jump }: TrackShortcut, reach: number): THREE.Mesh[] {
+/** 땅에서 솟은 길의 옆면. `solid`인 곳만 막는다. */
+function rampSides(library: SurfaceLibrary, samples: readonly TrackSample[], reach: number, solid: (from: TrackSample, to: TrackSample) => boolean): THREE.Mesh {
   const positions: number[] = []
   const uvs: number[] = []
   const indices: number[] = []
-  const foot = (sample: TrackSample) => sample.y - (sample.lift ?? 0) - 1.2
-  const { takeoffS, landS } = jump!
-  const solid = (sample: TrackSample) => (sample.lift ?? 0) > 0 && (sample.s <= takeoffS || sample.s >= landS)
   for (const side of [-1, 1]) for (let i = 0; i < samples.length - 1; i += 1) {
     const pair = [samples[i], samples[i + 1]]
-    if (!pair.every(solid) || (pair[0].s <= takeoffS && pair[1].s >= landS)) continue
+    if (!solid(pair[0], pair[1])) continue
     const start = positions.length / 3
     for (const sample of pair) for (const y of [sample.y + 0.02, foot(sample)]) {
       positions.push(sample.x + sample.rx * side * reach, y, sample.z + sample.rz * side * reach)
@@ -537,6 +534,28 @@ function jumpRamps(library: SurfaceLibrary, { samples, jump }: TrackShortcut, re
   const concrete = new THREE.MeshStandardMaterial({ map: library.load('concrete-color#kerb', '#5a5a53', true), color: '#8d949b', roughness: 0.9, side: THREE.DoubleSide })
   const sides = new THREE.Mesh(geometry, concrete)
   sides.castShadow = sides.receiveShadow = true
+  return sides
+}
+
+/** 솟은 길의 옆면과 앞면이 닿는 땅속 높이. */
+const foot = (sample: TrackSample) => sample.y - (sample.lift ?? 0) - 1.2
+
+/** 본선 점프대. 옆면을 막고, 떠오르는 끝에 경고 무늬를 칠한다. */
+function mainJumpRamp(library: SurfaceLibrary, track: Track, lipS: number): THREE.Mesh[] {
+  const ramp = track.samples.filter(sample => sample.s > lipS - MAIN_JUMP_RAMP - 2 && sample.s < lipS + MAIN_JUMP_DROP + 2)
+  const lip = ramp.filter(sample => sample.s > lipS - 3.2 && sample.s <= lipS)
+  const stripes = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -3 })
+  stripes.map!.repeat.set(track.width / 5, 1)
+  const paint = new THREE.Mesh(strip(track, { samples: lip, closed: false, from: -track.halfWidth, to: track.halfWidth, yFrom: 0.045, yTo: 0.045, uvLength: 3 }), stripes)
+  paint.receiveShadow = true
+  return [rampSides(library, ramp, track.halfWidth + 4.15, () => true), paint]
+}
+
+/** 점프대와 착지대의 옆면, 그리고 틈을 마주 보는 경고 무늬의 앞면. */
+function jumpRamps(library: SurfaceLibrary, { samples, jump }: TrackShortcut, reach: number): THREE.Mesh[] {
+  const { takeoffS, landS } = jump!
+  const solid = (sample: TrackSample) => (sample.lift ?? 0) > 0 && (sample.s <= takeoffS || sample.s >= landS)
+  const sides = rampSides(library, samples, reach, (from, to) => solid(from) && solid(to) && !(from.s <= takeoffS && to.s >= landS))
   const stripes = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.7, side: THREE.DoubleSide })
   const lip = samples.filter(sample => sample.s <= takeoffS).at(-1)!
   const edge = samples.find(sample => sample.s >= landS)!
@@ -664,6 +683,11 @@ export class World {
     )
     road.receiveShadow = true
     this.scene.add(road)
+
+    for (const { lipS } of track.jumps) {
+      this.scene.add(...mainJumpRamp(this.library, track, lipS))
+      this.scene.add(this.guideArrows(track.samples.filter(sample => sample.s > lipS - MAIN_JUMP_RAMP - 16 && sample.s < lipS - 3), track.width, 8, '#ff7a2f'))
+    }
 
     // White edge lines just inside the kerbs.
     const lineMaterial = new THREE.MeshStandardMaterial({ color: '#e9edf5', roughness: 0.6 })

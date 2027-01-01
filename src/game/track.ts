@@ -14,6 +14,8 @@ export type TrackData = {
   points: [number, number][]
   /** Optional elevation at each control point, in metres; omitted profiles are flat. */
   heights?: number[]
+  /** 본선 점프대의 끝. 출발선에서부터의 거리(m). */
+  jumps?: number[]
   /** Optional offline route branches joining forward checkpoints on the main circuit. */
   shortcuts?: TrackShortcutData[]
 }
@@ -78,11 +80,14 @@ export type TrackSample = {
   s: number
   /** 지름길은 본선에서 갈라지고 합쳐지는 곳이 좁다. 그 지점의 도로 반폭. */
   half?: number
-  /** 지름길 다리가 이 지점에서 더 솟은 높이. */
+  /** 지름길 다리나 점프대가 이 지점에서 더 솟은 높이. */
   lift?: number
 }
 
 export type TrackShortcut = TrackShortcutData & { samples: TrackSample[]; length: number; width: number; joinSide: -1 | 1; joinOffset: number; fromS: number; toS: number; clearFrom: number; clearTo: number; /** 점프대 끝과 착지대 시작. */ jump: { takeoffS: number; landS: number } | null }
+
+/** 본선 점프대의 끝과 그곳의 높이, 경사. */
+export type TrackJump = { lipS: number; y: number; grade: number }
 
 export const DEFAULT_TRACK = trackJson as unknown as TrackData
 
@@ -102,6 +107,11 @@ const LEVEL_GAP = 1.5
 const SURFACE_BLEND = 5
 /** 본선과 지름길의 경계에서 경로가 매 프레임 바뀌지 않게 지금 경로에 주는 여유. */
 const PATH_HYSTERESIS = 0.5
+
+/** 본선 점프대의 높이, 오르막 길이, 떠오른 뒤 노면이 내려가는 길이(m). 낮고 완만해서 느린 차는 그냥 타고 넘는다. */
+const MAIN_JUMP_RISE = 2.6
+export const MAIN_JUMP_RAMP = 24
+export const MAIN_JUMP_DROP = 16
 
 const smoothstep = (value: number): number => {
   const t = Math.max(0, Math.min(1, value))
@@ -258,6 +268,7 @@ export class Track {
   readonly length: number
   readonly samples: TrackSample[]
   readonly checkpointPoints: TrackPoint[]
+  readonly jumps: readonly TrackJump[]
   readonly shortcuts: TrackShortcut[]
 
   constructor(readonly data: TrackData) {
@@ -327,6 +338,7 @@ export class Track {
       samples[i].grade = (next.y - prev.y) / (2 * step)
     }
     this.samples = samples
+    this.jumps = (data.jumps ?? []).map(lipS => this.buildJump(data.id, lipS))
     this.checkpointPoints = []
     for (let i = 0; i < this.checkpoints; i += 1) {
       const point = this.pointAt((i / this.checkpoints) * this.length, 0)
@@ -467,6 +479,23 @@ export class Track {
     if (!route?.jump || near.pathS >= route.jump.landS) return { x: near.cx, z: near.cz, tx: near.tx, tz: near.tz, pathId: near.pathId }
     const { x, z, yaw } = this.pointAt(route.fromS - JUMP_RETRY, 0)
     return { x, z, tx: Math.sin(yaw), tz: Math.cos(yaw), pathId: this.id }
+  }
+
+  /** 본선에 점프대를 솟게 한다. 출발선에 걸치면 안 된다. */
+  private buildJump(id: string, lipS: number): TrackJump {
+    if (!Number.isFinite(lipS) || lipS < MAIN_JUMP_RAMP + 2 || lipS > this.length - MAIN_JUMP_DROP - 2) throw new Error(`Invalid jump at ${lipS} on track ${id}`)
+    for (const sample of this.samples) {
+      const climb = (sample.s - lipS) / MAIN_JUMP_RAMP + 1
+      if (climb <= 0 || sample.s >= lipS + MAIN_JUMP_DROP) continue
+      const lift = MAIN_JUMP_RISE * (climb > 1 ? 1 - smoothstep((sample.s - lipS) / MAIN_JUMP_DROP) : 1.25 * (climb < 0.4 ? climb * climb / 0.8 : climb - 0.2))
+      const slope = climb > 1 ? 0 : MAIN_JUMP_RISE * 1.25 * Math.min(1, climb / 0.4) / MAIN_JUMP_RAMP
+      const t = (sample.s - lipS) / MAIN_JUMP_DROP
+      sample.lift = lift
+      sample.y += lift
+      sample.grade += climb > 1 ? -MAIN_JUMP_RISE * 6 * t * (1 - t) / MAIN_JUMP_DROP : slope
+    }
+    const lip = this.samples.filter(sample => sample.s <= lipS).at(-1)!
+    return { lipS, y: lip.y, grade: lip.grade }
   }
 
   private buildShortcut(shortcut: TrackShortcutData): TrackShortcut {
