@@ -585,20 +585,27 @@ export class Ui {
     this.q<HTMLElement>('.hud-best').dataset.split = splitVisible ? (this.splitDelta < 0 ? 'ahead' : 'behind') : ''
     this.updateCorner(view.corner)
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
-    this.q<HTMLElement>('.hud-drift').dataset.state = driftState
     const stage = driftStage(view.driftStrength)
-    this.q<HTMLElement>('.hud-drift').dataset.depth = view.drifting ? String(stage) : ''
-    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? `hud.drifting.${stage}` : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
-    this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${view.drifting ? view.driftCharge : view.boostCharge})`
-    this.set('boost-count', `${view.boostSlots}/${MAX_BOOST_SLOTS}`)
+    // 지금 드리프트로 모으는 양까지 더해, 놓으면 얼마나 차는지 미리 보여 준다.
+    const packsFull = view.boostSlots >= MAX_BOOST_SLOTS
+    const pending = packsFull ? 1 : Math.min(1, view.boostCharge + view.driftCharge)
+    const packReady = view.drifting && !packsFull && pending >= 1
+    const boostPanel = this.q<HTMLElement>('.hud-boost')
+    boostPanel.dataset.state = packReady ? 'full' : driftState
+    boostPanel.dataset.depth = view.drifting ? String(stage) : ''
+    const boostKey = this.input.method === 'gamepad' ? 'RB' : 'Ctrl'
+    this.set('drift-label', view.boosting ? t('hud.boost') : packReady ? t('hud.boost.release') : view.drifting ? t(`hud.drifting.${stage}`)
+      : view.boostSlots > 0 ? this.input.method === 'touch' ? t('hud.boost.ready.touch') : t('hud.boost.ready', { key: boostKey }) : t(view.boostCharge > 0 ? 'hud.boost.charging' : 'hud.drift'))
+    this.q<HTMLElement>('.boost-pending').style.transform = `scaleX(${pending})`
+    this.q<HTMLElement>('.boost-stored').style.transform = `scaleX(${packsFull ? 1 : view.boostCharge})`
     const touchBoost = this.q<HTMLElement>('.touch-boost')
     touchBoost.dataset.state = driftState
     touchBoost.style.setProperty('--charge', String(view.boostSlots >= MAX_BOOST_SLOTS ? 1 : view.boostCharge))
     this.set('touch-slots', String(view.boostSlots))
-    this.q<HTMLElement>('.boost-slots').setAttribute('aria-label', t('hud.boost.slots', { count: view.boostSlots, max: MAX_BOOST_SLOTS }))
-    this.qa<HTMLElement>('.boost-slot').forEach((slot, index) => {
-      const fill = index < view.boostSlots ? 1 : index === view.boostSlots ? view.boostCharge : 0
-      slot.querySelector<HTMLElement>('i')!.style.transform = `scaleX(${fill})`
+    this.q<HTMLElement>('.boost-packs').setAttribute('aria-label', t('hud.boost.slots', { count: view.boostSlots, max: MAX_BOOST_SLOTS }))
+    this.qa<HTMLElement>('.boost-pack').forEach((pack, index) => {
+      const filled = String(index < view.boostSlots)
+      if (pack.dataset.filled !== filled) pack.dataset.filled = filled
     })
     this.updateStandings(view, name)
     this.set('speed', String(Math.round(view.speed)))
@@ -1388,6 +1395,7 @@ ${REPLAY_TEMPLATE}
   <div class="hud-debug" aria-live="polite"></div>
   <div class="hud-intro"><small data-i18n="course.intro"></small><b data-slot="intro-name"></b><span><em data-slot="intro-stars"></em><i data-slot="intro-facts"></i></span><p data-slot="intro-skip"></p></div>
   ${TOUCH_TEMPLATE}
+  <div class="hud-dash">
   <div class="hud-speed" data-speed-zone="cyan">
     <svg class="speed-arc" viewBox="6 34 88 48" aria-hidden="true">
       <defs><linearGradient id="speedArcGradient" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#00f0ff"/><stop offset="52%" stop-color="#ffd84a"/><stop offset="100%" stop-color="#ff365f"/></linearGradient></defs>
@@ -1397,9 +1405,12 @@ ${REPLAY_TEMPLATE}
     <div class="speed-reading"><b data-slot="speed">0</b><span class="gear-badge"><small>G</small><b data-slot="gear">1</b></span></div>
     <span data-i18n="hud.speed"></span><div class="speed-bar"><i class="speed-fill"></i></div>
   </div>
-  <div class="hud-drift" data-state="idle"><b data-slot="drift-label"></b><div class="boost-slots" aria-label="">
-    ${Array.from({ length: MAX_BOOST_SLOTS }, () => '<span class="boost-slot"><i></i></span>').join('')}<b data-slot="boost-count">0/3</b>
-  </div><i><span class="drift-fill"></span></i></div>
+  <div class="hud-boost" data-state="idle">
+    <b data-slot="drift-label"></b>
+    <div class="boost-gauge"><i class="boost-pending"></i><i class="boost-stored"></i></div>
+    <div class="boost-packs" role="img">${Array.from({ length: MAX_BOOST_SLOTS }, () => '<span class="boost-pack" data-filled="false"><span>N<sub>2</sub>O</span></span>').join('')}</div>
+  </div>
+  </div>
   <div class="hud-banner"><b data-slot="banner"></b><span data-slot="banner-sub"></span></div>
   <div class="hud-wrong-way" role="status" aria-live="assertive" aria-hidden="true"><b data-i18n="status.wrongWay"></b></div>
   <div class="hud-arcade-pop"><span data-slot="arcade-pop"></span></div>
