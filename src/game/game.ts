@@ -16,6 +16,7 @@ import { LaunchBoostTiming } from './launchBoostTiming'
 import { angleDelta, RemoteCar } from './remoteCar'
 import { SteeringRamp } from './steering'
 import { WrongWayDetector } from './wrongWay'
+import { updateOrder } from './standings'
 import { DEFAULT_TRACK, Track, type TrackData, type TrackShortcut } from './track'
 import { checkpointsForShortcut, ProgressReconciler } from './progression'
 import { timeAttackMaxSpeed, type TimeAttackTrack } from './tracks'
@@ -184,6 +185,7 @@ export class Game {
   private readonly rivalContactAt = new Map<string, number>()
   private ownDistance = new RaceDistance(1)
   private aiState: RoomState | null = null
+  private raceOrder: Seat[] = []
   private readonly recorder = new GhostRecorder()
   private ghost: GhostCar | null = null
   private readonly confetti = new Confetti()
@@ -356,6 +358,7 @@ export class Game {
   get boostCharge(): number { return this.own.boostCharge }
   get boostSlots(): number { return this.own.boostSlots }
   get drifting(): boolean { return this.own.drifting }
+  get driftStrength(): number { return this.own.driftStrength }
   get boosting(): boolean { return this.own.boostRemaining > 0 }
   get wrongWay(): boolean { return this.wrongWayDetector.active }
   get gear(): number { return this.gearbox.gear }
@@ -506,6 +509,7 @@ export class Game {
     this.ghost?.dispose()
     this.ghost = null
     this.rivals = []
+    this.raceOrder = []
     this.rivalContactAt.clear()
     this.aiState = null
     this.recorder.reset()
@@ -526,16 +530,17 @@ export class Game {
       vehicle, paint: null, name: null, best_lap_ms: ends.length > 0 ? bestLap(ends) : 0,
     })
     const own = { seat: 'p1' as Seat, total: this.ownDistance.total, finishMs: this.timeAttackFinished ? this.finalTime : 0 }
-    const order = [own, ...this.rivals.map(({ seat, driver }) => ({ seat, total: driver.distance.total, finishMs: driver.finishMs }))]
-      .sort((a, b) => (a.finishMs || Infinity) - (b.finishMs || Infinity) || b.total - a.total)
-    const place = (id: Seat) => order.findIndex(item => item.seat === id) + 1
+    const entries = new Map([own, ...this.rivals.map(({ seat, driver }) => ({ seat, total: driver.distance.total, finishMs: driver.finishMs }))].map(entry => [entry.seat, entry]))
+    this.raceOrder = updateOrder(this.raceOrder, entries)
+    const place = (id: Seat) => this.raceOrder.indexOf(id) + 1
+    const leader = entries.get(this.raceOrder[0])!
     const seats = {} as Record<Seat, SeatState>
     seats.p1 = seat(this.localVehicle, own.finishMs, this.lapEnds, Math.min(laps, this.progress.lap + 1), place('p1'))
     for (const { seat: id, driver } of this.rivals) seats[id] = seat(driver.vehicle, driver.finishMs, driver.lapEnds, Math.min(laps, driver.laps + 1), place(id))
     this.aiState = {
       type: 'room', marker: '', room: '', seq: 0, round: 0, phase: this.timeAttackCountdownMs > 0 ? 'countdown' : this.timeAttackFinished ? 'finished' : 'live',
       phase_ends_in_ms: 0, race_elapsed_ms: this.timeAttackElapsedMs, host: null, course: this.track.id, max_players: 4, seats,
-      winner: order[0].finishMs > 0 ? order[0].seat : '', event: { seq: 0, kind: '', seat: '' },
+      winner: leader.finishMs > 0 ? leader.seat : '', event: { seq: 0, kind: '', seat: '' },
     }
   }
 
@@ -952,7 +957,7 @@ export class Game {
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
       const shot = this.cinematicShot({ x: focus.x, y: focusY, z: focus.z, yaw: focus.yaw }, frameSeconds)
       if (shot) this.cam.place(shot)
-      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
+      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftStrength, this.role !== 'spectator' && this.own.boostRemaining > 0)
       if (this.role !== 'spectator' && !this.reducedMotion) boostView = this.own.boostRemaining > 0 ? 1 : Math.max(0, (this.speedRatio() - 0.8) / 0.2) * 0.3
       this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath, shot === null)
       if (this.intro) this.world.updateSun(this.cam.camera.position.x, this.cam.camera.position.z)

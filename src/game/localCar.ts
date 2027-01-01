@@ -10,8 +10,13 @@ export const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake
 /** Longest step the own car takes at once, so a resumed tab does not jump. */
 const MAX_STEP = 0.05
 const MAX_SUBSTEP = 1 / 120
-const DRIFT_CHARGE_RATE = 3.5
-const MIN_DRIFT_RELEASE_CHARGE = 0.15
+/** 가장 깊은 드리프트에서 1초에 차는 게이지. 얕으면 세기의 1.5제곱만큼 줄어든다. */
+const DRIFT_CHARGE_RATE = 2
+/** 차 머리가 나아가는 방향에서 꺾이는 최대 각도(라디안). 살짝 누르면 앞, 끝까지 누르면 뒤 값이다. */
+const DRIFT_ANGLE = [0.18, 0.84] as const
+/** 최대 각도를 넘으면 이 폭 안에서 회전이 멎어, 오래 눌러도 차가 돌아 버리지 않는다. */
+const DRIFT_ANGLE_FADE = 0.15
+const MIN_DRIFT_RELEASE_CHARGE = 0.08
 export const MAX_BOOST_SLOTS = 3
 const BOOST_DURATION = 2
 export const LAUNCH_BOOST_DURATION = 3
@@ -129,7 +134,7 @@ export class OwnCar implements Motion {
     this.drifting = handbrakeStrength > 0.04 && Math.abs(input.steer) > 0.12 && Math.abs(vf) > 7
     this.driftStrength = this.drifting ? handbrakeStrength : 0
     if (this.drifting) {
-      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength)
+      this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
     } else {
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
         if (this.boostSlots < MAX_BOOST_SLOTS) {
@@ -168,7 +173,12 @@ export class OwnCar implements Motion {
     const speed = Math.abs(vf)
     // Full steering above 9 m/s, gentler at top speed so high-speed corners need braking.
     const authority = Math.min(1, speed / 9) * (1 - 0.34 * Math.min(1, speed / rules.maxSpeed))
-    const turn = rules.turnRate * (this.drifting ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
+    let turn = rules.turnRate * (this.drifting ? 1 + (rules.driftTurn - 1) * this.driftStrength : 1)
+    if (this.drifting && vf > 0) {
+      const angle = Math.atan2(vr, vf) * Math.sign(input.steer)
+      const limit = DRIFT_ANGLE[0] + (DRIFT_ANGLE[1] - DRIFT_ANGLE[0]) * this.driftStrength
+      turn *= Math.max(0, Math.min(1, 1 - (angle - limit) / DRIFT_ANGLE_FADE))
+    }
     // With local +Z forward, a Three.js camera behind the car sees positive world-X on screen-left.
     // Keep positive input as the player's screen-right intent by turning yaw in the opposite sign.
     this.yaw -= input.steer * turn * authority * (vf < -0.2 ? -1 : 1) * dt

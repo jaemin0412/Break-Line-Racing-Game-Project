@@ -27,11 +27,10 @@ const PAD_BRAKE = 6
 const PAD_THROTTLE = 7
 const TRIGGER_DEAD_ZONE = 0.04
 const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 4], boost: [5], reset: [3], pause: [9], guide: [8], fullscreen: [], confirm: [0], back: [1] }
-const DRIFT_RAMP_MS = 400
-const smoothstep = (value: number): number => {
-  const t = Math.max(0, Math.min(1, value))
-  return t * t * (3 - 2 * t)
-}
+/** 누르자마자 걸리는 드리프트 세기와, 가장 세질 때까지 눌러야 하는 시간. */
+const DRIFT_TAP_STRENGTH = 0.25
+const DRIFT_RAMP_MS = 950
+const driftPressure = (heldMs: number): number => DRIFT_TAP_STRENGTH + (1 - DRIFT_TAP_STRENGTH) * Math.max(0, Math.min(1, heldMs / DRIFT_RAMP_MS))
 
 export class Input {
   /** Movement intent in [-1, 1]: x = steer right, y = throttle forward / brake back. */
@@ -108,7 +107,7 @@ export class Input {
     let y = (k(MOVE_KEYS.up) ? 1 : 0) - (k(MOVE_KEYS.down) ? 1 : 0)
     const handbrakeKey = k(KEY_BINDINGS.handbrake)
     const heldMilliseconds = this.driftKeyStartedAt === null ? 0 : Math.max(0, this.now() - this.driftKeyStartedAt)
-    const keyboardDriftStrength = handbrakeKey ? smoothstep(heldMilliseconds / DRIFT_RAMP_MS) : 0
+    const keyboardDriftStrength = handbrakeKey ? driftPressure(heldMilliseconds) : 0
     let gamepadDriftStrength = 0
     this.held_.clear()
     for (const [action, codes] of Object.entries(KEY_BINDINGS) as [Action, string[]][]) {
@@ -147,7 +146,7 @@ export class Input {
       this.padPrev = now
       if (!now.has('handbrake')) this.driftPadStartedAt = null
       else this.driftPadStartedAt ??= this.now()
-      gamepadDriftStrength = this.driftPadStartedAt === null ? 0 : smoothstep((this.now() - this.driftPadStartedAt) / DRIFT_RAMP_MS)
+      gamepadDriftStrength = this.driftPadStartedAt === null ? 0 : driftPressure(this.now() - this.driftPadStartedAt)
     }
     let touchDriftStrength = 0
     if (this.method === 'touch') {
@@ -158,7 +157,7 @@ export class Input {
       if (touch.boost) this.held_.add('boost')
       if (touch.drift) this.held_.add('handbrake')
       this.driftTouchStartedAt = touch.drift ? this.driftTouchStartedAt ?? this.now() : null
-      if (this.driftTouchStartedAt !== null) touchDriftStrength = smoothstep((this.now() - this.driftTouchStartedAt) / DRIFT_RAMP_MS)
+      if (this.driftTouchStartedAt !== null) touchDriftStrength = driftPressure(this.now() - this.driftTouchStartedAt)
     }
     this.handbrakeStrength = Math.max(keyboardDriftStrength, gamepadDriftStrength, touchDriftStrength)
     // 가속과 조향은 서로 다른 조작이므로 함께 눌러도 줄이지 않는다.

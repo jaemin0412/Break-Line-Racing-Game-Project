@@ -31,6 +31,8 @@ const MAX_SPECTATORS = 8;
 const GRID_OFFSETS = [-16, -22, -28, -34];
 const GRID_LANES = [3.6, -3.6, 7.2, -7.2];
 const CHECKPOINT_REACH = 14;
+// 나란히 달릴 때 순위가 깜빡이지 않도록, 이만큼(m) 앞서야 추월로 본다.
+const OVERTAKE_MARGIN = 0.6;
 const TRACK_MARGIN = 10;
 const MAX_LATENCY_MS = 1000;
 // pose가 이만큼 끊긴 차는 스냅샷에서 뺀다. 계속 실으면 클라이언트의 stale 판정이 동작하지 않는다.
@@ -112,7 +114,7 @@ function sendText(ws, text) {
   if (ws.readyState === WebSocket.OPEN) ws.send(text);
 }
 const send = (ws, payload) => sendText(ws, JSON.stringify(payload));
-const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
+const emptySeat = () => ({ token: '', name: null, bestLapMs: 0, socket: null, disconnectedAt: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, finished: false, place: 0, timeMs: 0, lapAt: 0, poseSeq: 0, pose: null, poseAt: 0 });
 const emptyCars = () => Object.fromEntries(SEATS.map(seat => [seat, null]));
 const poseFields = pose => ({ x: pose.x, z: pose.z, vx: pose.vx, vz: pose.vz, yaw: pose.yaw, steer: pose.steer, throttle: pose.throttle, brake: pose.brake, drifting: pose.drifting, boosting: pose.boosting, vehicle: pose.vehicle });
 
@@ -135,6 +137,7 @@ class Room {
     this.firstFinishAt = 0;
     this.impactId = 0;
     this.pairImpactAt = new Map();
+    this.order = [];
     this.seats = Object.fromEntries(SEATS.map(seat => [seat, emptySeat()]));
     this.observers = new Set();
   }
@@ -190,7 +193,7 @@ class Room {
   }
   /** 빈 좌석을 새 토큰과 함께 배정한다. */
   occupy(ws, seat) {
-    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, pose: null });
+    Object.assign(this.seats[seat], { token: token(), name: null, bestLapMs: 0, ready: false, vehicle: 'kart', paint: null, driver: DRIVER_IDS[0], playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, finished: false, place: 0, timeMs: 0, pose: null });
     this.attach(ws, seat);
   }
   /** 대기실에 빈 좌석이 있으면 먼저 온 관전자부터 앉힌다. 스스로 나간 사람은 제외한다. */
@@ -304,13 +307,16 @@ class Room {
     if (Math.abs(steer) > 1 || throttle < 0 || throttle > 1 || brake < 0 || brake > 1) return;
     if (Math.hypot(vx, vz) > this.course.car.maxSpeed * 1.6 || Math.abs(yaw) > 20) return;
     if (!Number.isSafeInteger(lap) || lap < 0 || lap > this.course.track.laps + 1 || !Number.isSafeInteger(cp) || cp < 0 || cp >= CHECKPOINT_COUNT) return;
-    if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS || distanceToCenter(this.course, x, z) > this.course.track.width / 2 + TRACK_MARGIN) return;
+    const near = nearestCenter(this.course, x, z);
+    if (!Number.isSafeInteger(lat) || lat < 0 || lat > MAX_LATENCY_MS || near.distance > this.course.track.width / 2 + TRACK_MARGIN) return;
     // The selected vehicle is frozen by room:ready for the entire countdown and race.
     state.poseSeq = message.seq;
     state.pose = { seq: message.seq, x, z, vx, vz, yaw, lat, steer, throttle, brake, drifting, boosting, vehicle: state.vehicle };
     state.poseAt = Date.now();
     this.lastActivity = state.poseAt;
     this.progress(seat, state, lap, cp, x, z);
+    state.travelled = this.travelled(state, near.s);
+    this.updateOrder();
   }
   contact(seat, message) {
     if (message.marker !== MARKER || message.room !== this.code || message.round !== this.round || !SEATS.includes(message.target) || message.target === seat) return;
@@ -401,10 +407,12 @@ class Room {
     this.firstFinishAt = 0;
     this.raceStartedAt = 0;
     this.pairImpactAt.clear();
-    for (const seat of SEATS) {
+    for (const [index, seat] of SEATS.entries()) {
       const state = this.seats[seat];
-      Object.assign(state, { playing: state.ready && this.connected(seat), lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
+      Object.assign(state, { playing: state.ready && this.connected(seat), lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: GRID_OFFSETS[index], finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
     }
+    this.order = [];
+    this.updateOrder();
     this.setPhase('countdown', COUNTDOWN_MS, now);
     this.emit('');
   }
@@ -416,7 +424,7 @@ class Room {
     const allFinished = active.every(seat => this.seats[seat].finished);
     const timedOut = (this.firstFinishAt > 0 && now - this.firstFinishAt > this.course.raceTimeoutMs) || now - this.raceStartedAt > RACE_LIMIT_MS;
     if (!allFinished && !timedOut) return;
-    const rest = active.filter(seat => !this.seats[seat].finished).sort((a, b) => this.seats[b].lap - this.seats[a].lap || this.seats[b].cp - this.seats[a].cp);
+    const rest = active.filter(seat => !this.seats[seat].finished).sort((a, b) => this.rankOf(a) - this.rankOf(b));
     for (const seat of rest) {
       this.finishCount += 1;
       Object.assign(this.seats[seat], { place: this.finishCount, finished: true, timeMs: 0 });
@@ -431,7 +439,7 @@ class Room {
     this.winner = '';
     this.firstFinishAt = 0;
     this.finishCount = 0;
-    for (const seat of SEATS) Object.assign(this.seats[seat], { ready: false, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
+    for (const seat of SEATS) Object.assign(this.seats[seat], { ready: false, playing: false, lap: 0, cp: CHECKPOINT_COUNT - 1, travelled: 0, finished: false, place: 0, timeMs: 0, lapAt: 0, bestLapMs: 0, pose: null, poseAt: 0 });
     this.emit('');
   }
   tick(now) {
@@ -487,21 +495,36 @@ class Room {
     }
     return { type: 'snapshot', marker: MARKER, room: this.code, frame: this.frame, round: this.round, server_time_ms: now, cars };
   }
+  /** 출발선에서 달린 거리(m). 인정된 체크포인트부터 재므로 체크포인트를 건너뛰어 앞설 수 없다. */
+  travelled(state, s) {
+    const { length } = this.course.sampled;
+    const spacing = length / CHECKPOINT_COUNT;
+    const offset = ((s - state.cp * spacing + length * 1.5) % length) - length / 2;
+    return ((state.lap - 1) * CHECKPOINT_COUNT + state.cp) * spacing + Math.max(-CHECKPOINT_REACH, Math.min(spacing + CHECKPOINT_REACH, offset));
+  }
+  /** 직전 순서에서 시작해 앞지른 차만 자리를 바꾼다. 클라이언트 `src/game/standings.ts`와 같은 규칙이다. */
+  updateOrder() {
+    const order = [...this.order, ...SEATS.filter(seat => !this.order.includes(seat))].filter(seat => this.seats[seat].playing);
+    const passes = (behind, ahead) => {
+      if (behind.finished || ahead.finished) return behind.finished && (!ahead.finished || behind.place < ahead.place);
+      return behind.travelled > ahead.travelled + OVERTAKE_MARGIN;
+    };
+    for (let i = 1; i < order.length; i += 1) for (let j = i; j > 0 && passes(this.seats[order[j]], this.seats[order[j - 1]]); j -= 1) [order[j - 1], order[j]] = [order[j], order[j - 1]];
+    this.order = order;
+  }
   rankOf(seat) {
-    const active = SEATS.filter(value => this.seats[value].playing);
-    active.sort((a, b) => {
-      const aa = this.seats[a], bb = this.seats[b];
-      if (aa.finished !== bb.finished) return aa.finished ? -1 : 1;
-      if (aa.finished) return aa.place - bb.place;
-      return bb.lap - aa.lap || bb.cp - aa.cp || SEATS.indexOf(a) - SEATS.indexOf(b);
-    });
-    return active.indexOf(seat) + 1;
+    if (this.seats[seat].finished) return this.seats[seat].place;
+    return this.order.filter(value => this.seats[value].playing).indexOf(seat) + 1;
   }
 }
-function distanceToCenter({ sampled }, x, z) {
-  let best = Infinity;
-  for (const sample of sampled.samples) best = Math.min(best, (x - sample.x) ** 2 + (z - sample.z) ** 2);
-  return Math.sqrt(best);
+/** 가장 가까운 중심선 지점까지의 거리와 그 지점의 위치 s(m). */
+function nearestCenter({ sampled }, x, z) {
+  let best = Infinity, near = sampled.samples[0];
+  for (const sample of sampled.samples) {
+    const squared = (x - sample.x) ** 2 + (z - sample.z) ** 2;
+    if (squared < best) { best = squared; near = sample; }
+  }
+  return { distance: Math.sqrt(best), s: near.s + (x - near.x) * near.tx + (z - near.z) * near.tz };
 }
 function distanceToCheckpoint(course, x, z, index) { const point = course.checkpoints[index]; return Math.hypot(x - point.x, z - point.z); }
 function roomFor(code) { if (!rooms.has(code)) rooms.set(code, new Room(code)); return rooms.get(code); }

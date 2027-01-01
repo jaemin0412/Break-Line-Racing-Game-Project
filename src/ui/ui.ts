@@ -18,6 +18,7 @@ import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../ne
 import { ACCOUNT_TEMPLATE, AccountPanel, type AccountActions } from './accountPanel'
 import { MEMBER_TEMPLATE, MemberPanel, type MemberActions } from './memberPanel'
 import { COURSE_TEMPLATE, CoursePanel, stars, type SoloMode } from './coursePanel'
+import { ordinal } from '../game/standings'
 import { RANKING_TEMPLATE, RankingPanel } from './rankingPanel'
 import { REPLAY_TEMPLATE, ReplayPanel, type ReplayPatch, type ReplayView } from './replayPanel'
 import { TOUCH_TEMPLATE, TouchControls } from './touchControls'
@@ -84,6 +85,8 @@ export type HudView = {
   lapStartMs: number
   bestTotalMs: number
   driftCharge: number
+  /** 드리프트가 꺾이는 세기(0~1). 키를 누르고 있을수록 커진다. */
+  driftStrength: number
   boostCharge: number
   boostSlots: number
   drifting: boolean
@@ -101,6 +104,14 @@ const ICON = {
   fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   keys: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h1.5M10 10h1.5M14 10h1.5M17.5 10h.5M6 14h1M9.5 14h5M17 14h1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 }
+
+/** 드리프트 세기를 세 단계로 나누는 경계. */
+const DRIFT_STAGES = [0.5, 0.85]
+const driftStage = (strength: number): 1 | 2 | 3 => strength < DRIFT_STAGES[0] ? 1 : strength < DRIFT_STAGES[1] ? 2 : 3
+/** 추월하거나 추월당했을 때 새 순위를 크게 보여 주는 시간. */
+const PLACE_POP_MS = 1400
+/** 출발 직후 자리다툼은 크게 알리지 않는다. */
+const PLACE_POP_AFTER_MS = 2500
 
 /** 안내 한 줄을 보여 주는 시간. */
 const TOAST_MS = 3200
@@ -154,6 +165,9 @@ export class Ui {
   private goUntil = 0
   private launchBoostUntil = 0
   private splitUntil = 0
+  private standingOrder = ''
+  private shownPlace = 0
+  private placePop = { text: '', until: 0 }
   private splitDelta = 0
   private copiedUntil = 0
   /** 키 가이드를 직접 열거나 닫았으면 그 상태를 따르고, 아니면 출발 전후에만 보여 준다. */
@@ -572,7 +586,9 @@ export class Ui {
     this.updateCorner(view.corner)
     const driftState = view.boosting ? 'boosting' : view.drifting || view.boostCharge > 0 ? 'charging' : view.boostSlots > 0 ? 'ready' : 'idle'
     this.q<HTMLElement>('.hud-drift').dataset.state = driftState
-    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? 'hud.drifting' : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
+    const stage = driftStage(view.driftStrength)
+    this.q<HTMLElement>('.hud-drift').dataset.depth = view.drifting ? String(stage) : ''
+    this.set('drift-label', t(view.boosting ? 'hud.boost' : view.drifting ? `hud.drifting.${stage}` : view.boostCharge > 0 ? 'hud.boost.charging' : view.boostSlots > 0 ? 'hud.boost.ready' : 'hud.drift'))
     this.q<HTMLElement>('.drift-fill').style.transform = `scaleX(${view.drifting ? view.driftCharge : view.boostCharge})`
     this.set('boost-count', `${view.boostSlots}/${MAX_BOOST_SLOTS}`)
     const touchBoost = this.q<HTMLElement>('.touch-boost')
@@ -584,7 +600,7 @@ export class Ui {
       const fill = index < view.boostSlots ? 1 : index === view.boostSlots ? view.boostCharge : 0
       slot.querySelector<HTMLElement>('i')!.style.transform = `scaleX(${fill})`
     })
-    this.set('place', view.place > 0 ? t('hud.place', { place: view.place }) : '')
+    this.updateStandings(view, name)
     this.set('speed', String(Math.round(view.speed)))
     const speedRatio = Math.min(1, view.speed / Math.max(1, view.topSpeed))
     // 막대는 회전수다. 끝까지 차면 다음 단으로 넘어간다.
@@ -599,16 +615,6 @@ export class Ui {
       this.miniMapLast = performance.now()
     }
 
-    for (const seat of SEATS) {
-      this.set(`name-${seat}`, name(seat))
-      const value = state?.seats[seat]
-      this.set(`lap-${seat}`, value?.finished ? (value.time_ms > 0 ? formatTime(value.time_ms) : t('race.dnf')) : value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
-      const row = this.q(`.hud-driver-${seat}`)
-      // 혼자 하는 레이스는 순위대로 줄을 세운다.
-      row.style.order = view.mode === 'ai' ? String(value?.place ?? 0) : ''
-      row.classList.toggle('is-away', !!value && !value.connected)
-      row.classList.toggle('is-finished', !!value && value.finished)
-    }
     const controls = this.q<HTMLElement>('.hud-room-controls')
     const lobby = !timeAttack && view.status === 'online' && state?.phase === 'waiting' && role !== 'spectator'
     controls.classList.toggle('is-hidden', !lobby)
@@ -655,13 +661,61 @@ export class Ui {
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
-    const arcadeText = banner !== '' ? '' : view.boosting ? t('hud.boost') : view.drifting ? t('hud.drifting') : ''
+    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
+    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.drifting && !view.boosting ? `drift-${stage}` : ''
     const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
     this.q('[data-action="guide"]').setAttribute('aria-pressed', String(this.guideShown))
+  }
+
+  /** 왼쪽 순위표와 오른쪽 위의 내 순위. 추월하면 줄이 자리를 바꾸고 새 순위를 잠깐 크게 띄운다. */
+  private updateStandings(view: HudView, name: (seat: Seat) => string): void {
+    const { state, role } = view
+    const ranked = state !== null && state.phase !== 'waiting' && SEATS.some(seat => state.seats[seat].playing && state.seats[seat].place > 0)
+    const board = this.q<HTMLElement>('.hud-standings')
+    board.dataset.ranked = String(ranked)
+    const order = ranked ? SEATS.filter(seat => state.seats[seat].playing).sort((a, b) => state.seats[a].place - state.seats[b].place) : [...SEATS]
+    for (const seat of SEATS) {
+      const value = state?.seats[seat]
+      const row = this.q<HTMLElement>(`.hud-driver-${seat}`)
+      this.set(`name-${seat}`, name(seat))
+      this.set(`lap-${seat}`, value?.finished ? (value.time_ms > 0 ? formatTime(value.time_ms) : this.i18n.t('race.dnf')) : value && value.playing ? `${Math.min(view.laps, Math.max(1, value.lap))}/${view.laps}` : '—')
+      this.set(`rank-${seat}`, ranked && value && value.place > 0 ? ordinal(value.place) : '')
+      row.classList.toggle('is-away', !!value && !value.connected)
+      row.classList.toggle('is-finished', !!value && value.finished)
+      row.classList.toggle('is-own', seat === role)
+      row.classList.toggle('is-hidden', !order.includes(seat))
+    }
+    const key = order.join()
+    if (key !== this.standingOrder) {
+      const before = new Map(order.map(seat => [seat, this.q<HTMLElement>(`.hud-driver-${seat}`).offsetTop]))
+      order.forEach((seat, i) => { this.q<HTMLElement>(`.hud-driver-${seat}`).style.order = String(i) })
+      // 경주 중에 순서가 바뀔 때만 줄이 미끄러지며 자리를 바꾼다.
+      if (ranked && this.standingOrder !== '' && !this.save.data.reducedMotion) for (const seat of order) {
+        const row = this.q<HTMLElement>(`.hud-driver-${seat}`)
+        const moved = before.get(seat)! - row.offsetTop
+        if (moved !== 0) row.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.3,1)' })
+      }
+      this.standingOrder = key
+    }
+
+    const place = this.q<HTMLElement>('.hud-place')
+    this.set('place', view.place > 0 ? ordinal(view.place) : '')
+    const racing = ranked && state.phase === 'live' && role !== 'spectator' && !state.seats[role].finished && view.timeMs > PLACE_POP_AFTER_MS
+    if (view.place !== this.shownPlace) {
+      if (racing && this.shownPlace > 0 && view.place > 0) {
+        this.placePop = { text: `${view.place < this.shownPlace ? '▲' : '▼'} ${ordinal(view.place)}`, until: performance.now() + PLACE_POP_MS }
+        place.dataset.change = view.place < this.shownPlace ? 'up' : 'down'
+      }
+      this.shownPlace = view.place
+    }
+    if (!racing || performance.now() >= this.placePop.until) {
+      this.placePop.until = 0
+      place.dataset.change = ''
+    }
   }
 
   private courseName(id: string | undefined): string {
@@ -1208,7 +1262,7 @@ export class Ui {
     const toggle = (setting: string, label: string) =>
       `<div class="row"><span data-i18n="${label}"></span><button data-nav class="toggle" data-setting="${setting}" aria-pressed="false"><i></i><span></span></button></div>`
     const driver = (seat: Seat) =>
-      `<div class="hud-driver hud-driver-${seat}" style="--seat:${SEAT_COLORS[seat]}"><i></i><span data-slot="name-${seat}"></span><b data-slot="lap-${seat}"></b></div>`
+      `<div class="hud-driver hud-driver-${seat}" style="--seat:${SEAT_COLORS[seat]}"><em data-slot="rank-${seat}"></em><i></i><span data-slot="name-${seat}"></span><b data-slot="lap-${seat}"></b></div>`
     return /* html */ `
 <section class="screen screen-boot is-active" data-screen="boot">
   <div class="boot-logo" data-i18n="game.title"></div>
