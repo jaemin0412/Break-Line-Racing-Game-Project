@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import rulesJson from '../shared/rules.json'
 import { CornerMap } from '../src/game/cornerPreview'
 import { IDLE_INPUT, OwnCar } from '../src/game/localCar'
+import { gridFor } from '../src/game/game'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
-import { TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
+import { ONLINE_COURSES, TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
 
 const COURSES = [
   { data: DEFAULT_TRACK, maxSpeed: rulesJson.car.maxSpeed },
@@ -50,6 +51,39 @@ function lap(course: Track, maxSpeed: number, grip: number): { seconds: number; 
 }
 
 describe('course layouts', () => {
+  it('급코너로 이어지는 긴 직선마다 50m, 100m 표지가 코너 바깥쪽에 있다', () => {
+    for (const { data } of COURSES) {
+      const course = new Track(data)
+      const map = new CornerMap(course)
+      const markers = map.brakeMarkers()
+      expect(markers.filter(marker => marker.distance === 50).length, data.id).toBeGreaterThanOrEqual(2)
+      for (const { s, side, distance } of markers) {
+        const corner = map.corners.find(value => Math.abs((value.start - s + course.length) % course.length - distance) < 1e-6)!
+        // 코너를 지난 지점은 바깥쪽에서 멀어진다.
+        const from = course.pointAt(corner.start, 0)
+        const after = course.pointAt(corner.start + 25, 0)
+        expect(Math.sign((after.x - from.x) * Math.cos(from.yaw) - (after.z - from.z) * Math.sin(from.yaw)), `${data.id} ${s}`).toBe(-side)
+      }
+    }
+  })
+
+  it('서버와 클라이언트가 온라인 코스의 목록, 최고 속도, 출발 위치를 같게 본다', async () => {
+    // @ts-expect-error 서버 모듈에는 타입 선언이 없다.
+    const { courseMaxSpeed, pointAt, sampleTrack } = await import('../server/track.mjs')
+    expect(ONLINE_COURSES.map(course => course.id)).toEqual(['harbor-sprint', ...TIME_ATTACK_TRACKS.map(course => course.id)])
+    expect(new Set(ONLINE_COURSES.map(course => course.name)).size).toBe(ONLINE_COURSES.length)
+    for (const data of TIME_ATTACK_TRACKS) {
+      const course = new Track(data)
+      const sampled = sampleTrack(data)
+      expect(courseMaxSpeed(sampled.length), data.id).toBe(timeAttackMaxSpeed(data))
+      const spread = Math.min(1, (data.width / 2 - 1.8) / 7.2)
+      const p4 = pointAt(sampled, -34, -7.2 * spread)
+      const grid = gridFor(course).p4
+      expect(Math.hypot(p4.x - grid.x, p4.z - grid.z), data.id).toBeLessThan(0.01)
+      expect(Math.abs(course.nearest(grid.x, grid.z).lateral), data.id).toBeLessThan(course.halfWidth - 1)
+    }
+  })
+
   it('모든 코스에 90도 안팎 코너와 180도 코너가 섞여 있다', () => {
     for (const { data } of COURSES) {
       const turns = new CornerMap(new Track(data)).corners.map(corner => Math.abs(corner.turn) / DEGREE)

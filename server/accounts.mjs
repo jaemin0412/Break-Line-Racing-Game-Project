@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 
 const LIMITS = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8'));
+const NAME_TICKET_MS = 30_000;
 const COOKIE = 'brakeline_session';
 const SESSION_DAYS = 30;
 const MAX_BODY_BYTES = 4096;
@@ -129,6 +130,7 @@ export class Accounts {
     this.service = { mail: Boolean(mailer), mailProvider: mailer?.provider ?? '', operator: operator.name ?? '', contact: operator.contact ?? '' };
     this.limiter = new AttemptLimiter();
     this.decoyHash = null;
+    this.nameTickets = new Map();
     this.routes = {
       'GET /api/me': this.me,
       'POST /api/signup': this.signup,
@@ -139,6 +141,7 @@ export class Accounts {
       'POST /api/account/email': this.changeEmail,
       'POST /api/account/email/confirm': this.confirmEmail,
       'POST /api/account/delete': this.deleteAccount,
+      'POST /api/race-name': this.raceName,
       'PUT /api/garage/vehicle': this.selectVehicle,
       'PUT /api/garage/paint': this.paintVehicle,
     };
@@ -161,8 +164,8 @@ export class Accounts {
         if (route === this.me) { reply(200, { available: false, user: null, service: this.service }); return; }
         throw new ApiError(503, 'unavailable');
       }
-      const { status = 200, user = null, cookie } = await route.call(this, { pool, request, body });
-      reply(status, { available: true, user, service: this.service }, cookie === undefined ? {} : { 'set-cookie': this.cookie(request, cookie) });
+      const { status = 200, user = null, cookie, ticket } = await route.call(this, { pool, request, body });
+      reply(status, { available: true, user, service: this.service, ...(ticket ? { ticket } : {}) }, cookie === undefined ? {} : { 'set-cookie': this.cookie(request, cookie) });
     } catch (error) {
       if (response.headersSent) { response.destroy(); return; }
       if (error instanceof ApiError) {
@@ -252,6 +255,29 @@ export class Accounts {
     if (typeof body.vehicle !== 'string' || !user.vehicles.includes(body.vehicle)) throw new ApiError(403, 'vehicle_not_owned');
     await pool.execute('UPDATE users SET selected_vehicle = ? WHERE username = ?', [body.vehicle, user.username]);
     return { user: { ...user, selectedVehicle: body.vehicle } };
+  }
+
+  /**
+   * 경주 방에서 닉네임을 쓰게 해 주는 일회용 표. 로그인 쿠키는 /api에만 보내므로 웹소켓은 회원을 모른다.
+   * 닉네임을 그대로 받으면 남의 이름을 쓸 수 있어, 방에서는 이 표만 받는다.
+   */
+  async raceName({ pool, request }) {
+    const user = await this.currentUser(pool, request);
+    if (!user) throw new ApiError(401, 'login_required');
+    const now = Date.now();
+    for (const [key, value] of this.nameTickets) if (value.expiresAt <= now) this.nameTickets.delete(key);
+    // 한 회원이 계속 요청해도 표는 하나만 남는다.
+    for (const [key, value] of this.nameTickets) if (value.nickname === user.nickname) this.nameTickets.delete(key);
+    const ticket = randomBytes(18).toString('base64url');
+    this.nameTickets.set(ticket, { nickname: user.nickname, expiresAt: now + NAME_TICKET_MS });
+    return { user, ticket };
+  }
+
+  redeemNameTicket(ticket) {
+    const value = typeof ticket === 'string' ? this.nameTickets.get(ticket) : undefined;
+    if (!value) return null;
+    this.nameTickets.delete(ticket);
+    return value.expiresAt > Date.now() ? value.nickname : null;
   }
 
   /** `paint`가 null이면 기본색으로 되돌린다. */

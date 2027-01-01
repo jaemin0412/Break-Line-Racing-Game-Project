@@ -20,8 +20,11 @@ const KEY_BINDINGS: Record<Action, string[]> = {
   back: [],
 }
 const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] }
-// Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, RT=7, Back=8, Start=9, L3=10.
-const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 6], boost: [5], reset: [3], pause: [9], guide: [8], fullscreen: [], confirm: [0], back: [1] }
+// Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, LT=6, RT=7, Back=8, Start=9, L3=10.
+const PAD_BRAKE = 6
+const PAD_THROTTLE = 7
+const TRIGGER_DEAD_ZONE = 0.04
+const PAD_BINDINGS: Record<Action, number[]> = { handbrake: [0, 2, 4], boost: [5], reset: [3], pause: [9], guide: [8], fullscreen: [], confirm: [0], back: [1] }
 const DRIFT_RAMP_MS = 400
 const smoothstep = (value: number): number => {
   const t = Math.max(0, Math.min(1, value))
@@ -34,7 +37,7 @@ export class Input {
   method: InputMethod = 'keyboard'
   /** 주행 중이면 Ctrl+S, Ctrl+D, Ctrl+R 같은 브라우저 단축키를 막는다. */
   driving = false
-  /** Continuous drift pressure: keyboard ramps with hold time; gamepad reads LT pressure. */
+  /** Continuous drift pressure: keys and pad buttons ramp with hold time. */
   handbrakeStrength = 0
 
   /** B is a visual brake-light override only; it does not alter driving or braking physics. */
@@ -47,6 +50,9 @@ export class Input {
   private pressed_ = new Set<Action>()
   private padPrev = new Set<Action>()
   private driftKeyStartedAt: number | null = null
+  private driftPadStartedAt: number | null = null
+  /** 트리거를 한 번이라도 쓴 패드는 왼쪽 스틱을 조향에만 쓴다. 꺾다가 스틱이 기울어 브레이크가 걸리는 일을 막는다. */
+  private padTriggers = false
   private listeners: Array<() => void> = []
 
   constructor(private readonly now: () => number = () => performance.now()) {
@@ -95,20 +101,22 @@ export class Input {
       const dead = (v: number) => (Math.abs(v) < 0.18 ? 0 : v)
       const lx = dead(pad.axes[0] ?? 0)
       const ly = dead(pad.axes[1] ?? 0)
-      const padActive = lx !== 0 || ly !== 0 || pad.buttons.some(b => b.pressed) || (pad.buttons[6]?.value ?? 0) > 0.04
+      const trigger = (index: number) => {
+        const value = Math.max(0, Math.min(1, pad.buttons[index]?.value ?? 0))
+        return value > TRIGGER_DEAD_ZONE ? value : 0
+      }
+      const drive = trigger(PAD_THROTTLE) - trigger(PAD_BRAKE)
+      if (drive !== 0) this.padTriggers = true
+      const padActive = lx !== 0 || ly !== 0 || pad.buttons.some(b => b.pressed) || trigger(PAD_BRAKE) > 0 || trigger(PAD_THROTTLE) > 0
       if (padActive) this.method = 'gamepad'
-      if (lx !== 0) x = lx
+      // 스틱은 원 안에서만 움직여 대각선으로 끝까지 밀어도 각 축이 71%에 머문다. 정사각형으로 펴서 두 축을 모두 끝까지 쓴다.
+      const spread = Math.hypot(lx, ly) / Math.max(Math.abs(lx), Math.abs(ly), 1e-6)
+      if (lx !== 0) x = lx * (this.padTriggers ? 1 : spread)
       // Left stick forward (negative axis) is throttle; back is brake.
-      if (ly !== 0) y = -ly
+      if (drive !== 0) y = drive
+      else if (ly !== 0 && (!this.padTriggers || !this.driving)) y = -ly * spread
       const now = new Set<Action>()
       for (const [action, buttons] of Object.entries(PAD_BINDINGS) as [Action, number[]][]) {
-        if (action === 'handbrake') {
-          const faceButton = buttons.some(i => i !== 6 && pad.buttons[i]?.pressed)
-          const trigger = Math.max(0, Math.min(1, pad.buttons[6]?.value ?? 0))
-          gamepadDriftStrength = Math.max(faceButton ? 1 : 0, trigger)
-          if (gamepadDriftStrength > 0.04) now.add(action)
-          continue
-        }
         if (buttons.some(i => pad.buttons[i]?.pressed)) now.add(action)
       }
       for (const action of now) {
@@ -116,11 +124,14 @@ export class Input {
         if (!this.padPrev.has(action)) this.pressed_.add(action)
       }
       this.padPrev = now
+      if (!now.has('handbrake')) this.driftPadStartedAt = null
+      else this.driftPadStartedAt ??= this.now()
+      gamepadDriftStrength = this.driftPadStartedAt === null ? 0 : smoothstep((this.now() - this.driftPadStartedAt) / DRIFT_RAMP_MS)
     }
     this.handbrakeStrength = Math.max(keyboardDriftStrength, gamepadDriftStrength)
-    const len = Math.hypot(x, y)
-    this.move.x = len > 1 ? x / len : x
-    this.move.y = len > 1 ? y / len : y
+    // 가속과 조향은 서로 다른 조작이므로 함께 눌러도 줄이지 않는다.
+    this.move.x = Math.max(-1, Math.min(1, x))
+    this.move.y = Math.max(-1, Math.min(1, y))
   }
 
   held(action: Action): boolean {

@@ -318,6 +318,8 @@ export class CarView {
   private readonly coat = { value: 0 }
   private readonly tinted = new Set<THREE.MeshStandardMaterial>()
   private readonly accent: THREE.MeshStandardMaterial
+  private nameText: string | null = null
+  private nameTag: THREE.Sprite | null = null
   private readonly marker: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
   private previousForwardSpeed = 0
   private brakeEmissiveIntensity = 0.5
@@ -954,6 +956,43 @@ export class CarView {
     if (color !== null) this.marker.material.color.set(color)
   }
 
+  /** 머리 위 닉네임. null이면 숨긴다. */
+  setName(name: string | null): void {
+    if (name === this.nameText) return
+    this.nameText = name
+    this.disposeName()
+    if (name === null) return
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')!
+    const font = '700 44px system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif'
+    context.font = font
+    canvas.width = Math.ceil(context.measureText(name).width) + 44
+    canvas.height = 68
+    context.font = font
+    context.fillStyle = 'rgba(8, 15, 22, 0.74)'
+    context.beginPath()
+    context.roundRect(0, 0, canvas.width, canvas.height, 18)
+    context.fill()
+    context.fillStyle = '#ffffff'
+    context.textAlign = 'center'
+    context.textBaseline = 'middle'
+    context.fillText(name, canvas.width / 2, canvas.height / 2 + 2)
+    const map = new THREE.CanvasTexture(canvas)
+    map.colorSpace = THREE.SRGBColorSpace
+    this.nameTag = new THREE.Sprite(new THREE.SpriteMaterial({ map, toneMapped: false, fog: false, depthWrite: false }))
+    this.nameTag.scale.set(0.62 * canvas.width / canvas.height, 0.62, 1)
+    this.nameTag.position.y = this.marker.position.y + 0.62
+    this.root.add(this.nameTag)
+  }
+
+  private disposeName(): void {
+    if (!this.nameTag) return
+    this.nameTag.removeFromParent()
+    this.nameTag.material.map?.dispose()
+    this.nameTag.material.dispose()
+    this.nameTag = null
+  }
+
   get isDisposed(): boolean {
     return this.disposed
   }
@@ -1195,6 +1234,7 @@ export class CarView {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.disposeName()
     const sharedGeometries = new Set<THREE.BufferGeometry>([FLAME_GEOMETRY, SPARK_GEOMETRY])
     const sharedMaterials = new Set<THREE.Material>([
       DARK, TYRE, RIM, SEAT, HEAD, TAIL, SHADOW, FLAME_MATERIAL, SPARK_MATERIAL,

@@ -5,8 +5,9 @@
  */
 import { isPaint } from '../game/paint'
 
-export const BUILD = 'brakeline-v3'
-export const MAX_MESSAGE_BYTES = 4096
+export const BUILD = 'brakeline-v4'
+/** 서버가 보내는 메시지의 한도. 긴 코스는 제어점과 높이만 3KB가 넘는다. */
+export const MAX_MESSAGE_BYTES = 16_384
 export const MAX_PLAYERS = 4
 
 export type Seat = 'p1' | 'p2' | 'p3' | 'p4'
@@ -57,6 +58,10 @@ export type SeatState = {
   vehicle?: VehicleId
   /** 준비할 때 고른 차체 색(#rrggbb). 고르지 않았으면 null이고 좌석 색으로 그린다. */
   paint?: string | null
+  /** 로그인한 회원의 닉네임. 비회원이면 null. */
+  name?: string | null
+  /** 가장 빠른 랩(ms). 끝낸 랩이 없으면 0. */
+  best_lap_ms?: number
 }
 
 export type ResumePose = {
@@ -81,6 +86,8 @@ export type Welcome = {
   /** Last accepted state for a returning driver; null for a new seat or spectator. */
   resume_pose: ResumePose | null
 }
+/** 방장이 코스를 바꾸면 방 전체에 새 코스의 규칙과 출발 위치를 보낸다. */
+export type CourseUpdate = { type: 'course'; marker: string; room: string; rules: Rules; grid: Record<Seat, GridPoint> }
 /** Room state is sent when lobby/race state changes. `event.seq` identifies each event once. */
 export type RoomState = {
   type: 'room'
@@ -92,6 +99,8 @@ export type RoomState = {
   phase_ends_in_ms: number
   race_elapsed_ms: number
   host: Seat | null
+  /** 지금 고른 코스. `ONLINE_COURSES`의 id다. */
+  course: string
   max_players: number
   seats: Record<Seat, SeatState>
   winner: Seat | ''
@@ -149,12 +158,12 @@ export type RaceCollision = {
 export type Pong = { type: 'pong'; marker: string; room: string; t: number; server_time_ms: number }
 export type ErrorCode = 'invalid_message' | 'room_exists' | 'room_not_found' | 'not_host' | 'not_ready' | 'room_locked'
 export type ServiceError = { type: 'error'; marker: string; room: string; code: ErrorCode }
-export type Message = Welcome | RoomState | Pose | Snapshot | RaceCollision | Pong | ServiceError
+export type Message = Welcome | CourseUpdate | RoomState | Pose | Snapshot | RaceCollision | Pong | ServiceError
 
 export const SEATS: readonly Seat[] = ['p1', 'p2', 'p3', 'p4']
 const PHASES: readonly string[] = ['waiting', 'countdown', 'live', 'finished']
 const EVENTS: readonly string[] = ['', 'start', 'lap', 'finish', 'race']
-const TYPES: readonly string[] = ['welcome', 'room', 'pose', 'snapshot', 'race:collision', 'pong', 'error']
+const TYPES: readonly string[] = ['welcome', 'course', 'room', 'pose', 'snapshot', 'race:collision', 'pong', 'error']
 const ERROR_CODES: readonly string[] = ['invalid_message', 'room_exists', 'room_not_found', 'not_host', 'not_ready', 'room_locked']
 const VEHICLE_IDS: readonly string[] = ['kart', 'bike', 'atv', 'car']
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -272,6 +281,8 @@ function validSeat(raw: unknown, checkpoints: number): raw is SeatState {
     && isUint(raw.time_ms) && raw.time_ms <= 86_400_000
     && (raw.vehicle === undefined || isVehicle(raw.vehicle))
     && (raw.paint === undefined || raw.paint === null || isPaint(raw.paint))
+    && (raw.name === undefined || raw.name === null || (typeof raw.name === 'string' && raw.name.length > 0 && raw.name.length <= 48))
+    && (raw.best_lap_ms === undefined || (isUint(raw.best_lap_ms) && raw.best_lap_ms <= 86_400_000))
 }
 
 function validSnapshotCar(raw: unknown): raw is SnapshotCar {
@@ -304,6 +315,7 @@ export function decode(text: string, room: string, lastSeq: number): Message | n
     return validRules(raw.rules) && validGrid(raw.grid) && validProgress(progress, raw.rules.track.checkpoints) && validPose
       ? (raw as Welcome) : null
   }
+  if (raw.type === 'course') return validRules(raw.rules) && validGrid(raw.grid) ? (raw as CourseUpdate) : null
   if (raw.type === 'pose') {
     const valid = isUint(raw.round) && isUint(raw.seq)
       && within(raw.x, WORLD_LIMIT) && within(raw.z, WORLD_LIMIT) && within(raw.vx, SPEED_LIMIT) && within(raw.vz, SPEED_LIMIT)
@@ -333,6 +345,7 @@ export function decode(text: string, room: string, lastSeq: number): Message | n
   }
   if (!isUint(raw.seq) || raw.seq <= lastSeq || !isUint(raw.round) || !isPhase(raw.phase) || !isUint(raw.phase_ends_in_ms)) return null
   if (!isUint(raw.race_elapsed_ms) || raw.race_elapsed_ms > 86_400_000 || !(raw.host === null || isSeat(raw.host)) || raw.max_players !== MAX_PLAYERS) return null
+  if (typeof raw.course !== 'string' || raw.course.length > 32) return null
   const { seats, event } = raw
   if (!isObject(seats) || !isObject(event)) return null
   if (!SEATS.every(seat => validSeat(seats[seat], 32))) return null

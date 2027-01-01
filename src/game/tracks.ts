@@ -1,5 +1,5 @@
 import bonusTrackJson from '../../shared/bonus-tracks.json'
-import { Track, type TrackData } from './track'
+import { DEFAULT_TRACK, Track, type TrackData } from './track'
 
 export type TrackDifficulty = 1 | 2 | 3 | 4 | 5
 export type TimeAttackTrack = TrackData & { difficulty: TrackDifficulty }
@@ -8,6 +8,9 @@ const bonusTracks = bonusTrackJson as unknown as TimeAttackTrack[]
 
 /** Five offline circuits in ascending star difficulty. Online racing still uses DEFAULT_TRACK. */
 export const TIME_ATTACK_TRACKS: readonly TimeAttackTrack[] = [...bonusTracks].sort((a, b) => a.difficulty - b.difficulty)
+
+/** 온라인에서 방장이 고르는 코스. id는 서버 `COURSES`와 같아야 한다. */
+export const ONLINE_COURSES: readonly { id: string; name: string }[] = [{ id: 'harbor-sprint', name: DEFAULT_TRACK.name }, ...TIME_ATTACK_TRACKS]
 
 export function getTimeAttackTrack(id: string): TimeAttackTrack {
   return TIME_ATTACK_TRACKS.find(track => track.id === id) ?? TIME_ATTACK_TRACKS[0]

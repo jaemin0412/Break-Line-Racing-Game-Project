@@ -6,7 +6,7 @@ type KeyHandler = (event: KeyboardEvent) => void
 
 function makeInput() {
   const handlers = new Map<string, KeyHandler>()
-  let gamepadValue = 0
+  let pad: { axes: [number, number]; buttons: Partial<Record<number, number>> } | null = null
   let now = 0
   const fakeWindow = {
     addEventListener: (type: string, listener: EventListener) => handlers.set(type, listener as KeyHandler),
@@ -14,10 +14,10 @@ function makeInput() {
   }
   vi.stubGlobal('window', fakeWindow as unknown as Window)
   vi.stubGlobal('navigator', {
-    getGamepads: () => gamepadValue === 0 ? [] : [{
+    getGamepads: () => pad === null ? [] : [{
       connected: true,
-      axes: [0, 0],
-      buttons: Array.from({ length: 7 }, (_, index) => ({ pressed: index === 6 && gamepadValue >= 0.5, value: index === 6 ? gamepadValue : 0 })),
+      axes: pad.axes,
+      buttons: Array.from({ length: 17 }, (_, index) => ({ pressed: (pad!.buttons[index] ?? 0) >= 0.5, value: pad!.buttons[index] ?? 0 })),
     }],
   })
   const input = new Input(() => now)
@@ -28,7 +28,7 @@ function makeInput() {
   }
   return {
     input, key,
-    setGamepad: (value: number) => { gamepadValue = value },
+    setGamepad: (axes: [number, number], buttons: Partial<Record<number, number>> = {}) => { pad = { axes, buttons } },
     advanceTime: (milliseconds: number) => { now += milliseconds },
     blur: () => handlers.get('blur')?.({} as KeyboardEvent),
   }
@@ -37,22 +37,22 @@ function makeInput() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('keyboard controls', () => {
-  it('maps A/left arrow left and D/right arrow right', () => {
+  it('maps A/left arrow left and D/right arrow right without weakening throttle or steering', () => {
     const { input, key } = makeInput()
     key('keydown', 'ArrowUp')
     key('keydown', 'ArrowLeft')
     input.update()
 
-    expect(input.move.y).toBeCloseTo(Math.SQRT1_2)
-    expect(input.move.x).toBeCloseTo(-Math.SQRT1_2)
+    expect(input.move.y).toBe(1)
+    expect(input.move.x).toBe(-1)
 
     key('keyup', 'ArrowUp')
     key('keyup', 'ArrowLeft')
     key('keydown', 'ArrowDown')
     key('keydown', 'ArrowRight')
     input.update()
-    expect(input.move.y).toBeCloseTo(-Math.SQRT1_2)
-    expect(input.move.x).toBeCloseTo(Math.SQRT1_2)
+    expect(input.move.y).toBe(-1)
+    expect(input.move.x).toBe(1)
 
     key('keyup', 'ArrowDown')
     key('keyup', 'ArrowRight')
@@ -130,11 +130,42 @@ describe('keyboard controls', () => {
     expect(input.handbrakeStrength).toBe(0)
   })
 
-  it('reads analog gamepad left-trigger pressure directly', () => {
+  it('게임패드 오른쪽 트리거는 가속, 왼쪽 트리거는 브레이크다', () => {
     const { input, setGamepad } = makeInput()
-    setGamepad(0.32)
+    input.driving = true
+    setGamepad([0.7, 0.7], { 7: 0.6 })
     input.update()
-    expect(input.handbrakeStrength).toBeCloseTo(0.32)
+    expect(input.move.y).toBeCloseTo(0.6)
+    expect(input.move.x).toBeCloseTo(0.7)
+    setGamepad([0, 0], { 6: 1 })
+    input.update()
+    expect(input.move.y).toBe(-1)
+    expect(input.held('handbrake')).toBe(false)
+    // 트리거를 쓰는 사람이 꺾다가 스틱을 아래로 기울여도 브레이크가 걸리지 않는다.
+    setGamepad([0.7, 0.7])
+    input.update()
+    expect(input.move.y).toBe(0)
+  })
+
+  it('스틱만 쓰면 대각선에서도 가속과 조향이 끝까지 간다', () => {
+    const { input, setGamepad } = makeInput()
+    setGamepad([Math.SQRT1_2, -Math.SQRT1_2])
+    input.update()
+    expect(input.move.x).toBeCloseTo(1)
+    expect(input.move.y).toBeCloseTo(1)
+  })
+
+  it('게임패드 버튼을 누르고 있으면 드리프트가 점점 강해진다', () => {
+    const { input, setGamepad, advanceTime } = makeInput()
+    setGamepad([0, 0], { 0: 1 })
+    input.update()
     expect(input.held('handbrake')).toBe(true)
+    expect(input.handbrakeStrength).toBe(0)
+    advanceTime(400)
+    input.update()
+    expect(input.handbrakeStrength).toBeCloseTo(1)
+    setGamepad([0, 0])
+    input.update()
+    expect(input.handbrakeStrength).toBe(0)
   })
 })

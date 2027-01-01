@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CornerMap } from './cornerPreview'
 import { GUARDRAIL_OFFSET, type Track, type TrackSample, type TrackShortcut } from './track'
 import { createContainerPaintTexture, createContainerSurfaceMaps } from './containerTexture'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -732,6 +733,7 @@ export class World {
     this.startPoint = track.pointAt(0, 0)
     this.scene.add(this.guideArrows(track.samples, track.width, 72, '#f4f7fb'))
     this.scene.add(this.cornerChevrons())
+    this.scene.add(this.brakeBoards())
     this.scene.add(this.startLine())
     this.scene.add(this.gantry())
     if (track.id === 'sunset-coast') this.scene.add(this.coastPalms(), this.rocks(140, 4, 1.4), this.grass(5200, ['#8a8f4c', '#a89a5a', '#6f7a3e', '#c2ad6d']))
@@ -1073,6 +1075,57 @@ export class World {
       sign.add(post)
       group.add(sign)
       lastSignS = sample.s
+    }
+    return group
+  }
+
+  /** 급코너 100m, 50m 앞의 제동 거리 표지. */
+  private brakeBoards(): THREE.Group {
+    const group = new THREE.Group()
+    const frame = new THREE.MeshStandardMaterial({ color: '#101923', roughness: 0.58, metalness: 0.25 })
+    const lateral = this.track.halfWidth + 3.4
+    const spots = new CornerMap(this.track).brakeMarkers().flatMap(marker => {
+      // 바깥쪽에 지름길이나 다른 구간이 있으면 안쪽에 세운다.
+      for (const side of [marker.side, -marker.side]) {
+        const point = this.track.pointAt(marker.s, side * lateral)
+        if (!this.track.overRoad(point.x, point.z, GUARDRAIL_OFFSET + 0.6)) return [{ ...point, distance: marker.distance }]
+      }
+      return []
+    })
+    for (const distance of [100, 50]) {
+      const places = spots.filter(spot => spot.distance === distance)
+      if (!places.length) continue
+      const canvas = document.createElement('canvas')
+      canvas.width = 256
+      canvas.height = 192
+      const context = canvas.getContext('2d')!
+      context.fillStyle = distance === 50 ? '#e0322f' : '#f4f1e6'
+      context.fillRect(0, 0, 256, 192)
+      context.fillStyle = distance === 50 ? '#ffffff' : '#14181e'
+      context.font = '800 128px Arial, sans-serif'
+      context.textAlign = 'center'
+      context.textBaseline = 'middle'
+      context.fillText(String(distance), 128, 104, 232)
+      const texture = new THREE.CanvasTexture(canvas)
+      texture.colorSpace = THREE.SRGBColorSpace
+      const parts = [
+        { geometry: new THREE.BoxGeometry(2.2, 1.7, 0.16), material: frame, y: 2.3, z: 0 },
+        { geometry: new THREE.PlaneGeometry(2, 1.5), material: new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }), y: 2.3, z: 0.1 },
+        { geometry: new THREE.BoxGeometry(0.18, 1.9, 0.14), material: frame, y: 0.6, z: 0 },
+      ]
+      const transform = new THREE.Object3D()
+      for (const { geometry, material, y, z } of parts) {
+        geometry.translate(0, y, z)
+        const mesh = new THREE.InstancedMesh(geometry, material, places.length)
+        places.forEach((place, i) => {
+          transform.position.set(place.x, place.y, place.z)
+          // 앞면(+Z)이 다가오는 운전자를 향한다.
+          transform.rotation.y = place.yaw + Math.PI
+          transform.updateMatrix()
+          mesh.setMatrixAt(i, transform.matrix)
+        })
+        group.add(mesh)
+      }
     }
     return group
   }

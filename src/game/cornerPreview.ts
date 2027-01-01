@@ -15,7 +15,15 @@ const WINDOW = 14
 const CORNER_CURVATURE = 1 / 70
 const MEDIUM_TURN = 0.7
 const HARD_TURN = 1.35
+/** 제동 표지를 세우는 코너의 최소 각도(약 60도). */
+const BRAKE_TURN = 1.05
 const MIN_TURN = 0.4
+
+/** 제동 표지를 세우는 거리(m)와, 그 표지가 앞 코너와 섞이지 않으려면 필요한 직선 길이(m). */
+const BRAKE_MARKERS = [{ distance: 100, straight: 108 }, { distance: 50, straight: 56 }] as const
+
+/** `side`는 트랙 가운데에서 본 좌우(+1이 `rx`, `rz` 쪽)로, 코너 바깥쪽이다. */
+export type BrakeMarker = { s: number; side: 1 | -1; distance: 100 | 50 }
 
 type Corner = { start: number; end: number; turn: number }
 
@@ -49,6 +57,19 @@ export class CornerMap {
       corner.end = samples[i].s
       corner.turn += curvature[i] * spacing
     }
+  }
+
+  /** 직선 끝에 급코너가 있는 곳의 100m, 50m 앞 표지. */
+  brakeMarkers(): BrakeMarker[] {
+    const { corners, track: { length } } = this
+    return corners.flatMap((corner, i) => {
+      if (Math.abs(corner.turn) < BRAKE_TURN) return []
+      const previous = corners[(i - 1 + corners.length) % corners.length]
+      const straight = corners.length > 1 ? (corner.start - previous.end + length) % length : length
+      return BRAKE_MARKERS.filter(marker => straight >= marker.straight).map(({ distance }): BrakeMarker => ({
+        s: (corner.start - distance + length) % length, side: corner.turn > 0 ? -1 : 1, distance,
+      }))
+    })
   }
 
   /** `s`에서 `lookahead` 안에 시작하는 가장 가까운 코너. 이미 들어선 코너는 알리지 않는다. */

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { checkpointPoints, sampleTrack } from './track.mjs';
 
-const MARKER = 'brakeline-v3';
+const MARKER = 'brakeline-v4';
 const TRACK = JSON.parse(readFileSync(new URL('../shared/track.json', import.meta.url), 'utf8'));
 const CHECKPOINTS = checkpointPoints(sampleTrack(TRACK), TRACK.checkpoints);
 const FAST = { COUNTDOWN_MS: '120', MIN_LAP_MS: '250', FINISHED_MS: '150', RACE_TIMEOUT_MS: '5000' };
@@ -470,6 +470,44 @@ test('ordered checkpoints, three-lap completion, finish event, and server rank a
     assert.equal(waiting.seats.p2.ready, false);
     await sleep(220);
     assert.equal(p1.messages.some(value => value.type === 'room' && value.phase === 'countdown' && value.round === round + 1), false, 'another round requires fresh readiness and a host start');
+  } finally { cleanup(child, players); }
+});
+
+test('the host changes the course in the lobby; everyone gets its rules and must ready again', { timeout: 15000 }, async () => {
+  const { child, url } = await startServer(); const players = [];
+  try {
+    for (let i = 0; i < 2; i += 1) players.push(await client(url, 'COURSE'));
+    const [host, guest] = players;
+    assert.equal((await host.wait(roomMessage())).course, 'harbor-sprint');
+    guest.ready();
+    await host.wait(value => value.type === 'room' && value.seats.p2.ready);
+    guest.send({ type: 'room:course', course: 'glacier-crown' });
+    assert.equal((await guest.wait(value => value.type === 'error')).code, 'not_host');
+    host.send({ type: 'room:course', course: 'nowhere' });
+    assert.equal((await host.wait(value => value.type === 'error')).code, 'invalid_message');
+    host.send({ type: 'room:course', course: 'glacier-crown' });
+    const update = await guest.wait(value => value.type === 'course');
+    assert.equal(update.rules.track.id, 'glacier-crown');
+    assert.equal(update.rules.track.heights.length, update.rules.track.points.length);
+    assert.ok(update.rules.car.maxSpeed < host.welcome.rules.car.maxSpeed);
+    assert.ok(update.rules.race_timeout_ms > host.welcome.rules.race_timeout_ms);
+    assert.ok(JSON.stringify(update).length < 16_384);
+    const state = await guest.wait(value => value.type === 'room' && value.course === 'glacier-crown');
+    assert.equal(state.seats.p2.ready, false);
+
+    // 새 코스의 체크포인트로 판정하고, 경주 중에는 바꿀 수 없다.
+    await readyAndStart(players);
+    await host.wait(roomMessage('live'));
+    host.send({ type: 'room:course', course: 'neon-jetty' });
+    await host.wait(value => value.type === 'error' && value.code === 'room_locked');
+    const bonus = JSON.parse(readFileSync(new URL('../shared/bonus-tracks.json', import.meta.url), 'utf8')).find(value => value.id === 'glacier-crown');
+    const point = checkpointPoints(sampleTrack(bonus), bonus.checkpoints)[0];
+    host.pose({ round: 1, x: point.x, z: point.z, cp: 0, lap: 1 });
+    await host.wait(value => value.type === 'room' && value.seats.p1.lap === 1);
+
+    // 나중에 들어온 사람도 지금 코스를 받는다.
+    players.push(await client(url, 'COURSE'));
+    assert.equal(players[2].welcome.rules.track.id, 'glacier-crown');
   } finally { cleanup(child, players); }
 });
 

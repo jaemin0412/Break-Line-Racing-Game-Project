@@ -137,6 +137,21 @@ export class AccountClient {
     return this.call('PUT', '/api/garage/paint', { vehicle, paint })
   }
 
+  /** 경주 방에서 내 닉네임을 쓰게 해 주는 일회용 표. 비회원이거나 실패하면 null. */
+  async raceTicket(): Promise<string | null> {
+    if (!this.state.user) return null
+    try {
+      const response = await this.request('/api/race-name', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS),
+        headers: { 'content-type': 'application/json' }, body: '{}',
+      })
+      const payload = await response.json() as { ticket?: unknown } | null
+      return response.ok && typeof payload?.ticket === 'string' ? payload.ticket : null
+    } catch {
+      return null
+    }
+  }
+
   private async call(method: string, path: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<AccountError | null> {
     let response: Response
     let payload: Record<string, unknown> | null = null

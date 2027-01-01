@@ -116,5 +116,16 @@
   "guide.toggle": "Show or hide this window",
   "guide.tip": "Press throttle right at the start for a 3-second boost",
   "guide.fullscreen": "Full screen",
-  "guide.fullscreenTip": "In full screen, Ctrl+W will not close the window"
+  "guide.fullscreenTip": "In full screen, Ctrl+W will not close the window",
+  "hud.youNamed": "{name} (you)",
+  "room.course": "Course",
+  "race.result": "Race results",
+  "race.close": "Close race results",
+  "race.place": "Pos",
+  "race.driver": "Driver",
+  "race.vehicle": "Vehicle",
+  "race.time": "Time",
+  "race.gap": "Gap",
+  "race.bestLap": "Best lap",
+  "race.dnf": "DNF"
 }
