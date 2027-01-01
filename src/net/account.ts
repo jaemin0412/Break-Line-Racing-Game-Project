@@ -1,9 +1,10 @@
 import LIMITS from '../../shared/account.json'
+import { DEFAULT_DRIVER_ID, isDriverId, type DriverId } from '../game/drivers'
 import { parseGhost, type Ghost } from '../game/ghost'
 import { parsePaints, type VehiclePaints } from '../game/paint'
 import { isVehicleId, type VehicleId } from '../game/vehicles'
 
-export type AccountUser = { username: string; nickname: string; selectedVehicle: VehicleId; vehicles: VehicleId[]; paints: VehiclePaints; email: string | null; /** 코드를 보냈지만 아직 인증하지 않은 주소. */ pendingEmail: string | null }
+export type AccountUser = { username: string; nickname: string; selectedVehicle: VehicleId; selectedDriver: DriverId; vehicles: VehicleId[]; paints: VehiclePaints; email: string | null; /** 코드를 보냈지만 아직 인증하지 않은 주소. */ pendingEmail: string | null }
 /** 서버 설정. `mail`이 false면 이메일 등록과 비밀번호 찾기를 쓸 수 없다. 나머지는 개인정보 안내에 보여 준다. */
 export type ServiceInfo = { mail: boolean; mailProvider: string; operator: string; contact: string }
 /** `available`이 false면 회원 서버나 DB가 꺼져 있다. 비회원으로는 계속 할 수 있다. */
@@ -92,12 +93,12 @@ export function parseLeaderboard(value: unknown): Leaderboard | null {
 
 export function parseUser(value: unknown): AccountUser | null {
   if (typeof value !== 'object' || value === null) return null
-  const { username, nickname, selectedVehicle, vehicles, paints, email, pendingEmail } = value as Record<string, unknown>
+  const { username, nickname, selectedVehicle, selectedDriver, vehicles, paints, email, pendingEmail } = value as Record<string, unknown>
   if (typeof username !== 'string' || typeof nickname !== 'string' || !Array.isArray(vehicles)) return null
   // 서버에만 있는 새 차종은 이 버전이 그릴 수 없으므로 뺀다.
   const owned = vehicles.filter(isVehicleId)
   const selected = isVehicleId(selectedVehicle) && owned.includes(selectedVehicle) ? selectedVehicle : owned[0]
-  return selected ? { username, nickname, selectedVehicle: selected, vehicles: owned, paints: parsePaints(paints), email: typeof email === 'string' ? email : null, pendingEmail: typeof pendingEmail === 'string' ? pendingEmail : null } : null
+  return selected ? { username, nickname, selectedVehicle: selected, selectedDriver: isDriverId(selectedDriver) ? selectedDriver : DEFAULT_DRIVER_ID, vehicles: owned, paints: parsePaints(paints), email: typeof email === 'string' ? email : null, pendingEmail: typeof pendingEmail === 'string' ? pendingEmail : null } : null
 }
 
 /** 회원 API 호출. 로그인 상태는 브라우저의 HttpOnly 쿠키에만 있고 스크립트는 읽지 못한다. */
@@ -111,9 +112,9 @@ export class AccountClient {
     return this.state
   }
 
-  signup(form: SignupForm, vehicle: VehicleId, paints: VehiclePaints = {}): Promise<AccountError | null> {
+  signup(form: SignupForm, vehicle: VehicleId, paints: VehiclePaints = {}, driver: DriverId = DEFAULT_DRIVER_ID): Promise<AccountError | null> {
     const { username, nickname, password, email } = form
-    return this.call('POST', '/api/signup', { username, nickname, password, email: email.trim(), privacy: PRIVACY_VERSION, vehicle, paints })
+    return this.call('POST', '/api/signup', { username, nickname, password, email: email.trim(), privacy: PRIVACY_VERSION, vehicle, paints, driver })
   }
 
   login(username: string, password: string): Promise<AccountError | null> {
@@ -147,6 +148,10 @@ export class AccountClient {
 
   selectVehicle(vehicle: VehicleId): Promise<AccountError | null> {
     return this.call('PUT', '/api/garage/vehicle', { vehicle })
+  }
+
+  selectDriver(driver: DriverId): Promise<AccountError | null> {
+    return this.call('PUT', '/api/garage/driver', { driver })
   }
 
   /** `paint`가 null이면 기본색으로 되돌린다. */

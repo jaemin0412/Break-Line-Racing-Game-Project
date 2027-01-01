@@ -14,6 +14,7 @@ import { Database, databaseConfig } from './db.mjs';
 
 const { TEST_DB_USER = '', TEST_DB_PASSWORD = '', TEST_DB_HOST = '127.0.0.1', TEST_DB_PORT = '3306' } = process.env;
 const PRIVACY = JSON.parse(readFileSync(new URL('../shared/account.json', import.meta.url), 'utf8')).privacyVersion;
+const VEHICLES = Object.keys(JSON.parse(readFileSync(new URL('../shared/rules.json', import.meta.url), 'utf8')).vehicles).sort();
 const NO_MAIL = { mail: false, mailProvider: '', operator: '', contact: '' };
 const DB_NAME = `break_line_test_${process.pid}`;
 
@@ -103,7 +104,7 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
     await t.test('signup creates the schema, grants vehicles and logs in', async () => {
       const result = await owner('POST', '/api/signup', member);
       assert.equal(result.status, 201);
-      assert.deepEqual(result.body.user, { username: 'racer_1', nickname: '번개', selectedVehicle: 'bike', vehicles: ['atv', 'bike', 'car', 'kart'], paints: { bike: '#2376ff' }, email: null, pendingEmail: null });
+      assert.deepEqual(result.body.user, { username: 'racer_1', nickname: '번개', selectedVehicle: 'bike', selectedDriver: 'racer', vehicles: VEHICLES, paints: { bike: '#2376ff' }, email: null, pendingEmail: null });
       assert.match(result.setCookie, /HttpOnly; SameSite=Lax/);
       const [[row]] = await sql.query(`SELECT password_hash FROM ${DB_NAME}.users`);
       assert.match(row.password_hash, /^scrypt\$/);
@@ -137,6 +138,13 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
       assert.equal((await server.browser()('PUT', '/api/garage/paint', { vehicle: 'car', paint: null })).status, 401);
     });
 
+    await t.test('the driver is saved and only known drivers are accepted', async () => {
+      assert.equal((await owner('PUT', '/api/garage/driver', { driver: 'robot' })).body.user.selectedDriver, 'robot');
+      assert.equal((await owner('GET', '/api/me')).body.user.selectedDriver, 'robot');
+      assert.equal((await owner('PUT', '/api/garage/driver', { driver: 'ghost' })).status, 400);
+      assert.equal((await server.browser()('PUT', '/api/garage/driver', { driver: 'racer' })).status, 401);
+    });
+
     await t.test('only owned vehicles can be selected, and only by members', async () => {
       assert.equal((await owner('PUT', '/api/garage/vehicle', { vehicle: 'tank' })).body.error, 'vehicle_not_owned');
       assert.equal((await server.browser()('PUT', '/api/garage/vehicle', { vehicle: 'kart' })).status, 401);
@@ -146,7 +154,7 @@ test('accounts on MySQL', { skip: TEST_DB_USER ? false : 'TEST_DB_USER is not se
       await sql.query(`DELETE FROM ${DB_NAME}.user_vehicles WHERE vehicle_id = 'atv'`);
       assert.ok((await owner('GET', '/api/me')).body.user.vehicles.includes('atv'));
       const [[{ count }]] = await sql.query(`SELECT COUNT(*) AS count FROM ${DB_NAME}.user_vehicles`);
-      assert.equal(count, 4);
+      assert.equal(count, VEHICLES.length);
     });
 
     await t.test('requests from another site are refused', async () => {

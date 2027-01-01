@@ -1,3 +1,4 @@
+import type { DriverId } from './drivers'
 import type { RiderAnchors } from './rider'
 import type { VehicleId } from './vehicles'
 
@@ -53,6 +54,42 @@ export const VEHICLE_MODELS: Record<VehicleId, VehicleModelSpec> = {
     lampSize: [0.3, 0.05],
     rear: { track: 0.91, z: -0.86, tyre: 0.27 },
   },
+  formula: {
+    length: 3.65, width: 2.08,
+    paint: { from: 0.3, to: 0.55, keepWhite: 1 },
+    steering: { node: 'steering_wheel', pivot: [0, 0.79, 0.285], axis: [0, 0.48, -0.878], ratio: 0.9 },
+    lean: 0,
+    rider: { scale: 1.3, hip: [0, 0.44, -0.3], crouch: -0.12, hand: [0.2, 0.8, 0.27], foot: [0.09, 0.36, 0.6], elbow: [0.9, -0.55, -0.35], knee: [0.15, 1, 0.1] },
+    exhausts: [[0.27, 0.5, -1.64], [-0.27, 0.5, -1.64]],
+    headlights: [[0.56, 0.2, 1.62], [-0.56, 0.2, 1.62]],
+    taillights: [[0, 0.47, -1.62]],
+    lampSize: [0.16, 0.035],
+    rear: { track: 0.83, z: -1.11, tyre: 0.4 },
+  },
+  aero: {
+    length: 3.6, width: 2.08,
+    paint: { from: 0.3, to: 0.55, keepWhite: 1 },
+    steering: { node: 'steering_wheel', pivot: [0, 0.8, 0.27], axis: [0, 0.48, -0.878], ratio: 0.9 },
+    lean: 0,
+    rider: { scale: 1.3, hip: [0, 0.43, -0.3], crouch: -0.12, hand: [0.2, 0.81, 0.255], foot: [0.09, 0.35, 0.6], elbow: [0.9, -0.55, -0.35], knee: [0.15, 1, 0.1] },
+    exhausts: [[0, 0.61, -1.74]],
+    headlights: [[0.57, 0.42, 0.35], [-0.57, 0.42, 0.35]],
+    taillights: [[0, 0.36, -1.65]],
+    lampSize: [0.1, 0.03],
+    rear: { track: 0.83, z: -1.2, tyre: 0.42 },
+  },
+  turbo: {
+    length: 3.56, width: 2.1,
+    paint: { from: 0.3, to: 0.55, keepWhite: 1 },
+    steering: { node: 'steering_wheel', pivot: [0, 0.79, 0.33], axis: [0, 0.48, -0.878], ratio: 0.9 },
+    lean: 0,
+    rider: { scale: 1.3, hip: [0, 0.44, -0.24], crouch: -0.12, hand: [0.2, 0.8, 0.315], foot: [0.09, 0.36, 0.66], elbow: [0.9, -0.55, -0.35], knee: [0.15, 1, 0.1] },
+    exhausts: [[0.2, 0.54, -1.56], [-0.2, 0.54, -1.56]],
+    headlights: [[0.57, 0.1, 0.69], [-0.57, 0.1, 0.69]],
+    taillights: [[0, 0.42, -1.57]],
+    lampSize: [0.16, 0.035],
+    rear: { track: 0.79, z: -1.02, tyre: 0.52 },
+  },
   bike: {
     length: 3, width: 1.1,
     paint: { from: 0.3, to: 0.55, keepWhite: 1 },
@@ -98,8 +135,8 @@ export const VEHICLE_MODELS: Record<VehicleId, VehicleModelSpec> = {
 const MODEL_NAME = /^[a-z0-9][a-z0-9._-]*\.glb$/i
 
 /** 드라이버 파일 이름. 없으면 코드로 만든 드라이버가 나온다. */
-export function driverFile(manifest: unknown): string | null {
-  const name = typeof manifest === 'object' && manifest !== null ? (manifest as { driver?: unknown }).driver : null
+export function driverFile(manifest: unknown, driver: DriverId): string | null {
+  const name = typeof manifest === 'object' && manifest !== null ? (manifest as { drivers?: Record<string, unknown> }).drivers?.[driver] : null
   return typeof name === 'string' && MODEL_NAME.test(name) ? name : null
 }
 

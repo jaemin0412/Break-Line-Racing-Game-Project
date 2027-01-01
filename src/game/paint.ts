@@ -1,10 +1,11 @@
+import RULES from '../../shared/rules.json'
 import type { VehicleId } from '../net/protocol'
 
 /** 차량마다 고른 차체 색(#rrggbb). 없는 차는 기본색을 쓴다. */
 export type VehiclePaints = Partial<Record<VehicleId, string>>
 
 export const PAINT_SAVE_KEY = 'brakeline.vehiclePaints'
-const VEHICLE_IDS: readonly VehicleId[] = ['kart', 'bike', 'atv', 'car']
+const VEHICLE_IDS = Object.keys(RULES.vehicles) as VehicleId[]
 
 export const PAINT_PRESETS = [
   { id: 'red', color: '#e5303a' }, { id: 'orange', color: '#ff7a1a' }, { id: 'yellow', color: '#ffc81f' }, { id: 'green', color: '#2fbf5b' },

@@ -28,6 +28,7 @@ import { GhostCar } from './ghostCar'
 import { ReplayRecording, type ReplayFrame } from './replay'
 import { TrackEffects, type EffectCar } from './trackEffects'
 import { VEHICLE_MODELS } from './vehicleModels'
+import { DEFAULT_DRIVER_ID, DRIVERS, isDriverId, readDriverPreference, type DriverId } from './drivers'
 import { readPaints, type VehiclePaints } from './paint'
 import { DEFAULT_VEHICLE_ID, VEHICLES, vehicleRules, type VehicleCarRules } from './vehicles'
 import rulesJson from '../../shared/rules.json'
@@ -130,6 +131,9 @@ export class Game {
   }
   private localVehicle: VehicleId
   private paints: VehiclePaints = readPaints()
+  private localDriver: DriverId = readDriverPreference()
+  /** 다른 좌석의 드라이버. AI 상대도 여기에 적는다. */
+  private readonly remoteDrivers: Record<Seat, DriverId> = { p1: DEFAULT_DRIVER_ID, p2: DEFAULT_DRIVER_ID, p3: DEFAULT_DRIVER_ID, p4: DEFAULT_DRIVER_ID }
   /** 상대가 준비할 때 고른 차체 색. 고르지 않았으면 null. */
   private readonly remotePaints: Record<Seat, string | null> = { p1: null, p2: null, p3: null, p4: null }
   /** 회원의 닉네임. 비회원이면 null. */
@@ -202,7 +206,7 @@ export class Game {
     for (const seat of SEATS) {
       this.remote[seat] = new RemoteCar()
       this.remoteGearboxes[seat] = new Gearbox()
-      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID, SEATS.indexOf(seat) + 1)
+      this.views[seat] = new CarView(SEAT_COLORS[seat], seat === 'p1' ? initialVehicle : DEFAULT_VEHICLE_ID, SEATS.indexOf(seat) + 1, seat === 'p1' ? this.localDriver : DEFAULT_DRIVER_ID)
       this.world.scene.add(this.views[seat].root)
       this.views[seat].setEffectsScene(this.world.scene)
     }
@@ -380,6 +384,11 @@ export class Game {
     this.refreshPaint()
   }
 
+  setDriver(driver: DriverId): void {
+    this.localDriver = driver
+    this.refreshPaint()
+  }
+
   /** 내 차가 앉은 자리. 관전 중이면 null. */
   private get ownSeat(): Seat | null {
     if (this.mode !== 'online') return 'p1'
@@ -391,7 +400,12 @@ export class Game {
     return (seat === this.ownSeat ? this.paints[vehicle] : this.remotePaints[seat]) ?? null
   }
 
+  private chosenDriver(seat: Seat): DriverId {
+    return seat === this.ownSeat ? this.localDriver : this.remoteDrivers[seat]
+  }
+
   private applyPaint(seat: Seat, view: CarView): void {
+    view.setDriver(this.chosenDriver(seat))
     const chosen = this.chosenPaint(seat, view.vehicleId)
     view.setColor(chosen ?? SEAT_COLORS[seat], chosen !== null)
     view.setMarker((this.mode === 'online' || this.aiRace) && seat !== this.ownSeat ? SEAT_COLORS[seat] : null)
@@ -405,6 +419,7 @@ export class Game {
   private clearRemotePaints(): void {
     for (const seat of SEATS) {
       this.remotePaints[seat] = null
+      this.remoteDrivers[seat] = DEFAULT_DRIVER_ID
       this.names[seat] = null
     }
     this.refreshPaint()
@@ -419,7 +434,7 @@ export class Game {
   setGhost(ghost: Ghost): void {
     if (this.mode !== 'time-attack' || this.aiRace || this.timeAttackFinished) return
     this.ghost?.dispose()
-    this.ghost = new GhostCar(ghost, this.track, this.world.scene)
+    this.ghost = new GhostCar(ghost, this.track, this.world.scene, this.localDriver)
   }
 
   /** AI 세 대와 3랩을 달린다. 지름길은 온라인처럼 쓰지 않는다. */
@@ -437,9 +452,9 @@ export class Game {
     this.rules = timeAttackRules(trackData)
     this.refreshCarRules()
     this.rebuild(this.rules, trackData.shortcuts)
+    this.clearRemotePaints()
     if (aiLevel !== null) this.addRivals(aiLevel)
     else this.grid = { ...this.grid, p1: this.track.pointAt(TIME_ATTACK_START_OFFSET, 0) }
-    this.clearRemotePaints()
     this.round = 0
     this.progress = { lap: 0, cp: this.track.checkpoints - 1 }
     this.timeAttackCountdownMs = this.rules.countdown_ms
@@ -476,9 +491,11 @@ export class Game {
       const driver = new AiDriver(this.track, vehicle, vehicleRules(this.rules!, vehicle), level, i)
       driver.place(point.x, point.z, point.yaw)
       this.grid[seat] = point
+      this.remoteDrivers[seat] = DRIVERS[(DRIVERS.indexOf(this.localDriver) + 1 + i) % DRIVERS.length]
       this.replaceView(seat, vehicle)
       return { seat, driver, steerVisual: 0 }
     })
+    this.refreshPaint()
     this.ownDistance = new RaceDistance(this.track.length)
     this.ownDistance.reset(this.track.nearest(this.grid.p1.x, this.grid.p1.z, this.track.id).pathS)
     this.refreshAiState()
@@ -657,6 +674,8 @@ export class Game {
     }
     for (const seat of SEATS) {
       this.remotePaints[seat] = state.seats[seat].paint ?? null
+      const driver = state.seats[seat].driver
+      this.remoteDrivers[seat] = isDriverId(driver) ? driver : DEFAULT_DRIVER_ID
       this.names[seat] = state.seats[seat].name ?? null
     }
     this.refreshPaint()
@@ -1275,7 +1294,7 @@ export class Game {
     const rotation = current.root.rotation.clone()
     const visible = current.root.visible
     current.dispose()
-    const next = new CarView(SEAT_COLORS[seat], vehicle, SEATS.indexOf(seat) + 1)
+    const next = new CarView(SEAT_COLORS[seat], vehicle, SEATS.indexOf(seat) + 1, this.chosenDriver(seat))
     this.applyPaint(seat, next)
     next.root.position.copy(position)
     next.root.rotation.copy(rotation)

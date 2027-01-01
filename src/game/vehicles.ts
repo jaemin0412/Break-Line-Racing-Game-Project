@@ -3,6 +3,9 @@ export type { VehicleId } from '../net/protocol'
 
 export const VEHICLES = [
   { id: 'kart', label: 'vehicle.kart', description: 'vehicle.kart.description' },
+  { id: 'formula', label: 'vehicle.formula', description: 'vehicle.formula.description' },
+  { id: 'aero', label: 'vehicle.aero', description: 'vehicle.aero.description' },
+  { id: 'turbo', label: 'vehicle.turbo', description: 'vehicle.turbo.description' },
   { id: 'bike', label: 'vehicle.bike', description: 'vehicle.bike.description' },
   { id: 'atv', label: 'vehicle.atv', description: 'vehicle.atv.description' },
   { id: 'car', label: 'vehicle.car', description: 'vehicle.car.description' },

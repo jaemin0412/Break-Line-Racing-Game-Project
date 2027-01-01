@@ -1,9 +1,17 @@
 {
   "vehicles": {
     "kart": "go-kart.glb",
+    "formula": "kart-formula.glb",
+    "aero": "kart-aero.glb",
+    "turbo": "kart-turbo.glb",
     "bike": "bike.glb",
     "atv": "atv.glb",
     "car": "supercar.glb"
   },
-  "driver": "driver.glb"
+  "drivers": {
+    "racer": "driver.glb",
+    "neon": "driver-neon.glb",
+    "classic": "driver-classic.glb",
+    "robot": "driver-robot.glb"
+  }
 }

@@ -26,3 +26,6 @@ Thumbs.db
 # Local captures and Webdev preview identity
 shots/
 /.manus-webdev/preview-identity.json
+
+# Python cache
+__pycache__/

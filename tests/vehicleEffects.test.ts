@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { offRoad, skidStrength } from '../src/game/trackEffects'
+import { DRIVERS } from '../src/game/drivers'
 import { VEHICLE_MODELS, driverFile, modelFiles } from '../src/game/vehicleModels'
 import { VEHICLES } from '../src/game/vehicles'
 
@@ -38,10 +39,11 @@ describe('vehicle models', () => {
   })
 
   it('드라이버 파일 이름을 읽고 잘못된 이름은 버린다', () => {
-    expect(driverFile({ driver: 'driver.glb' })).toBe('driver.glb')
-    expect(driverFile({ driver: '../driver.glb' })).toBeNull()
-    expect(driverFile({ vehicles: {} })).toBeNull()
-    expect(driverFile(null)).toBeNull()
+    expect(driverFile({ drivers: { racer: 'driver.glb' } }, 'racer')).toBe('driver.glb')
+    expect(driverFile({ drivers: { racer: '../driver.glb' } }, 'racer')).toBeNull()
+    expect(driverFile({ drivers: { racer: 'driver.glb' } }, 'neon')).toBeNull()
+    expect(driverFile({ vehicles: {} }, 'racer')).toBeNull()
+    expect(driverFile(null, 'racer')).toBeNull()
   })
 
   it('조향부와 바퀴, 드라이버의 뼈가 코드가 찾는 이름으로 들어 있다', () => {
@@ -58,6 +60,7 @@ describe('vehicle models', () => {
       expect(found.filter(name => /wheel_(front|rear)/.test(name)).length, id).toBe(id === 'bike' ? 2 : 4)
     }
     const limbs = ['upperarm', 'forearm', 'fingers', 'thigh', 'shin', 'boot'].flatMap(name => [`${name}_l`, `${name}_r`])
-    expect(names('driver.glb')).toEqual(expect.arrayContaining(['pelvis', 'chest', 'head', ...limbs]))
+    const manifest = JSON.parse(readFileSync('public/models/manifest.json', 'utf8'))
+    for (const id of DRIVERS) expect(names(driverFile(manifest, id)!), id).toEqual(expect.arrayContaining(['pelvis', 'chest', 'head', ...limbs]))
   })
 })

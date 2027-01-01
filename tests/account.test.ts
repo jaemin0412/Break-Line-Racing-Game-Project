@@ -3,7 +3,7 @@ import ko from '../src/i18n/ko.json'
 import { AccountClient, isEmail, NO_SERVICE, parseUser, validateReset, validateSignup } from '../src/net/account'
 
 const form = { username: 'Racer_1', nickname: '번개', password: 'race-day-7', confirm: 'race-day-7', email: '', consent: true }
-const user = { username: 'racer_1', nickname: '번개', selectedVehicle: 'car', vehicles: ['kart', 'car'], paints: { car: '#2376ff' }, email: 'a@example.com', pendingEmail: null }
+const user = { username: 'racer_1', nickname: '번개', selectedVehicle: 'car', selectedDriver: 'neon', vehicles: ['kart', 'car'], paints: { car: '#2376ff' }, email: 'a@example.com', pendingEmail: null }
 const reply = (status: number, body: unknown) => vi.fn(async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })) as unknown as typeof fetch
 
 describe('signup form', () => {
@@ -53,6 +53,10 @@ describe('account client', () => {
   it('ignores vehicles this build cannot draw', () => {
     expect(parseUser({ ...user, selectedVehicle: 'tank', vehicles: ['tank', 'bike'] })).toMatchObject({ selectedVehicle: 'bike', vehicles: ['bike'] })
     expect(parseUser({ ...user, vehicles: 'car' })).toBeNull()
+  })
+
+  it('falls back to the first driver when the server sends an unknown one', () => {
+    for (const selectedDriver of ['ghost', undefined, 3]) expect(parseUser({ ...user, selectedDriver })?.selectedDriver).toBe('racer')
   })
 
   it('has Korean text for every error the server can send', () => {

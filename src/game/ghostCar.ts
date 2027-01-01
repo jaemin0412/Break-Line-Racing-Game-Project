@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { CarView } from './carView'
+import type { DriverId } from './drivers'
 import { GhostPlayer, type Ghost, type GhostPose } from './ghost'
 import type { Track } from './track'
 
@@ -20,10 +21,10 @@ export class GhostCar {
   private disposed = false
   private pathId: string
 
-  constructor(ghost: Ghost, private readonly track: Track, scene: THREE.Scene) {
+  constructor(ghost: Ghost, private readonly track: Track, scene: THREE.Scene, driver: DriverId) {
     this.player = new GhostPlayer(ghost)
     this.pathId = track.id
-    this.view = new CarView(COLOR, ghost.vehicle)
+    this.view = new CarView(COLOR, ghost.vehicle, 1, driver)
     this.view.setVisible(false)
     // 조명 수가 바뀌면 씬의 셰이더를 모두 다시 컴파일하므로 고스트의 조명은 처음부터 떼어 둔다.
     const lights: THREE.Object3D[] = []
