@@ -14,7 +14,7 @@ const FAST = { COUNTDOWN_MS: '120', MIN_LAP_MS: '250', FINISHED_MS: '150', RACE_
 async function startServer(env = {}) {
   const child = spawn(process.execPath, ['authoritative_server.mjs'], {
     cwd: import.meta.dirname,
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', ALLOWED_ORIGINS: '', ...FAST, ...env },
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', ALLOWED_ORIGINS: '', DB_USER: '', ...FAST, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errors = '';

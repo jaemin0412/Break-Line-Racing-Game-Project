@@ -29,7 +29,7 @@ function multiplayerBootstrap(signalingUrl: string | undefined): Plugin {
 
 // Relative base keeps production output portable; the Session owns preview HOST/PORT.
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', ['HOST', 'PORT', 'GAME_MULTIPLAYER_'])
+  const env = loadEnv(mode, '.', ['HOST', 'PORT', 'GAME_MULTIPLAYER_', 'GAME_API_URL'])
   const port = Number(env.PORT ?? 3000)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT')
   return {
@@ -37,6 +37,8 @@ export default defineConfig(({ mode }) => {
     plugins: [manusGameTuning(), multiplayerBootstrap(env.GAME_MULTIPLAYER_SIGNALING_URL)],
     server: {
       host: env.HOST ?? '127.0.0.1', port, strictPort: true,
+      // 회원 API는 로그인 쿠키 때문에 게임과 같은 주소로 보여야 한다. Origin 검사가 통과하도록 Host는 바꾸지 않는다.
+      proxy: { '/api': { target: env.GAME_API_URL ?? 'http://127.0.0.1:8787', changeOrigin: false } },
       allowedHosts: ['.manuspre.computer', '.manus.computer', '.manus-asia.computer', '.manuscomputer.ai', '.manusvm.computer', 'localhost', '127.0.0.1'],
     },
     build: { target: 'es2022', assetsInlineLimit: 0, chunkSizeWarningLimit: 4600, sourcemap: false },

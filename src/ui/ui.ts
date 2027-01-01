@@ -8,11 +8,13 @@ import type { CornerPreview } from '../game/cornerPreview'
 import type { Track } from '../game/track'
 import { readBestTotal } from '../game/timeAttackRecord'
 import type { TimeAttackTrack } from '../game/tracks'
-import { VEHICLES, vehicleStats, writeVehiclePreference, type VehicleId, type VehicleStat } from '../game/vehicles'
+import { VEHICLES, type VehicleId } from '../game/vehicles'
+import type { AccountState } from '../net/account'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
-import rulesJson from '../../shared/rules.json'
+import { ACCOUNT_TEMPLATE, AccountPanel, type AccountActions } from './accountPanel'
+import { GARAGE_TEMPLATE, GaragePanel, renderStats, statBars } from './garagePanel'
 
-export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results'
+export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account'
 /** Connection status shown before the first snapshot or when the service is not usable. */
 export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'room-not-found' | 'room-exists' | 'online'
 
@@ -22,7 +24,7 @@ export type HudMapView = {
   players: Record<Seat, { x: number; z: number; yaw: number } | null>
 }
 
-export type UiActions = {
+export type UiActions = AccountActions & {
   play(room: string, action?: 'auto' | 'room:create' | 'room:join'): void
   ready(ready: boolean): void
   startRace(): void
@@ -70,7 +72,8 @@ const ICON = {
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="16" width="16" height="3" rx="1.5" fill="currentColor"/></svg>',
 }
 
-const VEHICLE_STATS: readonly VehicleStat[] = ['speed', 'accel', 'grip', 'drift']
+/** 안내 한 줄을 보여 주는 시간. */
+const TOAST_MS = 3200
 /** 구간 기록 차이를 보여 주는 시간. */
 const SPLIT_VISIBLE_MS = 2600
 /** 출발하고 이 시간이 지나면 조작 안내를 치워 화면을 비운다. */
@@ -110,6 +113,10 @@ export class Ui {
   private noticeKey = ''
   private selectedTrackId = ''
   private selectedVehicleId: VehicleId
+  private readonly garage: GaragePanel
+  private readonly account: AccountPanel
+  private nickname: string | null = null
+  private toastTimer = 0
   private miniMapTrackId = ''
   private miniMapBounds: { cx: number; cz: number; size: number } | null = null
   private miniMapLast = 0
@@ -129,12 +136,14 @@ export class Ui {
     try { savedTrack = localStorage.getItem('brakeline.timeAttackTrack') } catch {}
     this.selectedTrackId = tracks.some(track => track.id === savedTrack) ? savedTrack! : tracks[0].id
     this.root.innerHTML = this.template()
+    this.garage = new GaragePanel(this.root, i18n, initialVehicleId)
+    this.account = new AccountPanel(this.root, i18n, actions, () => this.back())
     this.renderTrackOptions()
-    this.renderVehicleOptions()
+    this.renderVehicle()
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
-      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle')) this.audio.play('ui')
+      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle, .garage-card')) this.audio.play('ui')
     })
     window.addEventListener('keydown', e => this.onKey(e))
     i18n.onChange(() => this.translate())
@@ -176,6 +185,33 @@ export class Ui {
       if (first && this.input.method !== 'touch') first.focus({ preventScroll: true })
       else (document.activeElement as HTMLElement | null)?.blur?.()
     })
+  }
+
+  /** 차고가 열려 있으면 지금 미리 보는 차. */
+  get garageVehicle(): VehicleId | null {
+    return this.screen === 'garage' ? this.garage.preview : null
+  }
+
+  setVehicle(id: VehicleId): void {
+    this.selectedVehicleId = id
+    this.garage.setSelected(id)
+    this.renderVehicle()
+  }
+
+  setAccount(state: AccountState): void {
+    this.nickname = state.user?.nickname ?? null
+    this.garage.setOwner(this.nickname, state.user?.vehicles)
+    this.account.setState(state)
+    this.renderAccountBar()
+  }
+
+  /** 화면 위쪽에 잠깐 뜨는 안내. */
+  toast(key: string): void {
+    const element = this.q('.toast')
+    element.textContent = this.i18n.t(key)
+    element.classList.add('is-active')
+    window.clearTimeout(this.toastTimer)
+    this.toastTimer = window.setTimeout(() => element.classList.remove('is-active'), TOAST_MS)
   }
 
   setBootProgress(progress: number): void {
@@ -460,7 +496,7 @@ export class Ui {
   // ─── events ─────────────────────────────────────────────────────────────
 
   private onClick(e: MouseEvent): void {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], .toggle, .seg button')
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], [data-garage-vehicle], .toggle, .seg button')
     if (!target) return
     this.audio.unlock()
     if (target.matches('.toggle')) {
@@ -474,6 +510,11 @@ export class Ui {
       const key = target.parentElement!.dataset.setting
       if (key === 'quality') this.actions.settings({ quality: target.dataset.value as Quality })
       this.refreshSettings()
+      this.audio.play('ui')
+      return
+    }
+    if (target.dataset.garageVehicle) {
+      this.garage.show(target.dataset.garageVehicle as VehicleId)
       this.audio.play('ui')
       return
     }
@@ -496,7 +537,25 @@ export class Ui {
       case 'invite': this.actions.invite(); break
       case 'settings': this.push('settings'); break
       case 'back': this.back(); break
+      case 'garage':
+        this.garage.setSelected(this.selectedVehicleId)
+        this.push('garage')
+        break
+      case 'garage-select':
+        if (!this.garage.canSelect) break
+        this.actions.vehicle(this.garage.preview)
+        this.back()
+        break
+      case 'account-login': this.openAccount('login'); break
+      case 'account-signup': this.openAccount('signup'); break
+      case 'account-switch': this.account.toggle(); break
+      case 'account-logout': this.actions.logout(); break
     }
+  }
+
+  private openAccount(mode: 'login' | 'signup'): void {
+    this.account.open(mode)
+    this.push('account')
   }
 
   private play(action: 'auto' | 'room:create' | 'room:join' = 'auto'): void {
@@ -518,15 +577,6 @@ export class Ui {
       this.renderTrackMeta()
       return
     }
-    if (el.matches('.vehicle-select')) {
-      const choice = VEHICLES.find(vehicle => vehicle.id === el.value)
-      if (!choice) return
-      this.selectedVehicleId = choice.id
-      writeVehiclePreference(choice.id)
-      this.actions.vehicle(choice.id)
-      this.renderVehicleMeta()
-      return
-    }
     if (el.matches('.room-input')) {
       el.value = sanitizeRoom(el.value)
       el.classList.remove('is-invalid')
@@ -545,8 +595,8 @@ export class Ui {
       return
     }
     if (this.screen === 'hud' || this.screen === 'boot') return
-    if ((e.target as HTMLElement).matches('.track-select, .vehicle-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
-    const typing = (e.target as HTMLElement).matches?.('input[type="text"]')
+    if ((e.target as HTMLElement).matches('.track-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
+    const typing = (e.target as HTMLElement).matches?.('input[type="text"], input[type="password"]')
     if (typing && e.code === 'Enter' && this.screen === 'title') {
       e.preventDefault()
       this.play((e.target as HTMLInputElement).value ? 'room:join' : 'room:create')
@@ -562,10 +612,20 @@ export class Ui {
       }
       return
     }
+    if (this.screen === 'garage' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+      e.preventDefault()
+      this.cycleGarage(e.code === 'ArrowRight' ? 1 : -1)
+      return
+    }
     if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
       e.preventDefault()
       this.moveFocus(e.code === 'ArrowDown' ? 1 : -1)
     }
+  }
+
+  private cycleGarage(direction: 1 | -1): void {
+    this.garage.cycle(direction)
+    this.audio.play('ui')
   }
 
   /** Per-frame gamepad menu navigation (keyboard uses native focus + onKey). */
@@ -588,7 +648,10 @@ export class Ui {
     if (Math.abs(y) > 0.6 && this.navRepeat <= 0) {
       this.moveFocus(y < 0 ? 1 : -1)
       this.navRepeat = 0.22
-    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('.track-select, .vehicle-select')) {
+    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && this.screen === 'garage') {
+      this.cycleGarage(x > 0 ? 1 : -1)
+      this.navRepeat = 0.28
+    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('.track-select')) {
       const select = active as HTMLSelectElement
       const count = select.options.length
       select.selectedIndex = (select.selectedIndex + Math.sign(x) + count) % count
@@ -606,7 +669,7 @@ export class Ui {
     } else if (Math.abs(y) < 0.3 && Math.abs(x) < 0.3) {
       this.navRepeat = 0
     }
-    if (this.input.consume('confirm') && !active?.matches('.track-select, .vehicle-select')) active?.click()
+    if (this.input.consume('confirm') && !active?.matches('.track-select')) active?.click()
     if (this.input.consume('back') && this.screen !== 'title') this.back()
   }
 
@@ -640,7 +703,10 @@ export class Ui {
     this.renderPrompts()
     this.renderHint()
     this.renderTrackOptions()
-    this.renderVehicleOptions()
+    this.renderVehicle()
+    this.garage.render()
+    this.account.render()
+    this.renderAccountBar()
     this.hudCache.clear()
     document.title = this.i18n.t('game.title')
   }
@@ -668,27 +734,29 @@ export class Ui {
     this.renderTrackMeta()
   }
 
-  private renderVehicleOptions(): void {
-    const select = this.q<HTMLSelectElement>('.vehicle-select')
-    select.replaceChildren(...VEHICLES.map(vehicle => {
-      const option = document.createElement('option')
-      option.value = vehicle.id
-      option.textContent = this.i18n.t(vehicle.label)
-      return option
-    }))
-    select.value = this.selectedVehicleId
-    this.renderVehicleMeta()
+  private renderVehicle(): void {
+    const vehicle = VEHICLES.find(item => item.id === this.selectedVehicleId) ?? VEHICLES[0]
+    this.q('.vehicle-name').textContent = this.i18n.t(vehicle.label)
+    renderStats(this.q('.vehicle-card'), vehicle.id, this.i18n)
   }
 
-  private renderVehicleMeta(): void {
-    const vehicle = VEHICLES.find(item => item.id === this.selectedVehicleId) ?? VEHICLES[0]
-    this.q('.vehicle-description').textContent = this.i18n.t(vehicle.description)
-    const stats = vehicleStats(rulesJson.vehicles, vehicle.id)
-    for (const stat of VEHICLE_STATS) {
-      const row = this.q(`.vehicle-stat[data-stat="${stat}"]`)
-      row.querySelector<HTMLElement>('u')!.style.transform = `scaleX(${stats[stat].toFixed(2)})`
-      row.setAttribute('aria-label', `${this.i18n.t(`vehicle.stat.${stat}`)} ${Math.round(stats[stat] * 100)}%`)
+  private renderAccountBar(): void {
+    const button = (action: string, key: string) => {
+      const element = document.createElement('button')
+      element.type = 'button'
+      element.dataset.action = action
+      element.dataset.nav = ''
+      element.textContent = this.i18n.t(key)
+      return element
     }
+    const bar = this.q('.account-bar')
+    if (!this.nickname) {
+      bar.replaceChildren(button('account-login', 'account.login'), button('account-signup', 'account.signup'))
+      return
+    }
+    const name = document.createElement('b')
+    name.textContent = this.nickname
+    bar.replaceChildren(name, button('account-logout', 'account.logout'))
   }
 
   private renderTrackMeta(): void {
@@ -771,11 +839,10 @@ export class Ui {
       <button data-nav class="btn" data-action="time-attack"><span data-i18n="menu.timeAttack"></span></button>
       <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
     </nav>
-    <div class="vehicle-picker">
-      <label id="vehicle-select-label" for="vehicle-select" data-i18n="menu.vehicle"></label>
-      <select data-nav class="vehicle-select" id="vehicle-select" aria-labelledby="vehicle-select-label"></select>
-      <p class="vehicle-description"></p>
-      <div class="vehicle-stats">${VEHICLE_STATS.map(stat => `<div class="vehicle-stat" data-stat="${stat}" role="img"><span data-i18n="vehicle.stat.${stat}"></span><i><u></u></i></div>`).join('')}</div>
+    <div class="vehicle-card">
+      <div class="vehicle-card-text"><span data-i18n="menu.vehicle"></span><b class="vehicle-name"></b></div>
+      <button data-nav class="btn" data-action="garage"><span data-i18n="garage.open"></span></button>
+      ${statBars()}
     </div>
     <div class="track-picker">
       <label for="track-select" data-i18n="menu.track"></label>
@@ -784,12 +851,17 @@ export class Ui {
     </div>
     <p class="title-note" data-i18n="menu.note"></p>
   </div>
+  <div class="account-bar"></div>
   <section class="track-record-board title-record-board" aria-labelledby="title-track-records-heading">
     <h2 id="title-track-records-heading" data-i18n="menu.track.records"></h2>
     <ul class="track-record-list"></ul>
   </section>
   <footer class="bottom-bar"><div class="prompts"></div><small data-i18n="credits.fonts"></small></footer>
 </section>
+
+${GARAGE_TEMPLATE}
+${ACCOUNT_TEMPLATE}
+<div class="toast" role="status"></div>
 
 <section class="screen screen-results screen-modal" data-screen="results">
   <div class="modal result-panel">

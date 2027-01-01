@@ -126,6 +126,17 @@ export class Renderer {
     return this.gl.compileAsync(scene, camera)
   }
 
+  /** 나중에 장면에 나올 물체의 셰이더를 미리 만든다. 후처리 여부에 따라 셰이더가 달라 실제로 그릴 타깃에 맞춘다. */
+  async prepare(object: THREE.Object3D, scene: THREE.Scene, camera: THREE.PerspectiveCamera): Promise<void> {
+    const target = this.preset.bloom ? new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }) : null
+    const before = this.gl.getRenderTarget()
+    this.gl.setRenderTarget(target)
+    const compiled = this.gl.compileAsync(object, camera, scene)
+    this.gl.setRenderTarget(before)
+    target?.dispose()
+    await compiled
+  }
+
   private ensureComposer(scene: THREE.Scene, camera: THREE.PerspectiveCamera): EffectComposer | undefined {
     if (!this.preset.bloom) return undefined
     if (this.composer && this.scene === scene && this.camera === camera) return this.composer

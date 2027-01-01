@@ -319,6 +319,8 @@ export class CarView {
   private hasModelHeadlights = false
   private retainedExternalAsset: ExternalModelAsset | null = null
   private disposed = false
+  /** 차체와 드라이버 모델이 모두 붙으면 끝난다. 파일이 없으면 코드로 만든 차로 끝난다. */
+  readonly ready: Promise<unknown>
 
   constructor(color: string, vehicleId: VehicleId = 'kart', number = 1) {
     this.vehicleId = vehicleId
@@ -422,12 +424,13 @@ export class CarView {
     const boxy = vehicleId === 'kart' || vehicleId === 'car'
     this.shell.visible = boxy
     this.alternate.visible = !boxy
+    let driver: Promise<void> | undefined
     if (this.spec.rider) {
       this.rider = new Rider(color, number, this.spec.rider)
       ;(boxy ? this.shell : this.alternate).add(this.rider.group)
-      void this.attachDriver(this.rider)
+      driver = this.attachDriver(this.rider)
     }
-    void this.attachExternalModel()
+    this.ready = Promise.all([driver, this.attachExternalModel()])
   }
 
   private async attachDriver(rider: Rider): Promise<void> {
@@ -915,6 +918,10 @@ export class CarView {
     rearLight.castShadow = false
     this.alternate.add(frontLight, rearLight)
     for (const x of [-0.36, 0.36]) this.addExhaust(this.alternate, x, 0.44, -0.89)
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed
   }
 
   setVisible(visible: boolean): void {

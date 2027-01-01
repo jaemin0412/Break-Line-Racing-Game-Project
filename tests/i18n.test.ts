@@ -22,7 +22,7 @@ describe('dictionary', () => {
   })
 
   it('covers every key the UI and the game reference', () => {
-    const sources = ['src/ui/ui.ts', 'src/main.ts', 'src/game/game.ts'].map(read).join('\n')
+    const sources = ['src/ui/ui.ts', 'src/ui/accountPanel.ts', 'src/ui/garagePanel.ts', 'src/main.ts', 'src/game/game.ts'].map(read).join('\n')
     const referenced = new Set<string>()
     for (const match of sources.matchAll(/data-i18n(?:-label|-placeholder)?="([^"]+)"/g)) referenced.add(match[1])
     for (const match of sources.matchAll(/\bt\('([^']+)'/g)) referenced.add(match[1])

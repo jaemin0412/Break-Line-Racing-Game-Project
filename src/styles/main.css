@@ -232,11 +232,10 @@ kbd.x { background: #3f8cff; }
 .room-input.is-invalid { border-color: var(--red); }
 .room-input::placeholder { color: rgba(255, 247, 232, 0.4); letter-spacing: 0.08em; }
 .room-help { margin: -12px 0 0; max-width: 44ch; color: rgba(255,247,232,.76); font: 600 12px/1.45 var(--body); letter-spacing: .01em; text-shadow: 0 2px 0 var(--ink); }
-.track-picker, .vehicle-picker { display: grid; grid-template-columns: auto minmax(180px, 270px); align-items: center; gap: 8px 14px; width: fit-content; padding: 10px 14px; border: 2px solid rgba(255,247,232,.18); border-radius: 10px; background: rgba(19,17,42,.72); font: 800 12px var(--display); letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 2px 0 var(--ink); }
-.track-picker > label, .vehicle-picker > label { grid-column: 1; }
-.track-select, .vehicle-select { grid-column: 2; width: 100%; min-height: 40px; padding: 0 12px; border: 2px solid var(--ink-3); border-radius: 7px; background: var(--ink); color: var(--cream); font: 700 14px var(--body); letter-spacing: .02em; cursor: pointer; }
-.track-select:focus-visible, .track-select:focus, .vehicle-select:focus-visible, .vehicle-select:focus { outline: 2px solid var(--gold); }
-.vehicle-description { grid-column: 1 / -1; margin: 0; color: rgba(255,247,232,.72); font: 600 11px var(--body); letter-spacing: .02em; text-transform: none; }
+.track-picker { display: grid; grid-template-columns: auto minmax(180px, 270px); align-items: center; gap: 8px 14px; width: fit-content; padding: 10px 14px; border: 2px solid rgba(255,247,232,.18); border-radius: 10px; background: rgba(19,17,42,.72); font: 800 12px var(--display); letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 2px 0 var(--ink); }
+.track-picker > label { grid-column: 1; }
+.track-select { grid-column: 2; width: 100%; min-height: 40px; padding: 0 12px; border: 2px solid var(--ink-3); border-radius: 7px; background: var(--ink); color: var(--cream); font: 700 14px var(--body); letter-spacing: .02em; cursor: pointer; }
+.track-select:focus-visible, .track-select:focus { outline: 2px solid var(--gold); }
 .track-picker-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font: 700 11px var(--body); letter-spacing: .02em; text-transform: none; }
 .track-stars, .result-stars { color: var(--gold); letter-spacing: .16em; text-shadow: 0 2px 5px rgba(255,211,92,.3); }
 .track-difficulty { color: var(--cyan); font: 800 12px var(--display); }
@@ -396,7 +395,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .logo-text { font-size: clamp(42px, 12vw, 74px); }
   .logo-gem { width: 42px; }
   .tagline { margin: 0 0 4px; font-size: 14px; }
-  .track-picker, .vehicle-picker { grid-template-columns: 1fr minmax(130px, 1.4fr); width: 100%; }
+  .track-picker { grid-template-columns: 1fr minmax(130px, 1.4fr); width: 100%; }
   .track-picker-meta { font-size: 10px; }
   .title-note { max-width: 45ch; font-size: 12px; }
   .screen-title .bottom-bar { display: none; }
@@ -670,7 +669,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .room-input:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(217,255,99,.14), inset 0 1px 8px rgba(0,0,0,.25); }
 .room-help { margin: -7px 0 0; padding-left: 2px; color: rgba(225,236,244,.63); font-size: 11px; text-shadow: none; }
 
-.track-picker, .vehicle-picker {
+.track-picker {
   grid-template-columns: 92px minmax(0, 1fr);
   gap: 7px 12px;
   width: 100%;
@@ -681,10 +680,9 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   letter-spacing: .08em;
   text-shadow: none;
 }
-.track-picker > label, .vehicle-picker > label { color: rgba(234,243,250,.72); }
-.track-select, .vehicle-select { min-width: 0; border: 1px solid rgba(213,230,241,.17); border-radius: 8px; background: rgba(4,11,18,.74); color: #f4f8fb; }
-.track-select:focus-visible, .vehicle-select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
-.vehicle-description { color: rgba(220,232,241,.58); }
+.track-picker > label { color: rgba(234,243,250,.72); }
+.track-select { min-width: 0; border: 1px solid rgba(213,230,241,.17); border-radius: 8px; background: rgba(4,11,18,.74); color: #f4f8fb; }
+.track-select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .track-stars { color: var(--gold); }
 .track-difficulty { color: var(--cyan); }
 .track-best { color: var(--gold); }
@@ -779,4 +777,98 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
   .hud-corner svg { width: 26px; height: 26px; }
   .screen-hud .hud-arcade-pop { top: calc(166px + var(--safe-t)); }
   .hint { bottom: calc(262px + var(--safe-b)); max-width: calc(100vw - 32px); font-size: 12px; }
+}
+
+/* ─── 차고, 회원 ───────────────────────────────────────────────────────── */
+.vehicle-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; width: 100%; padding: 10px 12px; border: 1px solid rgba(230,240,247,.12); border-radius: 12px; background: rgba(226,239,248,.055); }
+.vehicle-card-text { display: grid; gap: 3px; }
+.vehicle-card-text span { color: rgba(234,243,250,.66); font: 700 11px/1.2 var(--body); }
+.vehicle-name { font: 700 18px/1.2 var(--body); }
+.title-block .vehicle-card .btn { width: auto; padding: 10px 16px; }
+
+.account-bar { position: absolute; top: calc(14px + var(--safe-t)); right: calc(70px + var(--safe-r)); height: 42px; display: flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid rgba(255,255,255,.2); border-radius: 11px; background: rgba(10,14,20,.76); font: 700 13px/1 var(--body); }
+.account-bar b { max-width: 14em; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gold); }
+.account-bar button { height: 30px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; cursor: pointer; }
+.account-bar button:is(:hover, :focus-visible) { background: rgba(217,255,99,.16); outline: none; }
+
+.account-modal { width: min(430px, calc(100vw - 32px)); gap: 14px; padding: 26px 30px 22px; clip-path: none; border: 1px solid rgba(228,240,250,.16); border-radius: 18px; background: linear-gradient(145deg, rgba(10,20,30,.97), rgba(13,26,38,.95)); }
+.account-modal::before { display: none; }
+.account-title { font-size: 30px; font-style: normal; }
+.account-lead { margin: -6px 0 2px; color: rgba(225,236,244,.72); font-size: 13px; text-align: center; word-break: keep-all; }
+.account-fields { display: grid; gap: 11px; width: 100%; }
+.account-modal[data-mode='login'] .signup-only { display: none; }
+.account-field { display: grid; gap: 5px; font: 700 12px/1.3 var(--body); color: rgba(234,243,250,.8); }
+.account-field input { width: 100%; height: 44px; padding: 0 13px; border: 1px solid rgba(213,230,241,.22); border-radius: 9px; outline: none; background: rgba(4,10,16,.72); color: #fff; font: 500 16px var(--body); user-select: text; -webkit-user-select: text; }
+.account-field input:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(217,255,99,.14); }
+.account-field.is-invalid input { border-color: var(--red); }
+.account-field small { color: rgba(220,232,241,.56); font: 500 11px/1.3 var(--body); }
+.account-field small:empty { display: none; }
+.account-error { margin: 0; min-height: 1.4em; color: #ff8a9c; font: 700 13px/1.4 var(--body); text-align: center; word-break: keep-all; }
+.account-modal .menu { gap: 8px; }
+.account-switch { padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--gold); font: 700 13px var(--body); cursor: pointer; }
+.account-switch:is(:hover, :focus-visible) { outline: none; text-decoration: underline; text-underline-offset: 3px; }
+
+:is(.account-modal, .garage-dock) .btn { min-width: 0; padding: 12px 20px; border: 1px solid rgba(226,239,248,.16); border-radius: 11px; background: rgba(226,239,248,.06); color: #edf4f9; font: 700 15px/1.25 var(--body); letter-spacing: 0; text-align: center; text-transform: none; }
+:is(.account-modal, .garage-dock) .btn::before, :is(.account-modal, .garage-dock) .btn::after, :is(.account-modal, .garage-dock) .btn span::before { display: none; }
+:is(.account-modal, .garage-dock) .menu .btn:is(:hover, :focus-visible, :focus), .garage-dock .btn:is(:hover, :focus-visible, :focus) { transform: none; border-color: var(--gold); background: rgba(217,255,99,.12); color: #fff; }
+:is(.account-modal, .garage-dock) .btn.btn-primary { border-color: transparent; background: #d0f95a; color: #10180a; }
+:is(.account-modal, .garage-dock) .btn.btn-primary:is(:hover, :focus-visible, :focus) { background: #e7ff9a; color: #10180a; box-shadow: 0 0 0 3px rgba(217,255,99,.3); }
+.garage-dock .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.garage-head { position: absolute; top: calc(26px + var(--safe-t)); left: calc(clamp(18px, 4vw, 56px) + var(--safe-l)); display: grid; gap: 6px; }
+.garage-head h2 { margin: 0; font: 800 38px/1.05 var(--display); }
+.garage-head p { margin: 0; max-width: 34ch; color: rgba(225,236,244,.72); font-size: 13px; line-height: 1.5; word-break: keep-all; }
+.garage-info { position: absolute; top: 46%; right: calc(clamp(18px, 4vw, 56px) + var(--safe-r)); width: min(270px, 26vw); transform: translateY(-50%); }
+.garage-name { margin: 0; font: 800 30px/1.15 var(--display); }
+.garage-description { margin: 8px 0 20px; color: rgba(225,236,244,.78); font-size: 14px; line-height: 1.55; word-break: keep-all; }
+.garage-info .vehicle-stats { grid-template-columns: 1fr; gap: 12px; }
+.garage-info .vehicle-stat { grid-template-columns: 62px 1fr; font-size: 13px; }
+.garage-info .vehicle-stat i { height: 7px; }
+.garage-hint { position: absolute; left: 0; right: 0; bottom: calc(122px + var(--safe-b)); margin: 0; color: rgba(225,236,244,.55); font-size: 12px; text-align: center; }
+.garage-dock { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: stretch; justify-content: center; gap: 18px; padding: 20px calc(24px + var(--safe-r)) calc(24px + var(--safe-b)) calc(24px + var(--safe-l)); background: linear-gradient(0deg, rgba(4,9,14,.88), transparent); }
+.garage-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 148px)); gap: 10px; }
+.garage-card { display: grid; align-content: center; gap: 5px; min-height: 72px; padding: 10px 14px; border: 1px solid rgba(226,239,248,.16); border-radius: 12px; background: rgba(14,24,34,.84); color: #edf4f9; text-align: left; cursor: pointer; outline: none; transition: border-color .15s, background .15s; }
+.garage-card b { font: 700 16px/1.2 var(--body); }
+.garage-card small { color: rgba(225,236,244,.6); font: 500 12px/1.2 var(--body); }
+.garage-card.is-selected small { color: var(--cyan); font-weight: 700; }
+.garage-card:hover, .garage-card:focus-visible { border-color: rgba(217,255,99,.6); }
+.garage-card[aria-pressed='true'] { border-color: var(--gold); background: rgba(48,62,26,.86); box-shadow: inset 0 0 0 1px var(--gold); }
+.garage-actions { display: flex; gap: 10px; }
+.garage-actions .btn-primary { min-width: 150px; }
+
+.toast { position: absolute; z-index: 30; top: calc(70px + var(--safe-t)); left: 50%; max-width: min(520px, calc(100vw - 32px)); padding: 12px 20px; border: 1px solid rgba(217,255,99,.45); border-radius: 11px; background: rgba(8,15,22,.94); font: 700 14px/1.45 var(--body); text-align: center; word-break: keep-all; opacity: 0; visibility: hidden; transform: translate(-50%, -8px); transition: opacity .2s, transform .2s, visibility .2s; }
+.toast.is-active { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+
+/* 계정 막대가 생겨 기록판을 그 아래로 내린다. */
+.title-record-board { max-height: calc(100dvh - 180px - var(--safe-t) - var(--safe-b)); }
+
+@media (max-width: 900px) {
+  .garage-info { top: calc(118px + var(--safe-t)); left: calc(18px + var(--safe-l)); right: auto; width: min(230px, 52vw); transform: none; }
+  .garage-name { font-size: 22px; }
+  .garage-description { margin: 5px 0 10px; font-size: 12px; }
+  .garage-info .vehicle-stats { gap: 7px; }
+  .garage-head { top: calc(16px + var(--safe-t)); left: calc(18px + var(--safe-l)); right: calc(64px + var(--safe-r)); }
+  .garage-head h2 { font-size: 28px; }
+  .garage-dock { flex-direction: column; gap: 10px; padding-top: 12px; }
+  .garage-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .garage-card { min-height: 56px; padding: 8px; }
+  .garage-card b { font-size: 13px; }
+  .garage-card small { font-size: 11px; }
+  .garage-actions .btn { flex: 1; }
+  .garage-hint { display: none; }
+}
+@media (max-height: 520px) {
+  .account-modal { gap: 8px; padding: 14px 22px; }
+  .garage-description { display: none; }
+}
+@media (max-width: 720px), (max-height: 520px) {
+  .account-bar { top: calc(14px + var(--safe-t)); right: calc(58px + var(--safe-r)); height: 38px; }
+  .screen-title .account-bar { z-index: 2; }
+}
+.garage-info { padding: 18px 20px; border-radius: 14px; background: rgba(8,15,22,.62); }
+@media (max-width: 900px) { .garage-info { padding: 12px 14px; } }
+@media (max-width: 720px) {
+  .account-bar { top: calc(10px + var(--safe-t)); right: calc(56px + var(--safe-r)); }
+  #ui[data-active-screen='title'] .audio-toggle { top: calc(10px + var(--safe-t)); }
+  .title-block { top: calc(58px + var(--safe-t)); max-height: calc(100dvh - 68px - var(--safe-t) - var(--safe-b)); }
 }
