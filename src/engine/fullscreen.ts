@@ -17,6 +17,8 @@ export async function toggleFullscreen(): Promise<void> {
     }
     await document.documentElement.requestFullscreen()
     await keyboard()?.lock?.(RESERVED_KEYS)
+    // 휴대폰에서는 가로 화면으로 고정한다. iOS Safari는 지원하지 않아 안내 화면이 대신한다.
+    if (matchMedia('(pointer: coarse)').matches) await (screen.orientation as ScreenOrientation & { lock?: (kind: string) => Promise<void> }).lock?.('landscape')
   } catch {
     // 전체 화면을 거절하는 브라우저에서도 게임은 그대로 이어진다.
   }

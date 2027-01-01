@@ -54,27 +54,27 @@ try {
   await page.waitForSelector('.screen-title.is-active', { timeout: 30_000 })
   const titleRecordRows = await page.locator('.screen-title .track-record-list li').count()
   if (titleRecordRows !== 5) throw new Error(`title screen did not list all five course records: ${titleRecordRows}`)
-  const gamepadBefore = await page.locator('#track-select').inputValue()
+  await page.click('[data-action="time-attack"]')
+  await page.waitForSelector('.screen-course.is-active')
   await page.evaluate(`(() => {
     const pad = { connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
     Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
     window.__smokeGamepad = pad
-    document.querySelector('#track-select').focus()
   })()`)
   const gamepadNavigation = await page.evaluate(`(() => {
-    const select = document.querySelector('#track-select')
-    const before = select.value
+    const selected = () => document.querySelector('.course-card[aria-pressed="true"]').dataset.course
+    const before = selected()
     window.__smokeGamepad.axes[0] = 1
     window.__game.input.update()
     window.__game.ui.frame(0.24)
-    const right = select.value
+    const right = selected()
     window.__smokeGamepad.axes[0] = 0
     window.__game.input.update()
     window.__game.ui.frame(0.24)
     window.__smokeGamepad.axes[0] = -1
     window.__game.input.update()
     window.__game.ui.frame(0.24)
-    const left = select.value
+    const left = selected()
     window.__smokeGamepad.axes[0] = 0
     window.__game.input.update()
     return { before, right, left }
@@ -82,9 +82,13 @@ try {
   if (gamepadNavigation.right === gamepadNavigation.before || gamepadNavigation.left !== gamepadNavigation.before) {
     throw new Error(`gamepad track navigation failed: ${JSON.stringify(gamepadNavigation)}`)
   }
-  await page.selectOption('#track-select', 'sunset-coast')
-  await page.click('[data-action="time-attack"]')
+  await page.click('.course-card[data-course="sunset-coast"]')
+  await page.click('[data-action="course-start"]')
   await page.waitForFunction("window.__game?.game?.mode === 'time-attack'")
+  const intro = await page.evaluate('({ scene: window.__game.game.cinematic, countdown: window.__game.game.phaseSeconds() })')
+  if (intro.scene !== 'intro' || intro.countdown !== 3) throw new Error(`course intro did not play before the countdown: ${JSON.stringify(intro)}`)
+  await page.keyboard.press('Space')
+  await page.waitForFunction('window.__game.game.cinematic === null')
   const startGrid = await page.evaluate(`(() => {
     const game = window.__game.game
     const line = game.track.checkpoint(0)
@@ -224,7 +228,11 @@ try {
         clockAfterOne = game.raceTimeMs
       }
     }
+    const scene = game.cinematic
+    game.finishSeconds = 2
+    game.skipCinematic()
     return {
+      scene,
       screen: ui.screen,
       finished: game.timeAttackFinished,
       lap: game.lapNumber,
@@ -241,28 +249,28 @@ try {
     hudTime: document.querySelector('[data-slot="time"]').textContent,
     hudLaps: [...document.querySelectorAll('.hud-laps b')].map(item => item.textContent).join(' '),
     resultLaps: [...document.querySelectorAll('.result-laps b')].map(item => item.textContent).join(' '),
-    trackBest: document.querySelector('.track-best').textContent,
-    sunsetOption: [...document.querySelector('#track-select').options].find(option => option.value === 'sunset-coast').textContent,
-    otherOption: [...document.querySelector('#track-select').options].find(option => option.value === 'neon-jetty').textContent,
     titleRows: [...document.querySelectorAll('.screen-title .track-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent })),
     resultRows: [...document.querySelectorAll('.result-record-list li')].map(row => ({ track: row.dataset.trackId, time: row.querySelector('b').textContent, current: row.classList.contains('is-current') })),
   }))()`)
-  if (!finish.finished || finish.screen !== 'results' || finish.lap !== 3 || finish.lapAfterOne !== 2
+  if (finish.scene !== 'finish' || !finish.finished || finish.screen !== 'results' || finish.lap !== 3 || finish.lapAfterOne !== 2
     || finish.clockAfterOne !== 62_000 || finish.total !== '3:02.00' || finish.best !== '3:02.00'
     || finishDisplay.lapLabel !== 'LAP 3/3' || finishDisplay.hudTime !== '3:02.00' || finish.storedTotal !== '182000'
     || finishDisplay.hudLaps !== '1:02.00 1:00.00 1:00.00' || finishDisplay.resultLaps !== finishDisplay.hudLaps
-    || !finishDisplay.trackBest.includes('3:02.00') || !finishDisplay.sunsetOption.includes('3:02.00') || !finishDisplay.otherOption.includes('기록 없음')
     || finishDisplay.titleRows.length !== 5 || finishDisplay.resultRows.length !== 5
     || finishDisplay.titleRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
     || finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
     || !finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.current) {
     throw new Error(`three-lap finish/results failed: ${JSON.stringify({ finish, finishDisplay })}`)
   }
+  await page.click('[data-action="replay"]')
+  await page.waitForFunction("window.__game.ui.screen === 'replay' && window.__game.game.replayState.ms > 300", null, { timeout: 30_000 })
+  await page.keyboard.press('Escape')
+  await page.waitForFunction("window.__game.ui.screen === 'results' && window.__game.game.replayState === null")
   await page.click('[data-action="retry"]')
   await page.waitForFunction("window.__game?.game?.timeAttackFinished === false && window.__game?.ui?.screen === 'hud'")
   const retryTrack = await page.evaluate('window.__game.game.track.id')
   if (retryTrack !== 'sunset-coast') throw new Error(`retry changed the selected track: ${retryTrack}`)
-  await page.evaluate(`document.querySelector('.screen-menu [data-action="leave"]').click(); document.querySelector('[data-action="ai-race"]').click()`)
+  await page.evaluate(`document.querySelector('.screen-menu [data-action="leave"]').click(); document.querySelector('[data-action="ai-race"]').click(); document.querySelector('[data-action="course-start"]').click(); window.__game.game.skipCinematic()`)
   const ai = await page.evaluate(`(() => {
     const game = window.__game.game
     const start = game.place

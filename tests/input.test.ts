@@ -169,3 +169,22 @@ describe('keyboard controls', () => {
     expect(input.handbrakeStrength).toBe(0)
   })
 })
+
+describe('터치 입력', () => {
+  it('자동 가속은 브레이크를 밟는 동안 멈추고 조향, 드리프트와 함께 쓸 수 있다', () => {
+    const { input } = makeInput()
+    input.method = 'touch'
+    input.autoThrottle = true
+    Object.assign(input.touch, { steer: -0.5, drift: true })
+    input.update()
+    expect(input.move).toEqual({ x: -0.5, y: 1 })
+    expect(input.held('handbrake')).toBe(true)
+    input.touch.brake = true
+    input.update()
+    expect(input.move.y).toBe(-1)
+    input.releaseTouch()
+    input.autoThrottle = false
+    input.update()
+    expect(input.move).toEqual({ x: 0, y: 0 })
+  })
+})

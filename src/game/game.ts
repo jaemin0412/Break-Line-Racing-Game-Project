@@ -5,6 +5,8 @@ import type { Quality } from '../engine/save'
 import { SEATS, type CourseUpdate, type EventKind, type GridPoint, type RaceCollision, type Role, type RoomState, type Rules, type Seat, type SeatState, type Snapshot, type VehicleId, type Welcome } from '../net/protocol'
 import type { RemoteEngineState } from '../engine/audio'
 import { ChaseCamera } from './camera'
+import { CourseIntro, cruise, FINISH_SCENE_SECONDS, finishShot, INTRO_MS, replayShot, type ReplayCamera, type Shot } from './cinematics'
+import { Confetti } from './confetti'
 import { CarView, SEAT_COLORS } from './carView'
 import { CONFIG } from './config'
 import { CornerMap, type CornerPreview } from './cornerPreview'
@@ -23,6 +25,7 @@ import type { AiLevel } from './aiLevels'
 import { resolveContact } from './carContact'
 import { GhostRecorder, type Ghost } from './ghost'
 import { GhostCar } from './ghostCar'
+import { ReplayRecording, type ReplayFrame } from './replay'
 import { TrackEffects, type EffectCar } from './trackEffects'
 import { VEHICLE_MODELS } from './vehicleModels'
 import { readPaints, type VehiclePaints } from './paint'
@@ -41,9 +44,16 @@ export type GameHooks = {
   aiRaceFinish(): void
   /** 타임어택 구간 통과. 최고 기록과의 차이(ms)이며 음수면 앞선 것이다. */
   timeAttackSplit(deltaMs: number): void
+  /** 혼자 하는 경주의 결승 장면이 끝났다. 결과 화면을 띄울 때다. */
+  finishSceneEnd(): void
 }
+/** 리플레이 재생 상태. 화면의 재생 막대가 이 값을 그대로 보여 준다. */
+export type ReplayState = { ms: number; durationMs: number; playing: boolean; speed: number; camera: ReplayCamera }
 /** The own car as `main.ts` publishes it. `urgent` asks for a pose now (a lap line or a wall). */
 export type OwnPose = { round: number; x: number; z: number; vx: number; vz: number; yaw: number; lap: number; cp: number; steer: number; throttle: number; brake: number; drifting: boolean; boosting: boolean; vehicle: VehicleId; urgent: boolean }
+
+/** 연출 카메라가 시작하고 끝날 때 맞추는 추적 카메라의 구도. */
+const CHASE_FRAME = { distance: CONFIG.camera.distance, height: CONFIG.camera.height, lookAhead: CONFIG.camera.lookAhead, lookHeight: CONFIG.camera.lookHeight, fov: CONFIG.camera.fov }
 
 /** Two staggered slots close to the start line, but outside the 14 m checkpoint trigger. */
 const GRID_OFFSETS = [-16, -22, -28, -34]
@@ -59,6 +69,13 @@ const REMOTE_ENGINE_RANGE = 70
 const RIVAL_SEATS = ['p2', 'p3', 'p4'] as const
 const RIVAL_GRID = ['p1', 'p2', 'p3'] as const
 type Rival = { seat: Seat; driver: AiDriver; steerVisual: number }
+/** 결승선을 지난 직후 이 시간(초) 동안 느리게 보여 준다. */
+const FINISH_SLOW_SECONDS = 0.9
+const FINISH_SLOW_RATE = 0.35
+/** 움직임 줄이기 설정에서는 카메라 연출 없이 이만큼만 머문다(초). */
+const FINISH_STILL_SECONDS = 1.4
+/** 결승 장면은 이 시간(초)이 지나야 건너뛸 수 있다. 달리던 손이 눌러서 넘어가는 일을 막는다. */
+const FINISH_SKIP_AFTER = 1
 function timeAttackRules(data: TimeAttackTrack): Rules {
   return {
     ...(rulesJson as Omit<Rules, 'track'>),
@@ -165,6 +182,16 @@ export class Game {
   private aiState: RoomState | null = null
   private readonly recorder = new GhostRecorder()
   private ghost: GhostCar | null = null
+  private readonly confetti = new Confetti()
+  /** 출발 전 코스 소개. 끝났거나 건너뛰었으면 null. */
+  private intro: CourseIntro | null = null
+  private introMs = 0
+  /** 내가 결승선을 지난 뒤 흐른 시간(초). 달리는 중이면 -1. */
+  private finishSeconds = -1
+  private finishShown = false
+  private recording: ReplayRecording | null = null
+  private replay: ReplayState | null = null
+  private replayScene = ''
 
   constructor(private readonly renderer: Renderer, private readonly audio: Audio, private readonly hooks: GameHooks, initialVehicle: VehicleId = DEFAULT_VEHICLE_ID) {
     this.localVehicle = initialVehicle
@@ -181,6 +208,7 @@ export class Game {
     }
     this.effects = new TrackEffects(renderer.particleLimit)
     this.effects.setWorld(this.world.scene, this.track, this.world.dust)
+    this.confetti.setScene(this.world.scene)
     this.placeAll()
     this.warmup = this.renderer.warmup(this.world.scene, this.cam.camera).catch(error => console.warn('Renderer warmup failed', error))
   }
@@ -257,6 +285,61 @@ export class Game {
     return state.seats[this.role].place
   }
 
+  /** 지금 보여 주는 연출. HUD를 숨기고 안내만 띄울 때 쓴다. */
+  get cinematic(): 'intro' | 'finish' | null {
+    if (this.intro) return 'intro'
+    return this.mode === 'time-attack' && this.timeAttackFinished && !this.finishShown ? 'finish' : null
+  }
+
+  /** 코스 소개나 결승 장면을 건너뛴다. */
+  skipCinematic(): void {
+    if (this.intro) {
+      this.intro = null
+      this.cam.snapTo({ ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y })
+    } else if (this.cinematic === 'finish' && this.finishSeconds >= FINISH_SKIP_AFTER) this.endFinishScene()
+  }
+
+  get hasReplay(): boolean {
+    return this.recording !== null && !this.recording.full && this.recording.durationMs > 0
+  }
+
+  get replayState(): Readonly<ReplayState> | null {
+    return this.replay
+  }
+
+  /** 방금 끝낸 경주를 처음부터 다시 보여 준다. */
+  openReplay(): boolean {
+    if (!this.recording || !this.hasReplay || this.cinematic) return false
+    this.recording.close()
+    this.replay = { ms: 0, durationMs: this.recording.durationMs, playing: true, speed: 1, camera: 'auto' }
+    this.replayScene = ''
+    this.confetti.clear()
+    this.effects.clear()
+    this.audio.startEngine()
+    return true
+  }
+
+  controlReplay(patch: Partial<Pick<ReplayState, 'ms' | 'playing' | 'speed' | 'camera'>>): void {
+    const replay = this.replay
+    if (!replay) return
+    // 끝까지 본 뒤 다시 재생을 누르면 처음부터 시작한다.
+    if (patch.playing && replay.ms >= replay.durationMs) replay.ms = 0
+    Object.assign(replay, patch)
+    if (patch.ms === undefined) return
+    replay.ms = Math.max(0, Math.min(replay.durationMs, patch.ms))
+    this.replayScene = ''
+    this.effects.clear()
+  }
+
+  closeReplay(): void {
+    if (!this.replay) return
+    this.replay = null
+    this.effects.clear()
+    this.audio.stopEngine()
+    // 리플레이에서 돌린 차의 모습을 지금 위치로 되돌린다.
+    for (const seat of SEATS) this.views[seat].setVisible(false)
+  }
+
   /** Seconds left in the current timed phase (countdown). */
   phaseSeconds(nowMs = performance.now()): number {
     if (this.mode === 'time-attack') return Math.max(0, this.timeAttackCountdownMs / 1000)
@@ -327,8 +410,8 @@ export class Game {
     this.refreshPaint()
   }
 
-  startTimeAttack(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[] = [], ghost: Ghost | null = null): void {
-    this.startSolo(trackData, bestTotalMs, bestSplits, null)
+  startTimeAttack(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[] = [], ghost: Ghost | null = null, intro = false): void {
+    this.startSolo(trackData, bestTotalMs, bestSplits, null, intro)
     if (ghost) this.setGhost(ghost)
   }
 
@@ -340,11 +423,11 @@ export class Game {
   }
 
   /** AI 세 대와 3랩을 달린다. 지름길은 온라인처럼 쓰지 않는다. */
-  startAiRace(trackData: TimeAttackTrack, level: AiLevel): void {
-    this.startSolo({ ...trackData, shortcuts: undefined }, 0, [], level)
+  startAiRace(trackData: TimeAttackTrack, level: AiLevel, intro = false): void {
+    this.startSolo({ ...trackData, shortcuts: undefined }, 0, [], level, intro)
   }
 
-  private startSolo(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[], aiLevel: AiLevel | null): void {
+  private startSolo(trackData: TimeAttackTrack, bestTotalMs: number, bestSplits: readonly number[], aiLevel: AiLevel | null, intro: boolean): void {
     this.clearSolo()
     this.mode = 'time-attack'
     this.role = 'p1'
@@ -375,7 +458,12 @@ export class Game {
     this.finalTime = 0
     this.lapEnds = []
     this.placeAll()
-    this.cam.snapTo({ ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y })
+    const start = { ...this.grid.p1, y: this.track.nearest(this.grid.p1.x, this.grid.p1.z).y }
+    this.cam.snapTo(start)
+    this.recording = new ReplayRecording()
+    if (intro && !this.reducedMotion) this.intro = new CourseIntro(this.track, this.corners, (x, z) => this.world.groundHeight(x, z), start, CHASE_FRAME)
+    this.introMs = 0
+    this.lastCount = 0
   }
 
   private addRivals(level: AiLevel): void {
@@ -404,6 +492,12 @@ export class Game {
     this.rivalContactAt.clear()
     this.aiState = null
     this.recorder.reset()
+    this.intro = null
+    this.finishSeconds = -1
+    this.finishShown = false
+    this.recording = null
+    this.replay = null
+    this.confetti.clear()
   }
 
   /** 순위표와 결과 화면이 온라인과 같은 모양으로 읽을 수 있게 지금 경주를 정리한다. */
@@ -549,12 +643,15 @@ export class Game {
       this.raceElapsed = 0
       this.finalTime = 0
       this.lapEnds = []
+      this.finishSeconds = -1
+      this.confetti.clear()
       this.lastSnapshotFrame = -1
       this.placeAll()
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
     }
     if (state.phase === 'waiting' && previous && previous.phase !== 'waiting') {
       // 대기실에서는 모두 출발선에 서 있는 모습을 보여 준다.
+      this.finishSeconds = -1
       this.placeAll()
       this.cam.snapTo(this.grid[this.role === 'spectator' ? 'p1' : this.role])
     }
@@ -620,6 +717,7 @@ export class Game {
     this.lapEnds.length = Math.min(this.lapEnds.length, Math.max(0, lap - 1))
     if (!wasFinished) return
     this.finalTime = 0
+    this.finishSeconds = -1
     this.audio.startEngine()
   }
 
@@ -731,6 +829,7 @@ export class Game {
   }
 
   step(seconds: number): void {
+    if (this.replay) return
     this.own.capture()
     for (const { driver } of this.rivals) driver.car.capture()
     if (this.mode === 'time-attack') {
@@ -746,7 +845,7 @@ export class Game {
       this.wrongWayDetector.reset()
       return
     }
-    const input = racing ? this.driveInput(seconds) : IDLE_INPUT
+    const input = racing ? this.driveInput(seconds) : this.cruiseInput()
     const stepDt = this.hitStopSeconds > 0 ? 0 : seconds
     this.hitStopSeconds = Math.max(0, this.hitStopSeconds - seconds)
     const wall = stepDt > 0 ? this.own.step(stepDt, input, this.track, this.carRules!, this.track.id) : 0
@@ -782,7 +881,8 @@ export class Game {
     let boostView = 0
     const state = this.state
     const timeAttack = this.mode === 'time-attack'
-    if (this.mode === 'attract' || (!timeAttack && !state)) {
+    if (this.replay) boostView = this.renderReplay(this.replay, frameSeconds)
+    else if (this.mode === 'attract' || (!timeAttack && !state)) {
       // Orbit the grid rather than the gantry, so the title logo sits over the track, not a beam.
       this.cam.orbit(frameSeconds, this.track.pointAt(-40, 0))
       this.world.updateOverpassOcclusion(this.cam.camera, null, false)
@@ -831,10 +931,13 @@ export class Game {
       const focusSeat = SEATS.find(seat => state?.seats[seat].connected && state.seats[seat].playing) ?? 'p1'
       const focus = this.role === 'spectator' ? this.remote[focusSeat] : ownPose
       const focusY = this.track.nearest(focus.x, focus.z, this.role === 'spectator' ? this.track.id : preferredOwnPath).y
-      this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
+      const shot = this.cinematicShot({ x: focus.x, y: focusY, z: focus.z, yaw: focus.yaw }, frameSeconds)
+      if (shot) this.cam.place(shot)
+      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftCharge, this.role !== 'spectator' && this.own.boostRemaining > 0)
       if (this.role !== 'spectator' && !this.reducedMotion) boostView = this.own.boostRemaining > 0 ? 1 : Math.max(0, (this.speedRatio() - 0.8) / 0.2) * 0.3
-      this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath)
-      this.world.updateSun(focus.x, focus.z, focus.yaw)
+      this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath, shot === null)
+      if (this.intro) this.world.updateSun(this.cam.camera.position.x, this.cam.camera.position.z)
+      else this.world.updateSun(focus.x, focus.z, shot ? undefined : focus.yaw)
       const throttle = this.ownsLiveCar() ? this.input.throttle : 0
       this.gearbox.update(this.speedRatio(), throttle, frameSeconds)
       this.audio.setEngine(this.gearbox.rpm, throttle, this.gearbox.shifting)
@@ -849,12 +952,90 @@ export class Game {
       this.audio.setBoost(this.role !== 'spectator' && this.own.boostRemaining > 0)
       if (state) this.countdownBeep(state)
     }
-    this.effects.update(frameSeconds, this.effectCars, boostView > 0 ? { vx: this.own.vx, vz: this.own.vz, level: boostView } : null, this.cam.camera)
+    this.confetti.update(frameSeconds)
+    this.effects.update(this.replay ? frameSeconds * (this.replay.playing ? this.replay.speed : 0) : frameSeconds, this.effectCars, boostView > 0 ? { vx: this.own.vx, vz: this.own.vz, level: boostView } : null, this.cam.camera)
     // 화면 가장자리 흐림은 부스터를 켜고 끌 때 서서히 바뀐다.
     this.boostView += ((boostView >= 1 ? 1 : 0) - this.boostView) * (1 - Math.exp(-frameSeconds * 6))
     this.world.scene.userData.boost = this.boostView
     this.world.scene.userData.motion = { enabled: !this.reducedMotion && this.mode !== 'attract', movers: SEATS.map(seat => this.views[seat].root) }
     this.renderer.render(this.world.scene, this.cam.camera)
+  }
+
+  /** 코스 소개와 결승 장면의 카메라. 평소처럼 차를 따라가면 null. */
+  private cinematicShot(focus: { x: number; y: number; z: number; yaw: number }, seconds: number): Shot | null {
+    if (this.intro) return this.intro.at(this.introMs)
+    if (this.finishSeconds < 0) return null
+    this.finishSeconds += seconds
+    if (this.cinematic === 'finish' && this.finishSeconds >= (this.reducedMotion ? FINISH_STILL_SECONDS : FINISH_SCENE_SECONDS)) this.endFinishScene()
+    return this.reducedMotion ? null : finishShot(focus, this.finishSeconds, CHASE_FRAME)
+  }
+
+  /** 내가 결승선을 지났다. 꽃가루를 터뜨리고 카메라를 차 앞으로 돌린다. */
+  private celebrate(): void {
+    this.finishSeconds = 0
+    if (!this.reducedMotion) this.confetti.burst(this.track.pointAt(0, 0), this.track.halfWidth + 1.4)
+  }
+
+  private endFinishScene(): void {
+    if (this.finishShown) return
+    this.finishShown = true
+    this.hooks.finishSceneEnd()
+  }
+
+  private cruiseInput(): CarInput {
+    return { ...IDLE_INPUT, ...cruise(this.track, this.own) }
+  }
+
+  /** 모든 차의 지금 모습을 리플레이에 한 장 남긴다. */
+  private replayFrames(): { seat: Seat; vehicle: VehicleId; frame: ReplayFrame }[] {
+    const frame = (car: OwnCar, steer: number, input: CarInput): ReplayFrame => ({
+      x: car.x, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, steer, drift: car.driftStrength, throttle: input.throttle,
+      brake: input.handbrake ? Math.max(0.3, input.brake) : input.brake, boosting: car.boostRemaining > 0,
+    })
+    return [
+      { seat: 'p1', vehicle: this.localVehicle, frame: frame(this.own, this.steerVisual, this.timeAttackFinished ? this.cruiseInput() : this.input) },
+      ...this.rivals.map(({ seat, driver, steerVisual }) => ({ seat, vehicle: driver.vehicle, frame: frame(driver.car, steerVisual, driver.input) })),
+    ]
+  }
+
+  private renderReplay(replay: ReplayState, frameSeconds: number): number {
+    const seconds = replay.playing ? frameSeconds * replay.speed : 0
+    replay.ms = Math.min(replay.durationMs, replay.ms + seconds * 1000)
+    if (replay.ms >= replay.durationMs) replay.playing = false
+    let own: ReplayFrame | null = null
+    for (const seat of SEATS) {
+      const recorded = this.recording?.tracks.get(seat)
+      this.views[seat].setVisible(recorded !== undefined)
+      if (!recorded) continue
+      const car = recorded.at(replay.ms)
+      if (seat === 'p1') own = car
+      const surface = this.track.nearest(car.x, car.z)
+      this.views[seat].update(car.x, car.z, car.yaw, car.vx, car.vz, car.steer, seconds, surface.y, surface.grade, car.boosting, car.brake > 0)
+      this.effectCars.push({ key: seat, spec: VEHICLE_MODELS[this.views[seat].vehicleId], x: car.x, y: surface.y, z: car.z, yaw: car.yaw, vx: car.vx, vz: car.vz, drift: car.drift, brake: car.brake, throttle: car.throttle, surface })
+    }
+    if (!own) return 0
+    const surface = this.track.nearest(own.x, own.z)
+    const focus = { x: own.x, y: surface.y, z: own.z, yaw: own.yaw }
+    const speed = Math.hypot(own.vx, own.vz)
+    const ratio = Math.min(1, speed / (this.carRules?.maxSpeed ?? 46))
+    const lateral = own.vx * Math.cos(own.yaw) - own.vz * Math.sin(own.yaw)
+    const { key, shot } = replayShot(this.track, focus, replay.camera, (x, z) => this.world.groundHeight(x, z))
+    if (shot) this.cam.place(shot)
+    else {
+      if (key !== this.replayScene) this.cam.snapTo(focus)
+      if (seconds > 0 || key !== this.replayScene) this.cam.follow({ ...focus, lateral }, ratio, seconds, this.reducedMotion, own.drift, own.boosting)
+    }
+    this.replayScene = key
+    this.ghost?.hide()
+    this.world.updateOverpassOcclusion(this.cam.camera, surface.pathId)
+    this.world.updateSun(focus.x, focus.z, shot ? undefined : focus.yaw)
+    this.gearbox.update(ratio, own.throttle, seconds)
+    this.audio.setEngine(this.gearbox.rpm, own.throttle, this.gearbox.shifting)
+    this.audio.setRemoteEngines([])
+    this.audio.setDrift(own.drift)
+    this.audio.setBoost(own.boosting)
+    this.audio.setMusicDrive(replay.playing)
+    return !shot && own.boosting && !this.reducedMotion ? 1 : 0
   }
 
   private refreshCarRules(): void {
@@ -922,6 +1103,7 @@ export class Game {
       this.audio.play('finish')
       this.audio.stopEngine()
       this.finalTime = this.raceTimeMs
+      this.celebrate()
     } else {
       this.audio.play('lap')
     }
@@ -936,17 +1118,29 @@ export class Game {
   private stepTimeAttack(seconds: number): void {
     if (this.timeAttackFinished) {
       this.wrongWayDetector.reset()
-      if (this.aiRace) this.stepAfterFinish(seconds)
+      // 결승선을 넘는 순간을 느리게 보여 준다. 기록은 이미 확정된 뒤다.
+      const slow = this.cinematic === 'finish' && !this.reducedMotion && this.finishSeconds < FINISH_SLOW_SECONDS
+      this.stepAfterFinish(slow ? seconds * FINISH_SLOW_RATE : seconds)
       return
     }
     if (this.timeAttackPaused) return
+    if (this.intro) {
+      this.introMs += seconds * 1000
+      if (this.introMs >= INTRO_MS) this.skipCinematic()
+      return
+    }
     this.wallCooldown = Math.max(0, this.wallCooldown - seconds)
     if (this.timeAttackCountdownMs > 0) {
       this.timeAttackLaunchTiming.observe(this.input.throttle > 0, this.timeAttackCountdownMs)
       this.timeAttackCountdownMs = Math.max(0, this.timeAttackCountdownMs - seconds * 1000)
+      const count = Math.ceil(this.timeAttackCountdownMs / 1000)
+      if (count > 0 && count !== this.lastCount) this.audio.play('count')
+      this.lastCount = count
       if (this.timeAttackCountdownMs === 0) {
         if (this.timeAttackLaunchTiming.begin()) this.triggerLaunchBoost()
+        else this.audio.play('go')
         this.recorder.record(0, this.own)
+        this.recording?.step(0, () => this.replayFrames())
         for (const { driver } of this.rivals) driver.launch()
         this.audio.startEngine()
         this.hooks.timeAttackStart()
@@ -966,16 +1160,24 @@ export class Game {
     this.timeAttackElapsedMs += seconds * 1000
     if (this.aiRace) this.stepRivals(seconds)
     else this.recorder.record(this.timeAttackElapsedMs, this.own)
+    this.recording?.step(seconds, () => this.replayFrames())
     this.updateTimeAttackProgress()
     if (this.aiRace) this.refreshAiState()
   }
 
   /** 내가 완주한 뒤에도 남은 AI가 들어올 때까지 경주를 이어 간다. */
   private stepAfterFinish(seconds: number): void {
+    const input = this.cruiseInput()
+    this.own.step(seconds, input, this.track, this.carRules!, this.track.id)
+    this.steerVisual += (input.steer - this.steerVisual) * Math.min(1, seconds * 12)
     this.timeAttackElapsedMs += seconds * 1000
-    this.own.step(seconds, { ...IDLE_INPUT, brake: this.own.forward > 1 ? 0.4 : 0 }, this.track, this.carRules!, this.track.id)
-    this.stepRivals(seconds)
-    this.refreshAiState()
+    if (this.aiRace) {
+      this.stepRivals(seconds)
+      this.refreshAiState()
+    }
+    // 결승 장면까지만 남긴다. 그 뒤는 결과 화면이다.
+    if (this.finishShown) this.recording?.close()
+    else this.recording?.step(seconds, () => this.replayFrames())
   }
 
   private updateTimeAttackProgress(): void {
@@ -1031,6 +1233,7 @@ export class Game {
       this.finalTime = this.timeAttackElapsedMs
       this.audio.play('finish')
       this.audio.stopEngine()
+      this.celebrate()
       if (this.aiRace) {
         this.refreshAiState()
         this.hooks.aiRaceFinish()
@@ -1098,6 +1301,7 @@ export class Game {
       this.views[seat].setEffectsScene(this.world.scene)
     }
     this.effects.setWorld(this.world.scene, this.track, this.world.dust)
+    this.confetti.setScene(this.world.scene)
     // 시작 직후에는 이전 씬의 셰이더를 아직 컴파일 중일 수 있어 끝난 뒤에 해제한다.
     void this.warmup.then(() => previous.dispose())
     this.grid = gridFor(this.track)

@@ -62,6 +62,11 @@ export class GhostCar {
     this.view.update(pose.x, pose.z, pose.yaw, pose.vx, pose.vz, 0, seconds, surface.y, surface.grade)
   }
 
+  hide(): void {
+    this.visible = false
+    this.view.setVisible(false)
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
