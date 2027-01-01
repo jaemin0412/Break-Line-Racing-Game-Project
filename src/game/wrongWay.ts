@@ -29,3 +29,20 @@ export class WrongWayDetector {
     this.active = false
   }
 }
+
+/** 가속하는데도 벽이나 모서리에 걸려 나아가지 못하는 때를 찾는다. */
+export class StuckDetector {
+  private seconds = 0
+  active = false
+
+  update(speed: number, throttle: number, seconds: number): void {
+    if (speed > 5) this.reset()
+    else if (speed < 2.5 && throttle > 0.3) this.seconds += seconds
+    if (this.seconds >= 1.2) this.active = true
+  }
+
+  reset(): void {
+    this.seconds = 0
+    this.active = false
+  }
+}

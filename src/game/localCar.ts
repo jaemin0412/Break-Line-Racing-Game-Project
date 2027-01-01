@@ -19,6 +19,21 @@ const DRIFT_ANGLE_FADE = 0.15
 const MIN_DRIFT_RELEASE_CHARGE = 0.08
 export const MAX_BOOST_SLOTS = 3
 const BOOST_DURATION = 2
+const BOOST_ACCEL = 22
+/** 부스터를 쓰는 동안의 최고 속도 배율. 어떤 힘을 받아도 이 속도를 넘지 못한다(server/verifyRun.mjs의 BOOST_SPEED와 같은 값). */
+const BOOST_CAP = 1.24
+/** 드리프트를 놓는 순간의 미니 터보. 모은 게이지가 `charge` 이상이면 그 시간만큼 밀어 준다. */
+const MINI_TURBO = [{ charge: 0.9, seconds: 0.9 }, { charge: 0.45, seconds: 0.45 }] as const
+const MINI_TURBO_ACCEL = 15
+const MINI_TURBO_CAP = 1.1
+/** 앞차 뒤에 바짝 붙었을 때 더해지는 가속(m/s²)과 최고 속도 배율. */
+const DRAFT_ACCEL = 6
+const DRAFT_CAP = 0.06
+/** 최고 속도를 올려 주던 힘이 끝난 뒤 1초에 줄어드는 속도(m/s). 한순간에 뚝 떨어지지 않게 한다. */
+const OVERSPEED_DROP = 13
+/** 벽을 스칠 때마다 줄어드는 속도의 비율. 파고드는 속도에 비례하고, 세게 부딪혀도 이 값까지만 줄어든다. */
+const WALL_SCRUB = 0.006
+const WALL_SCRUB_MAX = 0.06
 export const LAUNCH_BOOST_DURATION = 3
 
 /**
@@ -51,6 +66,10 @@ export class OwnCar implements Motion {
   boostRemaining = 0
   drifting = false
   driftStrength = 0
+  /** 미니 터보가 남은 시간(초). */
+  turboRemaining = 0
+  /** 앞차의 바람길을 타는 정도(0~1). 다른 차를 아는 쪽(game.ts)이 스텝마다 정해 준다. */
+  draft = 0
   private boostWasHeld = false
   /** 직전 고정 스텝의 자세. 60Hz보다 빠른 화면에서 두 스텝 사이를 보간할 때 쓴다. */
   private previous = { x: 0, z: 0, yaw: 0 }
@@ -69,7 +88,7 @@ export class OwnCar implements Motion {
   }
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, drifting: false, driftStrength: 0, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, boostWasHeld: false })
     this.capture()
   }
 
@@ -82,9 +101,12 @@ export class OwnCar implements Motion {
   }
 
   /** Puts the car back on the centreline at the nearest point, facing along the track. */
-  reset(track: Track, preferredPathId = track.id): void {
+  reset(track: Track, preferredPathId = track.id, speed = 0): void {
     const near = track.nearest(this.x, this.z, preferredPathId)
+    // 모아 둔 부스터는 복귀해도 잃지 않는다. 쓰던 부스터와 미니 터보만 끝난다.
+    const { boostSlots, boostCharge } = this
     this.place(near.cx, near.cz, Math.atan2(near.tx, near.tz))
+    Object.assign(this, { boostSlots, boostCharge, vx: near.tx * speed, vz: near.tz * speed, forward: speed })
   }
 
   /** A clean start boost: it uses the existing effect without spending a drift-earned slot. */
@@ -136,6 +158,7 @@ export class OwnCar implements Motion {
     if (this.drifting) {
       this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
     } else {
+      if (wasDrifting && vf > 7) this.turboRemaining = Math.max(this.turboRemaining, MINI_TURBO.find(level => this.driftCharge >= level.charge)?.seconds ?? 0)
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
         if (this.boostSlots < MAX_BOOST_SLOTS) {
           this.boostCharge += this.driftCharge
@@ -158,13 +181,17 @@ export class OwnCar implements Motion {
     }
     this.boostWasHeld = input.boost
     const boostActive = this.boostRemaining > 0
+    // 힘은 겹쳐 더하지 않는다. 부스터가 가장 세고, 그보다 약한 힘은 부스터가 없을 때만 민다.
+    const turboActive = this.turboRemaining > 0
     if (boostActive) {
-      vf += 22 * dt
+      vf += BOOST_ACCEL * dt
       this.boostRemaining = Math.max(0, this.boostRemaining - dt)
-    }
+    } else if (vf > 0) vf += ((turboActive ? MINI_TURBO_ACCEL : 0) + (input.throttle > 0 ? DRAFT_ACCEL * this.draft : 0)) * dt
+    this.turboRemaining = Math.max(0, this.turboRemaining - dt)
     // A discrete turbo may exceed the normal cap, but cannot retrigger while its button is held.
-    const maxForward = rules.maxSpeed * (boostActive ? 1.24 : 1)
-    vf = Math.min(maxForward, Math.max(-rules.maxReverse, vf))
+    const maxForward = rules.maxSpeed * (boostActive ? BOOST_CAP : (turboActive ? MINI_TURBO_CAP : 1) + DRAFT_CAP * this.draft)
+    if (vf > maxForward) vf = Math.min(rules.maxSpeed * BOOST_CAP, Math.max(maxForward, vf - OVERSPEED_DROP * dt))
+    vf = Math.max(-rules.maxReverse, vf)
 
     // Back to world velocity, then steer the chassis.
     this.vx = sin * vf + cos * vr
@@ -218,8 +245,9 @@ export class OwnCar implements Motion {
       // Remove the outward component, add a small bounce, and scrub speed along the wall.
       this.vx -= near.rx * side * outward * 1.25
       this.vz -= near.rz * side * outward * 1.25
-      this.vx *= 0.94
-      this.vz *= 0.94
+      const keep = 1 - Math.min(WALL_SCRUB_MAX, outward * WALL_SCRUB)
+      this.vx *= keep
+      this.vz *= keep
     }
     return Math.max(0, outward)
   }

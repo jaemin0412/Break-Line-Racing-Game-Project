@@ -17,7 +17,7 @@ import { RECORD_COURSES, verifyRun } from '../server/verifyRun.mjs'
 const STEP = 1 / 60
 
 /** 3랩을 중앙선(또는 지름길)을 따라 달리고 게임과 같은 방법으로 자취를 남긴다. */
-function drive(data: TimeAttackTrack, { shortcut = false, vehicle = 'kart' as VehicleId, boost = false, resetAt = 0 } = {}): Ghost {
+function drive(data: TimeAttackTrack, { shortcut = false, vehicle = 'kart' as VehicleId, boost = false, resetAt = 0, stops = false } = {}): Ghost {
   const track = new Track(data)
   const rules = vehicleRules({ ...rulesJson, car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) } } as unknown as Rules, vehicle)
   const route = track.shortcuts[0]
@@ -42,14 +42,18 @@ function drive(data: TimeAttackTrack, { shortcut = false, vehicle = 'kart' as Ve
   let path = track.id
   let ms = 0
   while (ms < 900_000) {
+    // 15초마다 거의 멈췄다가 복귀하고, 바로 부스터를 쓴다.
+    const beat = ms % 15_000
+    const stopping = stops && ms > 15_000 && beat < 3000
     while (index < line.length - 1 && Math.hypot(line[index + 1].x - car.x, line[index + 1].z - car.z) <= Math.hypot(line[index].x - car.x, line[index].z - car.z)) index += 1
     const aim = line[Math.min(line.length - 1, index + Math.round(6 + car.forward * 0.3))]
     const error = Math.atan2(aim.x - car.x, aim.z - car.z) - car.yaw
     const over = car.forward - speeds[Math.min(line.length - 1, index + 6)]
     if (boost && car.boostSlots === 0 && over < -12) car.boostSlots = 1
-    car.step(STEP, { ...IDLE_INPUT, steer: Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5)), throttle: over < 0 ? 1 : 0, brake: over > 1 ? 1 : 0, boost: boost && over < -12 && car.boostRemaining <= 0 }, track, rules, path)
+    car.step(STEP, { ...IDLE_INPUT, steer: Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5)), throttle: !stopping && over < 0 ? 1 : 0, brake: stopping ? (car.forward > 1 ? 1 : 0) : over > 1 ? 1 : 0, boost: boost && !stopping && over < -12 && car.boostRemaining <= 0 }, track, rules, path)
     ms += STEP * 1000
-    if (resetAt > 0 && ms >= resetAt) { car.reset(track, path); resetAt = 0 }
+    if (resetAt > 0 && ms >= resetAt) { car.reset(track, path, 8); resetAt = 0 }
+    if (stopping && beat + STEP * 1000 >= 3000) { car.reset(track, path, 8); car.boostSlots = 1 }
     path = track.nearest(car.x, car.z, path).pathId
     recorder.record(ms, car)
     if (index > end - 40 && track.distanceToCheckpoint(car.x, car.z, 0) <= 14) break
@@ -100,6 +104,10 @@ describe('고스트', () => {
 })
 
 describe('서버의 기록 검사', () => {
+  it('복귀하자마자 부스터를 써도 통과한다', () => {
+    for (const data of TIME_ATTACK_TRACKS) expect(check(data, drive(data, { boost: true, vehicle: 'turbo', stops: true })), data.id).toBeNull()
+  })
+
   it('서버가 쓰는 지름길 파일이 지금 코스와 맞다', () => {
     // 다르면 node scripts/build-shortcut-paths.mjs를 실행한다.
     expect(storedPaths).toEqual(JSON.parse(JSON.stringify(shortcutPaths())))

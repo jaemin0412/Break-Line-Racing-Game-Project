@@ -17,6 +17,8 @@ const START_OFFSET = -5;
 // 0.1초 간격의 점만 보므로 사이에서 지나간 만큼 여유를 둔다.
 const REACH_MARGIN = 1.5;
 const MAX_RESETS = 60;
+// 복귀하면 이 속도로 굴러가며 다시 시작한다(src/game/game.ts의 RESET_SPEED).
+const RESET_SPEED = 8;
 
 export { RECORD_VERSION };
 
@@ -107,7 +109,13 @@ export function verifyRun(course, vehicle, totalMs, path) {
     }
     speeds.push(moved / seconds);
     // 반올림 오차가 묻히도록 0.5초 동안 늘어난 속도를 본다.
-    if (sinceReset >= 5 && i < last && speeds[i] - speeds[i - 5] > acceleration * 0.5 * 1.1 + 1.5) return 'acceleration';
+    const gained = sinceReset >= 5 && i < last ? speeds[i] - speeds[i - 5] - (acceleration * 0.5 * 1.1 + 1.5) : 0;
+    if (gained > 0) {
+      // 거의 제자리에서 복귀하면 위치로는 알 수 없고 속도만 조금 뛴다. 이것도 복귀 횟수로 센다.
+      resets += 1;
+      if (gained > RESET_SPEED || resets > MAX_RESETS) return 'acceleration';
+      sinceReset = 0;
+    }
   }
 
   const count = course.checkpoints.length;

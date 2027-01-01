@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest'
+import { IDLE_INPUT, OwnCar, type CarInput } from '../src/game/localCar'
+import { easeDraft, slipstream } from '../src/game/slipstream'
+import { DEFAULT_TRACK, Track } from '../src/game/track'
+import { vehicleRules } from '../src/game/vehicles'
+import { StuckDetector } from '../src/game/wrongWay'
+import type { Rules } from '../src/net/protocol'
+import rulesJson from '../shared/rules.json'
+
+const track = new Track(DEFAULT_TRACK)
+const rules = { ...vehicleRules(rulesJson as unknown as Rules, 'kart'), maxSpeed: 50 }
+const gas: CarInput = { ...IDLE_INPUT, throttle: 1 }
+
+/** 힘만 보려고 벽과 경사가 없는 평지를 달린다. */
+const open = { id: 'open', nearest: () => ({ grade: 0, lateral: 0, halfWidth: 1e6 }) } as unknown as Track
+function carAt(speed: number): OwnCar {
+  const car = new OwnCar()
+  car.place(0, 0, 0)
+  car.vz = car.forward = speed
+  return car
+}
+const run = (car: OwnCar, seconds: number, input = gas) => { for (let t = 0; t < seconds; t += 1 / 60) car.step(1 / 60, input, open, rules) }
+
+describe('slipstream', () => {
+  const me = { x: 0, z: 0, vx: 0, vz: 40 }
+  it('works only close behind a car going the same way', () => {
+    expect(slipstream(me, [{ x: 0, z: 8, vx: 0, vz: 40 }])).toBeGreaterThan(0.85)
+    expect(slipstream(me, [{ x: 0, z: 22, vx: 0, vz: 40 }])).toBeLessThan(0.75)
+    for (const other of [
+      { x: 0, z: 45, vx: 0, vz: 40 }, { x: 6, z: 8, vx: 0, vz: 40 }, { x: 0, z: -8, vx: 0, vz: 40 },
+      { x: 0, z: 8, vx: 0, vz: -40 }, { x: 0, z: 8, vx: 0, vz: 2 },
+    ]) expect(slipstream(me, [other])).toBe(0)
+    expect(slipstream({ ...me, vz: 10 }, [{ x: 0, z: 8, vx: 0, vz: 20 }])).toBe(0)
+  })
+
+  it('builds up, lingers and raises the top speed', () => {
+    expect(easeDraft(0, 1, 0.1)).toBeCloseTo(0.1 / 0.45)
+    expect(easeDraft(1, 0, 0.1)).toBeGreaterThan(0.85)
+    const drafting = carAt(50)
+    drafting.draft = 1
+    run(drafting, 2)
+    const alone = carAt(50)
+    run(alone, 2)
+    expect(alone.forward).toBeLessThanOrEqual(50)
+    expect(drafting.forward).toBeGreaterThan(51.5)
+    expect(drafting.forward).toBeLessThanOrEqual(53.01)
+  })
+})
+
+describe('mini turbo', () => {
+  it('pushes longer after a deeper drift and not after a tap', () => {
+    const release = (charge: number) => {
+      const car = carAt(35)
+      car.drifting = true
+      car.driftCharge = charge
+      car.step(1 / 60, gas, open, rules)
+      return car.turboRemaining
+    }
+    expect(release(0.3)).toBe(0)
+    expect(release(0.5)).toBeGreaterThan(0.4)
+    expect(release(1)).toBeGreaterThan(0.85)
+  })
+
+  it('never stacks above the boost limits the record check uses', () => {
+    const car = carAt(30)
+    Object.assign(car, { boostRemaining: 3, turboRemaining: 3, draft: 1 })
+    const before = car.forward
+    run(car, 0.5)
+    expect(car.forward - before).toBeLessThan((rules.accel + 22) * 0.52)
+    run(car, 2)
+    expect(car.forward).toBeLessThanOrEqual(50 * 1.24 + 1e-6)
+  })
+})
+
+it('eases back to the normal top speed after a boost', () => {
+  const car = carAt(60)
+  car.step(1 / 60, gas, open, rules)
+  expect(car.forward).toBeGreaterThan(59)
+  run(car, 2)
+  expect(car.forward).toBeLessThanOrEqual(50)
+})
+
+it('scrubs less speed for a graze than for a hard hit', () => {
+  const hit = (outward: number) => {
+    const at = track.pointAt(0, 0)
+    const near = track.nearest(at.x, at.z)
+    const car = new OwnCar()
+    car.place(near.cx + near.rx * 40, near.cz + near.rz * 40, at.yaw)
+    car.vx = near.tx * 40 + near.rx * outward
+    car.vz = near.tz * 40 + near.rz * outward
+    car.step(1 / 120, IDLE_INPUT, track, rules)
+    const edge = track.nearest(car.x, car.z)
+    return car.vx * edge.tx + car.vz * edge.tz
+  }
+  expect(hit(1)).toBeGreaterThan(hit(14) + 1)
+  expect(hit(1)).toBeGreaterThan(38.5)
+})
+
+it('keeps stored boosts when returning to the track', () => {
+  const car = carAt(3)
+  Object.assign(car, { boostSlots: 2, boostCharge: 0.4, boostRemaining: 1, turboRemaining: 1 })
+  car.reset(track, track.id, 8)
+  expect(car).toMatchObject({ boostSlots: 2, boostCharge: 0.4, boostRemaining: 0, turboRemaining: 0 })
+  expect(Math.hypot(car.vx, car.vz)).toBeCloseTo(8)
+})
+
+it('suggests a reset only after pushing without moving', () => {
+  const stuck = new StuckDetector()
+  stuck.update(0, 0, 5)
+  expect(stuck.active).toBe(false)
+  for (let i = 0; i < 13; i += 1) stuck.update(0.5, 1, 0.1)
+  expect(stuck.active).toBe(true)
+  stuck.update(8, 1, 0.1)
+  expect(stuck.active).toBe(false)
+})

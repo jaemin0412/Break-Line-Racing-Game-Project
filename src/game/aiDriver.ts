@@ -136,7 +136,7 @@ export class AiDriver {
     const { car, limits } = this
     this.chooseLane(near, seconds, traffic)
     const catchUp = Math.max(-0.05, Math.min(0.05, (playerLead - 10) / 1600))
-    const top = this.rules.maxSpeed * (this.pace + catchUp)
+    const top = this.rules.maxSpeed * (this.pace + catchUp + 0.05 * car.draft)
     const at = (ahead: number) => limits[(near.index + Math.round(ahead)) % limits.length]
     // 조작과 차의 반응이 늦는 만큼 조금 앞의 속도를 맞춘다.
     const corner = Math.min(at(car.forward * 0.12), at(car.forward * 0.25))
@@ -149,7 +149,7 @@ export class AiDriver {
       car.boostSlots = Math.max(1, car.boostSlots)
     }
     const over = car.forward - allowed
-    return { ...IDLE_INPUT, steer: this.steerTo(near, this.lane), throttle: over < 0 ? 1 : 0, brake: over > 1 ? Math.min(1, over / 5) : 0, boost }
+    return { ...IDLE_INPUT, steer: this.steerTo(near, this.lane), throttle: over < 0 ? 1 : 0, brake: car.forward - corner > 1 ? Math.min(1, (car.forward - corner) / 5) : 0, boost }
   }
 
   private steerTo(near: TrackNearest, lane: number): number {
