@@ -19,6 +19,10 @@ const DRIFT_ANGLE_FADE = 0.15
 /** 부스터 중 가장 깊은 드리프트에서 더해지는 회전 배율과 접지력. 빨라진 만큼 바깥으로 밀려 벽에 박는 일을 막는다. */
 const BOOST_DRIFT_TURN = 0.5
 const BOOST_DRIFT_GRIP = 1.6
+/** 드리프트가 이 세기를 넘은 적이 있으면 반대로 꺾어야 풀린다. 그보다 약하면 키를 놓는 순간 풀린다. */
+const DRIFT_LOCK_STRENGTH = 0.5
+/** 드리프트가 풀리기 전에 다시 건 것을 화면에 알려 주는 시간(초). */
+const REDRIFT_SHOWN = 0.9
 /** 가장 깊은 드리프트를 풀려면 반대로 끝까지 꺾고 있어야 하는 시간(초). 얕으면 그만큼 짧아진다. */
 const DRIFT_COUNTER_SECONDS = 0.45
 /** 이만큼은 반대로 꺾어야 푸는 것으로 본다. */
@@ -78,10 +82,15 @@ export class OwnCar implements Motion {
   boostSlots = 0
   boostRemaining = 0
   drifting = false
-  /** 드리프트의 깊이(0~1). 키를 놓아도 남아 있고, 반대로 꺾어야 줄어든다. */
+  /** 드리프트의 깊이(0~1). 깊게 걸렸으면 키를 놓아도 남아 있고, 반대로 꺾어야 줄어든다. */
   driftStrength = 0
   /** 드리프트하는 쪽. 오른쪽이 1, 왼쪽이 -1, 드리프트가 아니면 0. */
   driftSide = 0
+  /** 반대로 꺾어야 풀리는 깊은 드리프트인지. */
+  driftLocked = false
+  /** 풀리기 전에 드리프트를 다시 걸었다고(투드립) 알려 줄 남은 시간(초). */
+  redriftSeconds = 0
+  private handbrakeWasHeld = false
   /** 미니 터보가 남은 시간(초). */
   turboRemaining = 0
   /** 앞차의 바람길을 타는 정도(0~1). 다른 차를 아는 쪽(game.ts)이 스텝마다 정해 준다. */
@@ -104,7 +113,7 @@ export class OwnCar implements Motion {
   }
 
   place(x: number, z: number, yaw: number): void {
-    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, driftSide: 0, boostWasHeld: false })
+    Object.assign(this, { x, z, vx: 0, vz: 0, yaw, yawVelocity: 0, forward: 0, lateral: 0, driftCharge: 0, boostCharge: 0, boostSlots: 0, boostRemaining: 0, turboRemaining: 0, draft: 0, drifting: false, driftStrength: 0, driftSide: 0, driftLocked: false, redriftSeconds: 0, handbrakeWasHeld: false, boostWasHeld: false })
     this.capture()
   }
 
@@ -130,7 +139,13 @@ export class OwnCar implements Motion {
     if (!this.drifting) return
     this.drifting = false
     this.driftStrength = this.driftSide = 0
+    this.driftLocked = false
     this.storeDriftCharge()
+  }
+
+  /** 드리프트로 모은 게이지만큼 미니 터보를 켠다. */
+  private fireMiniTurbo(): void {
+    this.turboRemaining = Math.max(this.turboRemaining, MINI_TURBO.find(level => this.driftCharge >= level.charge)?.seconds ?? 0)
   }
 
   /** 드리프트로 모은 게이지를 부스터 게이지로 옮긴다. */
@@ -191,6 +206,20 @@ export class OwnCar implements Motion {
     // Drift turn, grip loss and charge all scale continuously with how firmly the brake is held.
     const wasDrifting = this.drifting
     const handbrakeStrength = input.handbrake ? Math.max(0, Math.min(1, input.handbrakeStrength)) : 0
+    const pressed = handbrakeStrength > 0.04 && !this.handbrakeWasHeld
+    this.handbrakeWasHeld = handbrakeStrength > 0.04
+    this.redriftSeconds = Math.max(0, this.redriftSeconds - dt)
+    if (wasDrifting && pressed && vf > 7) {
+      // 투드립: 차체가 돌아오기 전에 키를 다시 누르면 남은 미끄러짐에서 바로 이어 간다. 모은 것은 지금 받고 게이지는 새로 모은다.
+      this.fireMiniTurbo()
+      this.storeDriftCharge()
+      this.redriftSeconds = REDRIFT_SHOWN
+      if (input.steer * this.driftSide < -0.12) {
+        this.driftSide = Math.sign(input.steer)
+        this.driftStrength = handbrakeStrength
+        this.driftLocked = false
+      }
+    }
     const counter = Math.max(0, -input.steer * this.driftSide)
     if (!wasDrifting) {
       if (handbrakeStrength > 0.04 && Math.abs(input.steer) > 0.12 && vf > 7) {
@@ -198,14 +227,19 @@ export class OwnCar implements Motion {
         this.driftStrength = handbrakeStrength
       }
     } else if (counter > COUNTER_DEAD) this.driftStrength -= counter * dt / DRIFT_COUNTER_SECONDS
-    else this.driftStrength = Math.max(this.driftStrength, handbrakeStrength)
+    else if (handbrakeStrength > 0 || this.driftLocked) this.driftStrength = Math.max(this.driftStrength, handbrakeStrength)
+    else this.driftStrength = 0
+    if (this.driftStrength >= DRIFT_LOCK_STRENGTH) this.driftLocked = true
     this.drifting = this.driftSide !== 0 && this.driftStrength > 0 && vf > 7
-    if (!this.drifting) this.driftStrength = this.driftSide = 0
+    if (!this.drifting) {
+      this.driftStrength = this.driftSide = 0
+      this.driftLocked = false
+    }
     if (this.drifting) {
       // 키를 놓은 뒤에는 미끄러지기만 하고 게이지는 더 차지 않는다.
       if (handbrakeStrength > 0 && counter <= COUNTER_DEAD) this.driftCharge = Math.min(1, this.driftCharge + dt * DRIFT_CHARGE_RATE * (rules.driftCharge ?? 1) * this.driftStrength ** 1.5)
     } else {
-      if (wasDrifting && vf > 7) this.turboRemaining = Math.max(this.turboRemaining, MINI_TURBO.find(level => this.driftCharge >= level.charge)?.seconds ?? 0)
+      if (wasDrifting && vf > 7) this.fireMiniTurbo()
       if (wasDrifting && this.driftCharge >= MIN_DRIFT_RELEASE_CHARGE) {
         this.storeDriftCharge()
       } else {

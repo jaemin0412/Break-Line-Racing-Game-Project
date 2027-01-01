@@ -97,6 +97,8 @@ export type HudView = {
   drifting: boolean
   /** 드리프트를 풀려면 꺾어야 할 쪽. 오른쪽이 1, 왼쪽이 -1, 안내할 때가 아니면 0. */
   counterSide: number
+  /** 드리프트가 풀리기 전에 다시 건 직후. */
+  redrift: boolean
   boosting: boolean
   /** 드리프트를 놓고 나서 미니 터보로 밀리는 중. */
   turbo: boolean
@@ -720,10 +722,10 @@ export class Ui {
     this.set('banner-sub', sub)
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
-    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.counterSide !== 0 ? counterText : view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
+    const arcadeText = banner !== '' ? '' : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.counterSide !== 0 ? counterText : view.boosting ? t('hud.boost') : view.turbo ? t('hud.turbo') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
-    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.counterSide !== 0 ? 'counter' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
+    this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.counterSide !== 0 ? 'counter' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''
     const autoGuide = (timeAttack && view.timeMs < HINT_RACE_MS) || (role !== 'spectator' && view.status === 'online' && !this.resultShown && (!state || state.phase === 'waiting' || state.phase === 'countdown'))
     this.guideShown = this.guideChoice ?? autoGuide
     this.q('.key-guide').classList.toggle('is-active', this.guideShown)
