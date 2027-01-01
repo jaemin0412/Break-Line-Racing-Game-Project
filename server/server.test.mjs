@@ -558,3 +558,17 @@ test('origin policy remains enforced for browser clients', { timeout: 12000 }, a
     allowed.ws.close();
   } finally { child.kill(); }
 });
+
+test('a server opened by the desktop icon stops after its last game window closes', { timeout: 12000 }, async () => {
+  const { child, url } = await startServer({ LOCAL_SESSION: '1', LOCAL_IDLE_MS: '400' });
+  try {
+    const abort = new AbortController();
+    const response = await fetch(url.replace('ws:', 'http:').replace('/ws', '/local/session'), { signal: abort.signal });
+    assert.equal(response.headers.get('content-type'), 'text/event-stream');
+    await new Promise(resolve => setTimeout(resolve, 1600));
+    assert.equal(child.exitCode, null, 'an open window keeps the server running');
+    const exited = once(child, 'exit');
+    abort.abort();
+    assert.equal((await exited)[0], 0);
+  } finally { child.kill(); }
+});

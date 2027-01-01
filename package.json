@@ -7,6 +7,8 @@
     "dev": "vite",
     "dev:server": "pnpm --dir server start",
     "dev:lan": "node scripts/dev-lan.mjs",
+    "play": "node scripts/desktop/launch.mjs",
+    "shortcut": "node scripts/desktop/create-shortcut.mjs",
     "build": "tsc --noEmit && vite build && node scripts/check-size.mjs",
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
