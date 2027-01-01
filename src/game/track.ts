@@ -417,6 +417,11 @@ export class Track {
     return this.nearest(x, z).distance
   }
 
+  /** 본선 가운데까지의 거리. */
+  distanceToMain(x: number, z: number): number {
+    return this.projectMain(x, z).distance
+  }
+
   private projectMain(x: number, z: number): PathProjection {
     return project(this.samples, true, this.length, this.halfWidth, x, z)
   }

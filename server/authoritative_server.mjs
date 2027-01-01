@@ -39,6 +39,8 @@ const TRACK_MARGIN = 10;
 // 지름길을 달리는 것으로 보는 도로 바깥 여유와, pose 사이에 나아갈 수 있는 거리(m). pose가 몇 번 빠져도 이어진다.
 const SHORTCUT_MARGIN = 3;
 const SHORTCUT_STEP = 60;
+// 두 길이 벌어진 뒤 이 거리까지는 본선에서 막 옮겨 탄 것으로 본다.
+const SHORTCUT_ENTRY = 30;
 const MAX_LATENCY_MS = 1000;
 // pose가 이만큼 끊긴 차는 스냅샷에서 뺀다. 계속 실으면 클라이언트의 stale 판정이 동작하지 않는다.
 const POSE_STALE_MS = 1000;
@@ -394,14 +396,14 @@ class Room {
     const inside = on && on.distance <= on.half + SHORTCUT_MARGIN ? on : null;
     const current = state.route;
     // 갈림목과 합류점에서는 두 도로가 겹친다. 입구에서 시작한 지름길만 따라간다.
-    if (inside && inside.route !== current?.route) state.route = inside.s <= SHORTCUT_STEP ? { route: inside.route, s: inside.s } : null;
-    else if (inside && inside.s <= current.s + SHORTCUT_STEP) current.s = Math.max(current.s, inside.s);
+    if (inside && inside.route !== current?.route) state.route = inside.s <= inside.route.clearFrom + SHORTCUT_ENTRY ? { route: inside.route, s: inside.s } : null;
+    else if (inside && inside.s <= Math.max(current.s + SHORTCUT_STEP, current.route.clearFrom + SHORTCUT_ENTRY)) current.s = Math.max(current.s, inside.s);
     else if (!inside) state.route = null;
     const run = state.route ?? current;
     if (!run) return;
     const { route, s } = run;
     const done = (state.cp - route.fromCheckpoint + CHECKPOINT_COUNT) % CHECKPOINT_COUNT;
-    const passed = state.route ? s >= route.length - CHECKPOINT_REACH - 3 : s > Math.max(route.length * 0.6, route.landS);
+    const passed = s > Math.max(route.length * 0.6, route.landS);
     if (!passed || done >= route.toCheckpoint - route.fromCheckpoint) return;
     // 지름길은 결승선을 건너지 않으므로 랩은 그대로다.
     state.cp = route.toCheckpoint;

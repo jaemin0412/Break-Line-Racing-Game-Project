@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
-import { checkpointPoints, sampleTrack } from './track.mjs';
+import { checkpointPoints, pointAt, sampleTrack } from './track.mjs';
 
 const MARKER = 'brakeline-v4';
 const TRACK = JSON.parse(readFileSync(new URL('../shared/track.json', import.meta.url), 'utf8'));
@@ -557,7 +557,11 @@ test('a shortcut driven from its entrance earns the checkpoints it skips; jumpin
     for (const player of players) for (let cp = 0; cp <= route.fromCheckpoint; cp += 1) await cross(player, 1, cp, 1);
     const half = Math.floor(route.points.length / 2);
     for (const [x, z] of route.points.slice(half)) cheat.pose({ round: 1, x, z, cp: route.fromCheckpoint, lap: 1 });
-    for (const [x, z] of route.points) { honest.pose({ round: 1, x, z, cp: route.fromCheckpoint, lap: 1 }); await new Promise(resolve => setTimeout(resolve, 12)); }
+    // 본선 가운데로 달리다 두 길이 벌어지기 직전에 옮겨 타도 입구로 들어온 것이다.
+    const sampled = sampleTrack(TRACK);
+    const late = route.clearFrom * 0.8;
+    const drive = [...Array.from({ length: 20 }, (_, i) => pointAt(sampled, route.fromS + late * i / 20)).map(({ x, z }) => [x, z]), ...route.points.filter((_, i) => i * 3 > late)];
+    for (const [x, z] of drive) { honest.pose({ round: 1, x, z, cp: route.fromCheckpoint, lap: 1 }); await new Promise(resolve => setTimeout(resolve, 12)); }
     const state = await honest.wait(value => value.type === 'room' && value.seats.p2.cp === route.toCheckpoint);
     assert.equal(state.seats.p1.cp, route.fromCheckpoint);
     assert.equal(state.seats.p2.lap, 1);

@@ -1,7 +1,10 @@
-import type { Track, TrackNearest, TrackShortcut } from './track'
+import { checkpointsForShortcut } from './progression'
+import { GUARDRAIL_OFFSET, type Track, type TrackNearest } from './track'
 
-/** 지름길 끝에서 이만큼 남으면 지나온 것으로 본다. 체크포인트 통과 거리와 같다. */
-const EXIT_REACH = 14
+/** 체크포인트는 중심에서 이 거리 안을 지나면 통과다. */
+const CHECKPOINT_REACH = 14
+/** 한 걸음에 나아갈 수 있는 거리의 여유(m). 이보다 멀리 건너뛰면 이어서 달린 것이 아니다. */
+const STEP_REACH = 25
 
 /** 출발선에서부터의 거리(m). 지름길 위에서는 입구에서 출구까지 나아간 비율만큼 본선 위를 나아간 것으로 본다. */
 export function raceDistance(track: Track, near: Pick<TrackNearest, 'pathId' | 'pathS'>): number {
@@ -9,35 +12,41 @@ export function raceDistance(track: Track, near: Pick<TrackNearest, 'pathId' | '
   return route ? route.fromS + near.pathS / route.length * (route.toS - route.fromS) : near.pathS
 }
 
-/** 차가 지금 본선과 지름길 중 어디를 달리는지, 지름길을 끝까지 지났는지 따라간다. 서버의 `Room.followShortcut`과 같은 규칙이다. */
+/**
+ * 차가 지금 본선과 지름길 중 어디를 달리는지, 지름길을 지났는지 따라가며 통과한 체크포인트를 센다.
+ * 서버의 `Room.followShortcut`, `verifyRun`과 같은 규칙이다.
+ */
 export class ShortcutRun {
   /** 달리고 있는 지름길. 본선이면 null. */
   active: string | null = null
   private s = 0
-  /** 점프 지름길의 틈을 건너야 지나온 것으로 본다. */
-  private readonly reached = (route: TrackShortcut) => this.s > Math.max(route.length * 0.6, route.jump?.landS ?? 0)
 
   reset(): void {
     this.active = null
     this.s = 0
   }
 
-  /** 매 걸음 부른다. 체크포인트 `cp`에서 들어간 지름길을 방금 지났으면 그 지름길을 돌려준다. */
-  update(track: Track, x: number, z: number, cp: number): TrackShortcut | null {
+  /** 매 걸음 부른다. 마지막 체크포인트가 `cp`일 때 방금 통과한 체크포인트를 차례로 준다. 지름길을 지나면 건너뛴 것까지 준다. */
+  update(track: Track, x: number, z: number, cp: number): number[] {
     const surface = track.nearest(x, z, this.active ?? track.id)
     const route = track.shortcuts.find(shortcut => shortcut.id === surface.pathId)
-    const previous = this.active
-    this.active = route?.id ?? null
-    if (route) {
-      if (previous !== route.id) this.s = 0
-      // 입구부터 이어서 달린 거리만 센다. 출구로 거꾸로 들어오면 올라가지 않는다.
-      if (surface.pathS <= this.s + 25) this.s = Math.max(this.s, surface.pathS)
-      return route.fromCheckpoint === cp && this.s >= route.length - EXIT_REACH ? route : null
+    if (!route) this.s = 0
+    else {
+      if (this.active !== route.id) this.s = 0
+      // 입구부터 이어서 달린 거리만 센다. 두 길이 벌어지기 전이면 어디서 옮겨 타도 입구로 들어온 것이다.
+      if (surface.pathS <= Math.max(this.s, route.clearFrom) + STEP_REACH) this.s = Math.max(this.s, surface.pathS)
     }
-    // 합류 구간에서 끝까지 가지 않고 본선으로 넘어와도 지름길을 지나온 것으로 본다.
-    const left = track.shortcuts.find(shortcut => shortcut.id === previous && shortcut.fromCheckpoint === cp && this.reached(shortcut)) ?? null
-    this.s = 0
-    return left
+    this.active = route?.id ?? null
+    if (route && this.s > Math.max(route.length * 0.6, route.jump?.landS ?? 0)) {
+      // 갈림목과 겹친 체크포인트를 본선에서 이미 지났을 수 있으므로 남은 것만 준다.
+      const skipped = checkpointsForShortcut(route.fromCheckpoint, route.toCheckpoint, track.checkpoints)
+      const done = (cp - route.fromCheckpoint + track.checkpoints) % track.checkpoints
+      if (done < skipped.length) return skipped.slice(done)
+    }
+    // 지름길 옆을 지나는 본선 체크포인트는 세지 않는다. 두 길이 겹치는 곳에서는 센다.
+    if (route && track.distanceToMain(x, z) > track.halfWidth + GUARDRAIL_OFFSET) return []
+    const next = (cp + 1) % track.checkpoints
+    return track.distanceToCheckpoint(x, z, next) > CHECKPOINT_REACH ? [] : [next]
   }
 }
 
