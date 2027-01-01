@@ -52,7 +52,7 @@
   "result.retry": "Retry same track",
   "hud.drift": "DRIFT READY",
   "hud.drifting": "CHARGING",
-  "hud.boost.ready": "BOOST READY · Z",
+  "hud.boost.ready": "BOOST READY · CTRL",
   "hud.boost.charging": "BOOST SLOT CHARGING",
   "hud.boost.slots": "Boost slots {count}/{max}",
   "hud.boost": "MINI BOOST!",
@@ -114,5 +114,7 @@
   "guide.reset": "Reset to track",
   "guide.menu": "Pause menu",
   "guide.toggle": "Show or hide this window",
-  "guide.tip": "Press throttle right at the start for a 3-second boost"
+  "guide.tip": "Press throttle right at the start for a 3-second boost",
+  "guide.fullscreen": "Full screen",
+  "guide.fullscreenTip": "In full screen, Ctrl+W will not close the window"
 }

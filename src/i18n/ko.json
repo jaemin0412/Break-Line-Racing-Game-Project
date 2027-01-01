@@ -55,7 +55,7 @@
   "hud.place": "{place}위",
   "hud.speed": "km/h",
   "hud.drift": "드리프트 준비",
-  "hud.boost.ready": "부스터 준비 · Z",
+  "hud.boost.ready": "부스터 준비 · CTRL",
   "hud.drifting": "드리프트 충전",
   "hud.boost.charging": "부스터 슬롯 충전",
   "hud.boost.slots": "부스터 슬롯 {count}/{max}",
@@ -254,5 +254,7 @@
   "guide.reset": "트랙으로 복귀",
   "guide.menu": "일시정지 메뉴",
   "guide.toggle": "이 창 열기, 닫기",
-  "guide.tip": "출발 순간 가속을 누르면 3초 출발 부스터"
+  "guide.tip": "출발 순간 가속을 누르면 3초 출발 부스터",
+  "guide.fullscreen": "전체 화면",
+  "guide.fullscreenTip": "전체 화면에서는 Ctrl+W를 눌러도 창이 닫히지 않습니다"
 }

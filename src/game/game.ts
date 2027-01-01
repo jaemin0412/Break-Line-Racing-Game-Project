@@ -340,7 +340,11 @@ export class Game {
     // A reconnect keeps the laps the server already validated for this seat.
     this.progress = { lap: message.progress.lap, cp: message.progress.cp }
     this.progressReconciler.reset()
-    if (message.rules.track.id !== this.track.id || message.rules.track.laps !== this.track.laps || message.rules.track.width !== this.track.width) this.rebuild(message.rules)
+    // 타임어택의 하버 코스와 온라인 코스는 id, 랩 수, 폭이 같으므로 실제 선형까지 비교해야 한다.
+    const { data } = this.track
+    const sameTrack = message.rules.track.id === data.id && message.rules.track.laps === data.laps && message.rules.track.width === data.width
+      && !this.track.shortcuts.length && JSON.stringify(message.rules.track.points) === JSON.stringify(data.points)
+    if (!sameTrack) this.rebuild(message.rules)
     this.grid = message.grid
     this.placeAll()
     if (message.resumed && message.resume_pose && this.role !== 'spectator') {

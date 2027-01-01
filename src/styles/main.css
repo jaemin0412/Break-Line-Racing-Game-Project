@@ -789,6 +789,7 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .key-guide li span { display: flex; gap: 3px; }
 .key-guide kbd { min-width: 22px; height: 22px; margin: 0; padding: 0 5px; border-radius: 4px; box-shadow: none; font-size: 11px; line-height: 22px; }
 .key-guide em { font: 600 12.5px/1.3 var(--body); font-style: normal; word-break: keep-all; }
+.key-guide p + p { margin-top: 3px; padding-top: 0; border-top: 0; }
 .key-guide p { margin: 9px 0 0; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.14); color: var(--gold); font: 600 12px/1.4 var(--body); word-break: keep-all; }
 @media (max-height: 640px) { .key-guide { left: calc(240px + var(--safe-l)); } }
 @media (max-height: 800px) { .screen-hud[data-mode='online'] .key-guide { left: calc(240px + var(--safe-l)); } }

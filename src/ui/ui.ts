@@ -1,3 +1,4 @@
+import { canLockKeys, toggleFullscreen } from '../engine/fullscreen'
 import type { Audio } from '../engine/audio'
 import type { I18n } from '../engine/i18n'
 import type { Input } from '../engine/input'
@@ -79,6 +80,7 @@ export type HudView = {
 const ICON = {
   flag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 4h11l-1.6 3.5L16 11H5z" fill="currentColor"/><path d="M5 12h9l-1.4 3.2L14 18H5z" fill="currentColor" opacity=".55"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor"/><rect x="4" y="16" width="16" height="3" rx="1.5" fill="currentColor"/></svg>',
+  fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   keys: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h1.5M10 10h1.5M14 10h1.5M17.5 10h.5M6 14h1M9.5 14h5M17 14h1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 }
 
@@ -101,8 +103,9 @@ const GUIDE_ROWS: [string[], string[], string][] = [
   [['S', '↓'], ['L↓'], 'guide.brake'],
   [['A', 'D', '←', '→'], ['L←', 'L→'], 'guide.steer'],
   [['Shift'], ['LT', 'A'], 'guide.drift'],
-  [['Z'], ['RB'], 'guide.boost'],
+  [['Ctrl'], ['RB'], 'guide.boost'],
   [['R'], ['Y'], 'guide.reset'],
+  [['F'], [], 'guide.fullscreen'],
   [['Esc'], ['Start'], 'guide.menu'],
   [['H'], ['Back'], 'guide.toggle'],
 ]
@@ -544,7 +547,7 @@ export class Ui {
 
   private renderGuide(): void {
     const pad = this.input.method === 'gamepad'
-    this.q('.key-guide ul').innerHTML = GUIDE_ROWS.map(([keys, buttons, label]) =>
+    this.q('.key-guide ul').innerHTML = GUIDE_ROWS.filter(([, buttons]) => !pad || buttons.length > 0).map(([keys, buttons, label]) =>
       `<li><span>${(pad ? buttons : keys).map(key => `<kbd>${key}</kbd>`).join('')}</span><em>${this.i18n.t(label)}</em></li>`).join('')
   }
 
@@ -620,6 +623,7 @@ export class Ui {
       case 'retry': this.actions.timeAttack(this.selectedTrackId); break
       case 'menu': this.actions.menu(true); break
       case 'guide': this.toggleGuide(); break
+      case 'fullscreen': void toggleFullscreen(); break
       case 'guide-close': this.toggleGuide(false); break
       case 'close-menu': this.actions.menu(false); break
       case 'leave': this.actions.leave(); break
@@ -1021,6 +1025,7 @@ ${PRIVACY_TEMPLATE}
   <div class="hud-top-right">
     <div class="hud-place" data-slot="place"></div>
     <button class="hud-pause hud-guide" data-action="guide" aria-pressed="false" data-i18n-label="guide.title">${ICON.keys}</button>
+    <button class="hud-pause hud-fullscreen" data-action="fullscreen" data-i18n-label="guide.fullscreen">${ICON.fullscreen}</button>
     <button class="hud-pause" data-action="menu" data-i18n-label="menu.title">${ICON.menu}</button>
   </div>
   <div class="hud-minimap" aria-label="Track minimap">
@@ -1053,6 +1058,7 @@ ${PRIVACY_TEMPLATE}
     <header><b id="key-guide-title" data-i18n="guide.title"></b><button type="button" data-action="guide-close" data-i18n-label="guide.close">×</button></header>
     <ul></ul>
     <p data-i18n="guide.tip"></p>
+    ${canLockKeys() ? '<p data-i18n="guide.fullscreenTip"></p>' : ''}
   </aside>
 </section>
 

@@ -21,8 +21,8 @@ function makeInput() {
     }],
   })
   const input = new Input(() => now)
-  const key = (type: KeyEventName, code: string, repeat = false) => {
-    const event = { code, repeat, target: null, preventDefault: vi.fn() } as unknown as KeyboardEvent
+  const key = (type: KeyEventName, code: string, repeat = false, ctrlKey = false) => {
+    const event = { code, repeat, ctrlKey, target: null, preventDefault: vi.fn() } as unknown as KeyboardEvent
     handlers.get(type)?.(event)
     return event
   }
@@ -65,7 +65,7 @@ describe('keyboard controls', () => {
     expect(input.move.x).toBe(1)
   })
 
-  it('uses Shift to drift and Z to activate boost', () => {
+  it('uses Shift to drift and Ctrl to activate boost', () => {
     const { input, key } = makeInput()
     key('keydown', 'ShiftLeft')
     input.update()
@@ -73,18 +73,22 @@ describe('keyboard controls', () => {
     expect(input.held('boost')).toBe(false)
 
     key('keyup', 'ShiftLeft')
-    key('keydown', 'KeyZ')
+    key('keydown', 'ControlLeft')
     input.update()
     expect(input.held('handbrake')).toBe(false)
     expect(input.held('boost')).toBe(true)
   })
 
-  it('never binds Ctrl, because Ctrl+W closes the browser tab', () => {
+  it('주행 중에만 Ctrl 조합 단축키를 막고 가속과 부스터를 함께 받는다', () => {
     const { input, key } = makeInput()
     key('keydown', 'ControlLeft')
-    key('keydown', 'KeyW')
+    expect(key('keydown', 'KeyS', false, true).preventDefault).not.toHaveBeenCalled()
+    key('keyup', 'KeyS')
+    input.driving = true
+    for (const code of ['KeyW', 'KeyD', 'KeyR']) expect(key('keydown', code, false, true).preventDefault, code).toHaveBeenCalled()
+    key('keyup', 'KeyD')
     input.update()
-    expect(input.held('boost')).toBe(false)
+    expect(input.held('boost')).toBe(true)
     expect(input.move.y).toBe(1)
   })
 

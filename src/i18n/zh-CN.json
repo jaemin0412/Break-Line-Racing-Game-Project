@@ -111,5 +111,7 @@
   "guide.reset": "回到赛道",
   "guide.menu": "暂停菜单",
   "guide.toggle": "打开或关闭此窗口",
-  "guide.tip": "起步瞬间按下加速可获得 3 秒加速"
+  "guide.tip": "起步瞬间按下加速可获得 3 秒加速",
+  "guide.fullscreen": "全屏",
+  "guide.fullscreenTip": "全屏时按 Ctrl+W 不会关闭窗口"
 }
