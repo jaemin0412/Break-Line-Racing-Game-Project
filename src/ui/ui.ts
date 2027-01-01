@@ -10,12 +10,14 @@ import { readBestTotal } from '../game/timeAttackRecord'
 import type { TimeAttackTrack } from '../game/tracks'
 import { VEHICLES, type VehicleId } from '../game/vehicles'
 import type { VehiclePaints } from '../game/paint'
-import type { AccountState } from '../net/account'
+import { NO_SERVICE, type AccountState, type ServiceInfo } from '../net/account'
 import { sanitizeRoom, SEATS, type Role, type RoomState, type Seat } from '../net/protocol'
 import { ACCOUNT_TEMPLATE, AccountPanel, type AccountActions } from './accountPanel'
+import { MEMBER_TEMPLATE, MemberPanel, type MemberActions } from './memberPanel'
+import { PRIVACY_TEMPLATE, renderPrivacy } from './privacyPanel'
 import { GARAGE_TEMPLATE, GaragePanel, renderStats, statBars } from './garagePanel'
 
-export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account'
+export type Screen = 'boot' | 'title' | 'hud' | 'menu' | 'settings' | 'results' | 'garage' | 'account' | 'member' | 'privacy'
 /** Connection status shown before the first snapshot or when the service is not usable. */
 export type NetStatus = 'connecting' | 'reconnecting' | 'unavailable' | 'update' | 'error' | 'replaced' | 'full' | 'room-not-found' | 'room-exists' | 'online'
 
@@ -25,7 +27,7 @@ export type HudMapView = {
   players: Record<Seat, { x: number; z: number; yaw: number } | null>
 }
 
-export type UiActions = AccountActions & {
+export type UiActions = AccountActions & MemberActions & {
   play(room: string, action?: 'auto' | 'room:create' | 'room:join'): void
   ready(ready: boolean): void
   startRace(): void
@@ -118,7 +120,11 @@ export class Ui {
   private selectedVehicleId: VehicleId
   private readonly garage: GaragePanel
   private readonly account: AccountPanel
+  private readonly member: MemberPanel
   private nickname: string | null = null
+  private service: ServiceInfo = NO_SERVICE
+  /** 가입할 때 적은 주소가 인증을 기다리는지. */
+  private emailPending = false
   private toastTimer = 0
   private miniMapTrackId = ''
   private miniMapBounds: { cx: number; cz: number; size: number } | null = null
@@ -141,7 +147,11 @@ export class Ui {
     this.selectedTrackId = tracks.some(track => track.id === savedTrack) ? savedTrack! : tracks[0].id
     this.root.innerHTML = this.template()
     this.garage = new GaragePanel(this.root, i18n, initialVehicleId, initialPaints)
-    this.account = new AccountPanel(this.root, i18n, actions, () => this.back())
+    this.account = new AccountPanel(this.root, i18n, actions, () => {
+      this.back()
+      if (this.emailPending) this.openMember()
+    })
+    this.member = new MemberPanel(this.root, i18n, actions, key => this.toast(key), () => { if (this.screen === 'member') this.back() })
     this.renderTrackOptions()
     this.renderVehicle()
     this.root.addEventListener('click', e => this.onClick(e))
@@ -209,7 +219,11 @@ export class Ui {
   setAccount(state: AccountState): void {
     this.nickname = state.user?.nickname ?? null
     this.garage.setOwner(this.nickname, state.user?.vehicles)
+    this.service = state.service
+    this.emailPending = state.service.mail && Boolean(state.user?.pendingEmail)
     this.account.setState(state)
+    this.member.setState(state)
+    renderPrivacy(this.root, this.i18n, state.service)
     this.renderAccountBar()
   }
 
@@ -563,8 +577,16 @@ export class Ui {
       case 'account-signup': this.openAccount('signup'); break
       case 'account-reveal': this.account.reveal(); break
       case 'account-switch': this.account.toggle(); break
+      case 'account-forgot': this.account.forgot(); break
+      case 'member': this.openMember(); break
+      case 'privacy': this.push('privacy'); break
       case 'account-logout': this.actions.logout(); break
     }
+  }
+
+  private openMember(): void {
+    this.member.open()
+    this.push('member')
   }
 
   private openAccount(mode: 'login' | 'signup'): void {
@@ -614,7 +636,7 @@ export class Ui {
     }
     if (this.screen === 'hud' || this.screen === 'boot') return
     if ((e.target as HTMLElement).matches('.track-select') && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) return
-    const typing = (e.target as HTMLElement).matches?.('input[type="text"], input[type="password"]')
+    const typing = (e.target as HTMLElement).matches?.('input[type="text"], input[type="password"], input[type="email"]')
     if (typing && e.code === 'Enter' && this.screen === 'title') {
       e.preventDefault()
       this.play((e.target as HTMLInputElement).value ? 'room:join' : 'room:create')
@@ -731,6 +753,8 @@ export class Ui {
     this.renderVehicle()
     this.garage.render()
     this.account.render()
+    this.member.render()
+    renderPrivacy(this.root, this.i18n, this.service)
     this.renderAccountBar()
     this.hudCache.clear()
     document.title = this.i18n.t('game.title')
@@ -779,8 +803,10 @@ export class Ui {
       bar.replaceChildren(button('account-login', 'account.login'), button('account-signup', 'account.signup'))
       return
     }
-    const name = document.createElement('b')
+    const name = button('member', 'member.title')
+    name.className = 'account-name'
     name.textContent = this.nickname
+    name.setAttribute('aria-label', this.i18n.t('member.open', { nickname: this.nickname }))
     bar.replaceChildren(name, button('account-logout', 'account.logout'))
   }
 
@@ -881,11 +907,13 @@ export class Ui {
     <h2 id="title-track-records-heading" data-i18n="menu.track.records"></h2>
     <ul class="track-record-list"></ul>
   </section>
-  <footer class="bottom-bar"><div class="prompts"></div><small data-i18n="credits.fonts"></small></footer>
+  <footer class="bottom-bar"><div class="prompts"></div><button class="privacy-link" type="button" data-action="privacy" data-i18n="privacy.title"></button><small data-i18n="credits.fonts"></small></footer>
 </section>
 
 ${GARAGE_TEMPLATE}
 ${ACCOUNT_TEMPLATE}
+${MEMBER_TEMPLATE}
+${PRIVACY_TEMPLATE}
 <div class="toast" role="status"></div>
 
 <section class="screen screen-results screen-modal" data-screen="results">

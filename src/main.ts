@@ -230,6 +230,11 @@ async function boot(): Promise<void> {
     return error
   }
 
+  const afterMember = (error: AccountError | null) => {
+    ui.setAccount(account.state)
+    return error
+  }
+
   const ui = new Ui(i18n, save, audio, input, {
     play,
     ready: ready => connection.send(JSON.stringify({ type: 'room:ready', marker: BUILD, room, ready, vehicle: selectedVehicle, paint: paints[selectedVehicle] ?? null })),
@@ -255,6 +260,17 @@ async function boot(): Promise<void> {
         ui.setAccount(account.state)
         ui.toast(error ? 'account.error.unavailable' : 'account.loggedOut')
       })
+    },
+    forgotPassword: email => account.forgotPassword(email),
+    resetPassword: form => account.resetPassword(form).then(afterAuth),
+    changeEmail: (email, password) => account.changeEmail(email, password).then(afterMember),
+    confirmEmail: code => account.confirmEmail(code).then(afterMember),
+    deleteAccount: async password => {
+      cancelPaintSaves()
+      const error = await account.deleteAccount(password)
+      ui.setAccount(account.state)
+      if (!error) ui.toast('member.deleted')
+      return error
     },
     timeAttack: trackId => {
       if (!game) return
