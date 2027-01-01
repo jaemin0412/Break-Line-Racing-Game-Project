@@ -54,6 +54,9 @@ pnpm smoke:time-attack      # 빌드 후: 서버 없이 브라우저 1대로 타
 `shared/shop.json`에 있고 서버와 클라이언트가 함께 씁니다. 출발한 뒤 움직이는 동안만 세며 메뉴를 열거나 멈춰 있으면 세지
 않습니다. 비회원의 코인과 차량은 브라우저에 저장되고, 회원가입하면 계정으로 한 번 옮겨집니다.
 
+모든 차를 바로 쓰는 관리자 계정은 `pnpm admin`으로 만듭니다. 비밀번호는 `.desktop/admin-account.txt`에만 저장되고, 다시 실행하면
+새 비밀번호로 바뀝니다. 이미 있는 회원은 `pnpm admin 아이디 --promote`로 관리자로 바꿉니다.
+
 1. MySQL 8을 켜고 `server/.env.example`을 `server/.env`로 복사해 `DB_USER`, `DB_PASSWORD`를 채웁니다.
 2. `pnpm dev:server`를 켭니다. 데이터베이스와 테이블은 처음 켤 때 자동으로 만들어집니다.
    `"status":"accounts-ready"`가 출력되면 연결된 것입니다.
