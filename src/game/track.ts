@@ -397,6 +397,16 @@ export class Track {
     }
   }
 
+  /** 지름길과 겹친 곳에서도 본선만 보고 찾은 가장 가까운 지점. */
+  nearestMain(x: number, z: number): TrackNearest {
+    const main = this.projectMain(x, z)
+    return {
+      index: main.t < 0.5 ? main.index : (main.index + 1) % this.samples.length,
+      distance: main.distance, lateral: main.lateral, cx: main.x, cz: main.z, rx: main.tz, rz: -main.tx, tx: main.tx, tz: main.tz,
+      y: main.y, grade: main.grade, halfWidth: main.half, pathId: this.id, pathS: main.s,
+    }
+  }
+
   /** 지름길 노면의 높이. 본선과 이어지는 곳에서는 본선 노면을 그대로 따른다. */
   shortcutSurface(x: number, z: number, y: number): number {
     return this.blendedHeight(this.projectMain(x, z), y)

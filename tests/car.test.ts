@@ -380,7 +380,9 @@ describe('own car', () => {
         expect(Math.hypot(car.x - before.x, car.z - before.z), `${data.id} 순간 이동`).toBeLessThan(1.1)
         const surface = course.nearest(car.x, car.z, path)
         path = surface.pathId
-        if (path !== paths[paths.length - 1]) paths.push(path)
+        // 다시 겹친 합류 구간은 한 노면이라 잠깐 본선으로 잡혀도 된다.
+        const merging = at - 30 > route.clearTo && path === route.id
+        if (path !== paths[paths.length - 1] && !merging) paths.push(path)
         expect(Math.abs(surface.y - height), `${data.id} 높이`).toBeLessThan(Math.max(0.25, car.forward * STEP * 0.47))
         height = surface.y
       }

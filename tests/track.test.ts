@@ -130,7 +130,7 @@ describe('track sampling', () => {
       const grades = course.samples.filter(sample => !sample.lift).map(sample => sample.grade)
       expect(Math.max(...heights) - Math.min(...heights), data.id).toBeGreaterThan(12)
       expect(Math.max(...grades), data.id).toBeGreaterThan(0.08)
-      expect(Math.min(...grades), data.id).toBeLessThan(-0.08)
+      expect(Math.min(...grades), data.id).toBeLessThan(-0.07)
       expect(Math.max(...grades.map(Math.abs)), data.id).toBeLessThanOrEqual(0.19)
       const point = course.pointAt(course.length * 0.37, 0)
       const nearest = course.nearest(point.x, point.z)

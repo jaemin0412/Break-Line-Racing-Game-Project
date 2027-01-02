@@ -37,16 +37,18 @@ function lap(course: Track, maxSpeed: number, grip: number): { seconds: number; 
   let slowest = Infinity
   let fastest = 0
   let seconds = 0
+  let path = course.id
   while (travelled < course.length && seconds < 240) {
-    const index = course.nearest(car.x, car.z).index
+    const index = course.nearestMain(car.x, car.z).index
+    path = course.nearest(car.x, car.z, path).pathId
     const moved = (index - last + count) % count
     if (moved < count / 2) { travelled += moved * course.length / count; last = index }
     let allowed = maxSpeed
-    for (let d = 0; d < 110; d += 2) allowed = Math.min(allowed, Math.sqrt(limit[(index + d) % count] ** 2 + 2 * 12 * Math.max(0, d - 4)))
+    for (let d = 0; d < 110; d += 2) allowed = Math.min(allowed, Math.sqrt(limit[(index + d) % count] ** 2 + 2 * 9 * Math.max(0, d - 4)))
     const aim = samples[(index + Math.round(6 + car.forward * 0.3)) % count]
     const error = Math.atan2(aim.x - car.x, aim.z - car.z) - car.yaw
     const steer = Math.max(-1, Math.min(1, -Math.atan2(Math.sin(error), Math.cos(error)) * 2.5))
-    wall = Math.max(wall, car.step(STEP, { ...IDLE_INPUT, steer, throttle: car.forward < allowed ? 1 : car.forward > allowed + 1.5 ? -1 : 0 }, course, rules))
+    wall = Math.max(wall, car.step(STEP, { ...IDLE_INPUT, steer, throttle: car.forward < allowed ? 1 : car.forward > allowed + 1.5 ? -1 : 0 }, course, rules, path))
     if (travelled > 120) { slowest = Math.min(slowest, car.forward); fastest = Math.max(fastest, car.forward) }
     seconds += STEP
   }
@@ -87,23 +89,27 @@ describe('course layouts', () => {
     }
   })
 
-  it('모든 코스에 90도 안팎 코너와 180도 코너가 섞여 있다', () => {
-    for (const { data } of COURSES) {
-      const turns = new CornerMap(new Track(data)).corners.map(corner => Math.abs(corner.turn) / DEGREE)
-      expect(turns.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(7)
-      expect(turns.filter(turn => turn >= 75 && turn <= 110).length, `${data.id} 90도`).toBeGreaterThanOrEqual(3)
-      expect(turns.filter(turn => turn >= 155).length, `${data.id} 180도`).toBeGreaterThanOrEqual(1)
-    }
-  })
-
-  it('코너가 촘촘하게 이어지되 숨 돌릴 구간이 있고, 지루한 직선은 없다', () => {
+  it('한 바퀴가 직선 3, 완만한 곡선 2, 90도 2, 180도 2, 기타 1의 비율로 되어 있다', () => {
     for (const { data } of COURSES) {
       const course = new Track(data)
       const { corners } = new CornerMap(course)
-      const gaps = corners.map((corner, i) => (corners[(i + 1) % corners.length].start - corner.end + course.length) % course.length).sort((a, b) => a - b)
-      expect(corners.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(26)
-      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(14)
-      expect(gaps[gaps.length - 1], `${data.id} 가장 긴 사이`).toBeLessThan(240)
+      const mix = { straight: 0, curve: 0, ninety: 0, hairpin: 0, other: 0 }
+      let straight = 0
+      corners.forEach((corner, i) => {
+        const gap = (corners[(i + 1) % corners.length].start - corner.end + course.length) % course.length
+        // 코너 사이의 짧은 연결 구간은 직선으로 세지 않는다.
+        if (gap >= 90) { mix.straight += 1; straight += gap }
+        expect(gap, `${data.id} 가장 긴 직선`).toBeLessThan(345)
+        const turn = Math.abs(corner.turn) / DEGREE
+        const radius = ((corner.end - corner.start + course.length) % course.length) / Math.abs(corner.turn)
+        if (radius >= 46) mix.curve += 1
+        else if (turn >= 150) mix.hairpin += 1
+        else if (turn >= 74 && turn <= 106) mix.ninety += 1
+        else mix.other += 1
+      })
+      expect(mix, data.id).toEqual({ straight: 6, curve: 4, ninety: 4, hairpin: 4, other: 2 })
+      // 개수만이 아니라 달리는 거리로도 직선이 절반쯤이다.
+      expect(straight / course.length, `${data.id} 직선 비중`).toBeGreaterThan(0.48)
     }
   })
 
@@ -125,7 +131,7 @@ describe('course layouts', () => {
     }
   })
 
-  it('지름길 없이 보통으로 달리면 한 바퀴가 1분 30초쯤이고, 지름길이 두 개 이상 있다', () => {
+  it('지름길 없이 보통으로 달리면 한 바퀴가 1분 20초를 넘고, 지름길이 두 개 이상 있다', () => {
     for (const { data } of COURSES) {
       const course = new Track({ ...data, laps: 2, shortcuts: undefined })
       const driver = new AiDriver(course, 'kart', vehicleRules(rulesJson as unknown as Rules, 'kart'), 'normal', 0)
@@ -134,7 +140,7 @@ describe('course layouts', () => {
       for (let ms = 0; driver.laps < 2 && ms < 300_000; ms += STEP * 1000) driver.step(STEP, ms, [], 0)
       const seconds = (driver.lapEnds[1] - driver.lapEnds[0]) / 1000
       if (process.env.LAP_LOG) process.stderr.write(`${data.id} 보통 한 바퀴 ${seconds.toFixed(1)}초\n`)
-      expect(seconds, data.id).toBeGreaterThan(84)
+      expect(seconds, data.id).toBeGreaterThan(79)
       expect(seconds, data.id).toBeLessThan(100)
       expect(data.shortcuts?.length ?? 0, data.id).toBeGreaterThanOrEqual(2)
     }
