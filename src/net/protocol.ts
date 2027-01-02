@@ -172,8 +172,8 @@ const TYPES: readonly string[] = ['welcome', 'course', 'room', 'pose', 'snapshot
 const ERROR_CODES: readonly string[] = ['invalid_message', 'room_exists', 'room_not_found', 'not_host', 'not_ready', 'room_locked']
 const VEHICLE_IDS: readonly string[] = Object.keys(RULES.vehicles)
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const WORLD_LIMIT = 500
-/** 가장 긴 코스(약 3km)의 제어점이 280개쯤이다. */
+const WORLD_LIMIT = 800
+/** 가장 긴 코스(약 4km)의 제어점이 280개쯤이다. */
 const MAX_TRACK_POINTS = 512
 const SPEED_LIMIT = 200
 const MAX_LATENCY_MS = 1000
@@ -236,7 +236,7 @@ function validShortcut(raw: unknown, checkpoints: number, width: number): raw is
   const optional = (key: string, low: number, high: number) => raw[key] === undefined || (isNumber(raw[key]) && raw[key] >= low && raw[key] <= high)
   return typeof id === 'string' && id.length > 0 && id.length <= 32 && typeof name === 'string' && name.length > 0 && name.length <= 48
     && isUint(fromCheckpoint) && isUint(toCheckpoint) && fromCheckpoint < toCheckpoint && toCheckpoint < checkpoints
-    && optional('handle', 0, 110) && optional('exitHandle', 0, 110) && optional('fromOffset', 0, 500) && optional('toOffset', 0, 500)
+    && optional('handle', 0, 160) && optional('exitHandle', 0, 160) && optional('fromOffset', 0, 500) && optional('toOffset', 0, 500)
     && optional('width', 6, width) && optional('bridgeLift', 0, 18) && optional('jumpRise', 0, 10) && optional('jumpGap', 0, 60) && (raw.joinSide === undefined || raw.joinSide === 1 || raw.joinSide === -1)
     && Array.isArray(points) && points.length <= 4 && points.every(point => Array.isArray(point) && point.length === 2 && within(point[0], WORLD_LIMIT) && within(point[1], WORLD_LIMIT))
 }

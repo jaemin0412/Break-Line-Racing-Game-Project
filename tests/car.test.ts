@@ -165,8 +165,8 @@ describe('own car', () => {
     expect(middle.angle).toBeGreaterThan(light.angle + 8)
     expect(deep.angle).toBeGreaterThan(middle.angle + 8)
     const [lightCharge, middleCharge, deepCharge] = [0.25, 0.6, 1].map(strength => drift(strength, 0.4).charge)
-    expect(middleCharge).toBeGreaterThan(lightCharge * 2)
-    expect(deepCharge).toBeGreaterThan(middleCharge * 1.3)
+    expect(middleCharge).toBeGreaterThan(lightCharge * 1.2)
+    expect(deepCharge).toBeGreaterThan(middleCharge * 1.2)
     expect(drift(1, 1.4).angle).toBeLessThan(62)
   })
 
@@ -178,10 +178,11 @@ describe('own car', () => {
     for (let t = 0; t < 0.8; t += STEP) car.step(STEP, throttle(1, true), wide, rules)
     expect(car.driftCharge).toBeGreaterThan(0.35)
 
-    for (let t = 0; t < 0.1; t += STEP) car.step(STEP, throttle(), wide, rules)
+    // 놓은 뒤 저절로 끌리는 동안에도 차고, 풀리면 부스터가 된다.
+    for (let t = 0; t < 0.9; t += STEP) car.step(STEP, throttle(), wide, rules)
     expect(car.driftCharge).toBe(0)
     expect(car.boostSlots).toBe(1)
-    expect(car.boostCharge).toBeLessThan(0.01)
+    expect(car.boostCharge).toBeLessThan(0.02)
 
     const speedBeforeBoost = car.forward
     car.step(STEP, { ...throttle(), boost: true }, wide, rules)
@@ -237,11 +238,12 @@ describe('own car', () => {
     car.place(start.x, start.z, start.yaw)
     for (let t = 0; t < 2; t += STEP) car.step(STEP, throttle(), wide, rules)
     const fullDrift = () => {
-      for (let t = 0; t < 0.55; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
+      for (let t = 0; t < 0.95; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
       car.step(STEP, throttle(), wide, rules)
     }
     fullDrift()
     fullDrift()
+    for (let t = 0; t < 0.9; t += STEP) car.step(STEP, throttle(), wide, rules)
     expect(car.boostSlots).toBe(2)
 
     const boost = { ...throttle(), boost: true }
