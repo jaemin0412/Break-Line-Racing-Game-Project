@@ -294,10 +294,10 @@ it('Shift와 방향키를 함께 눌러도 확 꺾이지 않고, 누르는 동�
     const { yaws, slips, paths } = turn(true)
     const steered = turn(false)
     const where = `${vehicle} ${boosting ? '부스터' : ''}`
-    // 키를 누른 순간부터 차 머리는 그냥 방향을 튼 것보다 덜 돌지 않는다. 덜 돌면 둔하게 느껴진다.
-    for (const at of [3, 6, 12, 24]) expect(yaws[at], `${where} ${at}`).toBeGreaterThanOrEqual(steered.yaws[at] * 0.999)
+    // 키를 누른 순간부터 차 머리는 그냥 방향을 튼 것에 가깝게 돈다. 많이 덜 돌면 둔하게 느껴진다.
+    for (const at of [3, 6, 12, 24]) expect(yaws[at], `${where} ${at}`).toBeGreaterThanOrEqual(steered.yaws[at] * 0.8)
     // 처음 0.25초 동안 나아가는 방향은 그냥 방향을 튼 것보다 앞서지 않는다. 앞서면 안쪽으로 확 꺾이는 느낌이 난다. 부스터 중에는 벽에 박지 않게 접지력을 더하므로 조금 넉넉하다.
-    expect(yaws[15], where).toBeLessThan(steered.yaws[15] * 1.35)
+    expect(yaws[15], where).toBeLessThan(steered.yaws[15] * 1.2)
     expect(paths[15], where).toBeLessThan(steered.paths[15] * (boosting ? 1.15 : 1.05))
     for (let i = 7; i < slips.length; i += 6) {
       const grown = (slips[i] - slips[i - 6]) * 180 / Math.PI

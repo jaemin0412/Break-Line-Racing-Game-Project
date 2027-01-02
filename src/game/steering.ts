@@ -1,6 +1,6 @@
-/** 키보드 조향이 끝까지 가는 데 걸리는 시간은 약 0.07초, 놓을 때는 더 빠르다. */
-const ATTACK_PER_SECOND = 14
-const RELEASE_PER_SECOND = 18
+/** 키보드 조향이 끝까지 가는 데 걸리는 시간은 약 0.1초, 놓을 때는 더 빠르다. */
+const ATTACK_PER_SECOND = 10
+const RELEASE_PER_SECOND = 14
 
 /** 0과 1로 튀는 키보드 조향을 짧은 램프로 바꾼다. 아날로그 스틱은 이미 연속이므로 그대로 통과시킨다. */
 export class SteeringRamp {
