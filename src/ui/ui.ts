@@ -97,6 +97,7 @@ export type HudView = {
   drifting: boolean
   /** 드리프트가 풀리자마자 다시 건 직후. */
   redrift: boolean
+  links: number
   boosting: boolean
   /** 드리프트가 풀린 직후 반대로 꺾어 빨리 빠져나왔다(커팅). */
   cut: boolean
@@ -182,6 +183,16 @@ const formatTime = (ms: number): string => {
   return `${minutes}:${String(seconds).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`
 }
 
+/** 온라인 코스 선택 상자의 항목. 테마끼리 묶는다. */
+function courseOptions(courses: readonly { id: string; name: string; theme: string }[], label: (theme: string) => string): HTMLElement[] {
+  return [...new Set(courses.map(course => course.theme))].map(theme => {
+    const group = document.createElement('optgroup')
+    group.label = label(theme)
+    group.append(...courses.filter(course => course.theme === theme).map(course => new Option(course.name, course.id)))
+    return group
+  })
+}
+
 /**
  * DOM game UI: title with room code, race HUD, in-match menu and settings as HTML/CSS layered over
  * the canvas. Every screen is keyboard-, gamepad- and touch-navigable; text comes from i18n keys.
@@ -240,7 +251,7 @@ export class Ui {
     private readonly input: Input,
     private readonly actions: UiActions,
     private readonly tracks: readonly TimeAttackTrack[],
-    private readonly courses: readonly { id: string; name: string }[],
+    private readonly courses: readonly { id: string; name: string; theme: string }[],
     initialVehicleId: VehicleId,
     initialPaints: VehiclePaints,
     initialDriver: DriverId,
@@ -265,7 +276,7 @@ export class Ui {
     this.renderTrackRecordBoard()
     this.renderVehicle()
     this.renderCoins(initialWallet)
-    this.q<HTMLSelectElement>('.course-select').replaceChildren(...courses.map(course => new Option(course.name, course.id)))
+    this.q<HTMLSelectElement>('.course-select').replaceChildren(...courseOptions(courses, theme => i18n.t(`theme.${theme}`)))
     this.root.addEventListener('click', e => this.onClick(e))
     this.root.addEventListener('input', e => this.onInput(e))
     this.root.addEventListener('focusin', e => {
@@ -521,7 +532,7 @@ export class Ui {
 
   private updateMiniMap(map: HudMapView): void {
     const screen = this.q<HTMLElement>('.screen-hud')
-    screen.dataset.trackTheme = map.track.id === 'neon-jetty' ? 'cyberpunk' : 'circuit'
+    screen.dataset.trackTheme = map.track.theme === 'neon-jetty' ? 'cyberpunk' : 'circuit'
     if (map.track !== this.miniMapTrack || !this.miniMapBounds) {
       const routes = [
         { id: map.track.id, samples: map.track.samples, closed: true, shortcut: false },
@@ -729,7 +740,7 @@ export class Ui {
     this.q('.hud-banner').classList.toggle('is-active', banner !== '' || sub !== '')
     // 가운데 배너가 떠 있을 때는 같은 내용을 두 번 띄우지 않는다.
     const jumpText = view.jumpCall === 'empty' ? t('hud.jump.empty') : view.jumpCall ? this.input.method === 'touch' ? t('hud.jump.boost.touch') : t('hud.jump.boost', { key: boostKey }) : ''
-    const arcadeText = banner !== '' ? '' : jumpText !== '' ? jumpText : this.placePop.until > 0 ? this.placePop.text : view.redrift ? t('hud.redrift') : view.technique === 'tap' ? t('hud.tap') : view.instantReady ? instantText : view.cut ? t('hud.cut') : view.technique === 'short' ? t('hud.shortDrift') : view.turbo ? t('hud.turbo') : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
+    const arcadeText = banner !== '' ? '' : jumpText !== '' ? jumpText : this.placePop.until > 0 ? this.placePop.text : view.redrift ? (view.links > 1 ? t('hud.link', { count: view.links }) : t('hud.redrift')) : view.technique === 'tap' ? t('hud.tap') : view.instantReady ? instantText : view.cut ? t('hud.cut') : view.technique === 'short' ? t('hud.shortDrift') : view.turbo ? t('hud.turbo') : view.boosting ? t('hud.boost') : view.drifting ? t(`hud.drifting.${stage}`) : view.draft > DRAFT_SHOWN ? t('hud.draft') : ''
     this.set('arcade-pop', arcadeText)
     this.q('.hud-arcade-pop').classList.toggle('is-active', arcadeText !== '')
     this.q<HTMLElement>('.hud-arcade-pop').dataset.tone = jumpText !== '' ? 'jump' : this.placePop.until > 0 ? this.q<HTMLElement>('.hud-place').dataset.change ?? '' : view.redrift ? 'redrift' : view.technique === 'tap' ? 'redrift' : view.instantReady ? 'instant' : view.cut || view.technique === 'short' ? 'cut' : view.boosting || view.turbo ? '' : view.drifting ? `drift-${stage}` : view.draft > DRAFT_SHOWN ? 'draft' : ''

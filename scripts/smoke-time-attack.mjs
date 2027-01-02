@@ -60,7 +60,7 @@ try {
   await page.click('[data-action="time-attack"]')
   await page.waitForSelector('.screen-course.is-active')
   const courseCards = await page.locator('.course-card').count()
-  if (courseCards !== 5) throw new Error(`course screen did not list all five courses: ${courseCards}`)
+  if (courseCards !== 13) throw new Error(`course screen did not list all thirteen courses: ${courseCards}`)
   await page.evaluate(`(() => {
     const pad = { connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
     Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
@@ -245,7 +245,7 @@ try {
       clockAfterOne,
       total: document.querySelector('[data-slot="result-total"]').textContent,
       best: document.querySelector('[data-slot="result-best"]').textContent,
-      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v7.bestTotalMs'),
+      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v8.bestTotalMs'),
     }
   })()`)
   await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === 'LAP 3/3' && document.querySelector('[data-slot=time]').textContent === '3:02.00'")
@@ -260,7 +260,7 @@ try {
     || finish.clockAfterOne !== 62_000 || finish.total !== '3:02.00' || finish.best !== '3:02.00'
     || finishDisplay.lapLabel !== 'LAP 3/3' || finishDisplay.hudTime !== '3:02.00' || finish.storedTotal !== '182000'
     || finishDisplay.hudLaps !== '1:02.00 1:00.00 1:00.00' || finishDisplay.resultLaps !== finishDisplay.hudLaps
-    || finishDisplay.resultRows.length !== 5
+    || finishDisplay.resultRows.length !== 13
     || finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.time !== '3:02.00'
     || !finishDisplay.resultRows.find(row => row.track === 'sunset-coast')?.current) {
     throw new Error(`three-lap finish/results failed: ${JSON.stringify({ finish, finishDisplay })}`)

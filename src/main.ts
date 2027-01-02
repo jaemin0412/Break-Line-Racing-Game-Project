@@ -689,6 +689,7 @@ async function boot(): Promise<void> {
           boostSlots: g.boostSlots,
           drifting: g.drifting,
           redrift: g.redrift,
+          links: g.links,
           boosting: g.boosting,
           cut: g.cut,
           technique: g.technique,

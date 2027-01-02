@@ -10,7 +10,7 @@ import { Atmosphere, SUN_AZIMUTH, sunlightColor, type SkyLook } from './atmosphe
 import { SEA_LEVEL, Terrain, fbm, type TerrainStyle } from './terrain'
 import type { DustLook } from './trackEffects'
 import { SurfaceLibrary, facadeMaterial, groundMaterial, railMaterial as steelRail, roadMaterial, rockMaterial, tintTo, type GroundLook } from './surfaces'
-import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, palmGeometry, pineGeometry, placed, scatter, sceneryScale, seededRandom, slopeAt, type Spot } from './scenery'
+import { boulderGeometry, butteGeometry, grandstands, grassTuft, instances, oakGeometry, palmGeometry, pineGeometry, placed, scatter, sceneryScale, seededRandom, slopeAt, type Spot } from './scenery'
 
 type TrackPalette = {
   skyTop: string; skyMid: string; skyLow: string; fog: string
@@ -23,6 +23,8 @@ const TRACK_PALETTES: Record<string, TrackPalette> = {
   'harbor-tech-loop': { skyTop: '#0c2132', skyMid: '#6f9bab', skyLow: '#ffd1a0', fog: '#a3afb1', ground: '#53645f', speckle: '#788681', hemiSky: '#d9efff', hemiGround: '#36423f', sun: '#ffe2b8', sunIntensity: 2.35 },
   'canyon-switchback': { skyTop: '#3c3441', skyMid: '#d88b58', skyLow: '#f3c17e', fog: '#bf7751', ground: '#9a603f', speckle: '#cf9160', hemiSky: '#ffd3a0', hemiGround: '#593c31', sun: '#ffe0a5', sunIntensity: 2.5 },
   'glacier-crown': { skyTop: '#173958', skyMid: '#8ebfd4', skyLow: '#e6f5f7', fog: '#a9d1df', ground: '#b7d5d9', speckle: '#e8f7f5', hemiSky: '#d9f4ff', hemiGround: '#667f91', sun: '#f0fbff', sunIntensity: 2.0 },
+  'forest-hollow': { skyTop: '#1f5f9c', skyMid: '#7fb8dc', skyLow: '#e4f0dc', fog: '#b4cdbd', ground: '#5d7a3c', speckle: '#86a052', hemiSky: '#d8efff', hemiGround: '#3d4a2a', sun: '#fff0c8', sunIntensity: 2.5 },
+  'volcano-caldera': { skyTop: '#170d12', skyMid: '#5d2a22', skyLow: '#e0693a', fog: '#4d2a26', ground: '#2e2826', speckle: '#4b3a33', hemiSky: '#e0957a', hemiGround: '#3a1a10', sun: '#ffb483', sunIntensity: 2.0 },
 }
 
 function paletteFor(trackId: string): TrackPalette {
@@ -43,6 +45,10 @@ type TrackLook = {
   grade: ColorGrade
   /** 바퀴가 날리는 먼지. 네온 부두는 물보라, 빙하는 눈가루다. */
   dust: DustLook
+  /** 가드레일과 그 위의 띠, 갓길, 가로등의 색. 없으면 기본색이다. */
+  rail?: string; railGlow?: string; runoff?: string; lamp?: string
+  /** 바다 대신 용암이 흐른다. */
+  lava?: boolean
 }
 
 const TRACK_LOOKS: Record<string, TrackLook> = {
@@ -85,6 +91,24 @@ const TRACK_LOOKS: Record<string, TrackLook> = {
     ground: { base: 'snow', baseColor: '#dfe7ee', baseScale: 7, second: 'snow', secondColor: '#cfdbe6', secondScale: 17, secondAmount: 0.5, rock: 'rock', rockColor: '#6d7378', rockScale: 18, rockSlope: 0.24, strata: 0.5 },
     grade: { shadows: [0.94, 0.99, 1.08], highlights: [1.03, 1.0, 0.97], saturation: 1.05, contrast: 1.07, vignette: 0.2 },
     dust: { color: '#f2f7fc', amount: 1.6, spray: 0.5 },
+  },
+  'forest-hollow': {
+    sky: { elevation: 42, haze: 0.003, gain: 0.25, tint: '#f8fff4', cover: 0.4, density: 6, cloudBase: 1.6, cloudDepth: 2 },
+    fogDensity: 0.0019, environment: 0.75, hemisphere: 0.5, road: '#7d654b', wetness: 0,
+    terrain: { hills: 15, mountains: 70, terrace: 0, erosion: 0.7 },
+    ground: { base: 'grass', baseColor: '#5f8238', baseScale: 6, second: 'drygrass', secondColor: '#7f8a45', secondScale: 9, secondAmount: 0.35, rock: 'rock', rockColor: '#80796a', rockScale: 14, rockSlope: 0.3, strata: 0.1 },
+    grade: { shadows: [0.96, 1.01, 0.99], highlights: [1.03, 1.02, 0.95], saturation: 1.14, contrast: 1.06, vignette: 0.22 },
+    dust: { color: '#a98a63', amount: 1.3, spray: 0 },
+    rail: '#8b5c39', railGlow: '#ffd873', runoff: '#6f8a42', lamp: '#ffe2a0',
+  },
+  'volcano-caldera': {
+    sunElevation: 20, sky: { elevation: 7, haze: 0.008, gain: 0.085, tint: '#ff9c8c', cover: 0.6, density: 7, cloudBase: 1.6, cloudDepth: 2.2 },
+    fogDensity: 0.0014, environment: 0.8, hemisphere: 1.0, road: '#36353a', wetness: 0,
+    terrain: { hills: 16, mountains: 62, terrace: 0.1, erosion: 1.1, sea: SUN_SIDE },
+    ground: { base: 'rock', baseColor: '#37322f', baseScale: 8, second: 'rock', secondColor: '#4b3a34', secondScale: 15, secondAmount: 0.45, rock: 'cliff', rockColor: '#2f2a29', rockScale: 20, rockSlope: 0.2, strata: 0.4 },
+    grade: { shadows: [1.0, 0.97, 1.02], highlights: [1.06, 0.99, 0.92], saturation: 1.1, contrast: 1.1, vignette: 0.3 },
+    dust: { color: '#5b504b', amount: 1.3, spray: 0.1 },
+    rail: '#7c7f86', railGlow: '#ff7a2f', runoff: '#4b403b', lamp: '#ffa25a', lava: true,
   },
 }
 
@@ -220,6 +244,39 @@ function reflectionEnvironment(trackId: string, palette: TrackPalette, renderer?
 }
 
 /** 이어 붙여도 경계가 없는 물결 노멀맵. */
+/** 굳은 껍질과 갈라진 틈. 가장 가까운 두 점까지의 거리 차이가 작은 곳이 틈이다. 이어 붙여도 이음매가 없다. */
+function lavaTexture(): THREE.CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const g = canvas.getContext('2d')!
+  const image = g.createImageData(size, size)
+  const random = seededRandom(19)
+  const cells = Array.from({ length: 34 }, () => [random() * size, random() * size, random()])
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      let [first, second, tone] = [Infinity, Infinity, 0]
+      for (const [cx, cy, shade] of cells) {
+        const dx = Math.min(Math.abs(x - cx), size - Math.abs(x - cx))
+        const dy = Math.min(Math.abs(y - cy), size - Math.abs(y - cy))
+        const d = Math.hypot(dx, dy)
+        if (d < first) { second = first; first = d; tone = shade } else if (d < second) second = d
+      }
+      const heat = Math.exp(-(second - first) / (5 + tone * 7))
+      const offset = (y * size + x) * 4
+      image.data[offset] = 30 + tone * 46 + heat * 225
+      image.data[offset + 1] = 12 + tone * 8 + heat * heat * 150
+      image.data[offset + 2] = 10 + heat ** 4 * 60
+      image.data[offset + 3] = 255
+    }
+  }
+  g.putImageData(image, 0, 0)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.colorSpace = THREE.SRGBColorSpace
+  return texture
+}
+
 function waveNormalTexture(): THREE.CanvasTexture {
   const size = 256
   const canvas = document.createElement('canvas')
@@ -629,8 +686,8 @@ export class World {
   private readonly overpassVisuals: { shortcut: TrackShortcut; materials: THREE.Material[] }[] = []
 
   constructor(readonly track: Track, shadowMapSize: number, renderer?: THREE.WebGLRenderer) {
-    this.palette = paletteFor(track.id)
-    this.look = TRACK_LOOKS[track.id] ?? TRACK_LOOKS['harbor-tech-loop']
+    this.palette = paletteFor(track.theme)
+    this.look = TRACK_LOOKS[track.theme] ?? TRACK_LOOKS['harbor-tech-loop']
     this.library = new SurfaceLibrary(anisotropyFor(shadowMapSize))
     this.terrain = new Terrain(track, this.look.terrain)
     this.spread = sceneryScale(track.length)
@@ -644,7 +701,7 @@ export class World {
     this.scene.background = fog.clone()
     this.scene.fog = new THREE.FogExp2(fog, this.look.fogDensity)
     this.scene.userData.grade = this.look.grade
-    this.scene.environment = reflectionEnvironment(track.id, this.palette, renderer)
+    this.scene.environment = reflectionEnvironment(track.theme, this.palette, renderer)
     this.scene.environmentIntensity = this.look.environment
     this.atmosphere.onEnvironment = environment => {
       this.scene.environment = environment
@@ -667,10 +724,10 @@ export class World {
     this.scene.add(this.sun, this.sun.target)
 
     this.scene.add(this.atmosphere.dome)
-    if (this.look.terrain.sea) this.scene.add(this.water())
+    if (this.look.terrain.sea) this.scene.add(this.look.lava ? this.lava() : this.water())
     this.scene.add(this.ground())
     this.scene.add(this.roadsideLights())
-    this.scene.add(grandstands(track, this.terrain, track.id === 'neon-jetty'))
+    this.scene.add(grandstands(track, this.terrain, track.theme === 'neon-jetty'))
 
     // 본선과 지름길의 띠는 서로의 도로 안으로 들어가는 부분만 뺀다.
     const offMain = (x: number, z: number, y: number) => track.outsideMain(x, z, y)
@@ -708,10 +765,10 @@ export class World {
     const kerbMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.library.load('concrete-color#kerb', '#5a5a53', true), normalMap: this.library.load('concrete-normal#kerb', '#8080ff', false), roughness: 0.88, color: tintTo('#ffffff', 'concrete') })
     for (const texture of [kerbMaterial.map!, kerbMaterial.normalMap!]) texture.repeat.set(0.4, 2.4)
     for (const side of [-1, 1]) {
-      const runoffColor = track.id === 'glacier-crown' ? '#7fabbc'
-        : track.id === 'canyon-switchback' ? '#bd8054'
-          : track.id === 'sunset-coast' ? '#baa27d'
-            : track.id === 'neon-jetty' ? '#293954' : '#78847a'
+      const runoffColor = this.look.runoff ?? (track.theme === 'glacier-crown' ? '#7fabbc'
+        : track.theme === 'canyon-switchback' ? '#bd8054'
+          : track.theme === 'sunset-coast' ? '#baa27d'
+            : track.theme === 'neon-jetty' ? '#293954' : '#78847a')
       const runoffMaterial = roadMaterial(this.library, track.width, runoffColor, this.look.wetness * 0.6, false)
       const runoffEdge = track.shortcuts.length
         ? trimmed(track.samples, side * (track.halfWidth + 1.3), side * (track.halfWidth + 4.2), 0, offBranch)
@@ -737,10 +794,10 @@ export class World {
     }
 
     // Guard rails with a glowing top edge.
-    const railColor = track.id === 'neon-jetty' ? '#8d98ad' : '#b9bec4'
+    const railColor = this.look.rail ?? (track.theme === 'neon-jetty' ? '#8d98ad' : '#b9bec4')
     const railMaterial = steelRail(this.library, railColor)
     const postMaterial = new THREE.MeshStandardMaterial({ color: '#6b7178', roughness: 0.6, metalness: 0.6 })
-    const glowMaterial = new THREE.MeshBasicMaterial({ color: '#38d6ff', toneMapped: false, side: THREE.DoubleSide })
+    const glowMaterial = new THREE.MeshBasicMaterial({ color: this.look.railGlow ?? '#38d6ff', toneMapped: false, side: THREE.DoubleSide })
     for (const side of [-1, 1]) {
       const offset = side * (track.halfWidth + GUARDRAIL_OFFSET)
       const omitRanges = [...mainGaps(offset, GUARDRAIL_OFFSET - 0.02), ...foldedRanges(track, offset)]
@@ -839,11 +896,13 @@ export class World {
     this.scene.add(this.brakeBoards())
     this.scene.add(this.startLine())
     this.scene.add(this.gantry())
-    if (track.id === 'sunset-coast') this.scene.add(this.coastPalms(), this.rocks(140, 4, 1.4), this.grass(5200, ['#8a8f4c', '#a89a5a', '#6f7a3e', '#c2ad6d']))
-    if (track.id === 'neon-jetty') this.scene.add(neonCity(track, this.terrain), this.pylons(), this.neonBillboards())
-    if (track.id === 'harbor-tech-loop') this.scene.add(this.harborLandmarks(), this.warehouses(), this.skyline(46, 16, 60), this.grass(2600, ['#6d7a40', '#87904f', '#a19a5e']))
-    if (track.id === 'canyon-switchback') this.scene.add(this.canyonLandmarks(), this.rocks(260, 5, 2), this.grass(2800, ['#b59a5e', '#9a8a52', '#c7ae74', '#8d7f4a']))
-    if (track.id === 'glacier-crown') this.scene.add(this.pines(460), this.rocks(200, 7, 3))
+    if (track.theme === 'sunset-coast') this.scene.add(this.coastPalms(), this.rocks(140, 4, 1.4), this.grass(5200, ['#8a8f4c', '#a89a5a', '#6f7a3e', '#c2ad6d']))
+    if (track.theme === 'neon-jetty') this.scene.add(neonCity(track, this.terrain), this.pylons(), this.neonBillboards())
+    if (track.theme === 'harbor-tech-loop') this.scene.add(this.harborLandmarks(), this.warehouses(), this.skyline(46, 16, 60), this.grass(2600, ['#6d7a40', '#87904f', '#a19a5e']))
+    if (track.theme === 'canyon-switchback') this.scene.add(this.canyonLandmarks(), this.rocks(260, 5, 2), this.grass(2800, ['#b59a5e', '#9a8a52', '#c7ae74', '#8d7f4a']))
+    if (track.theme === 'glacier-crown') this.scene.add(this.pines(460), this.rocks(200, 7, 3))
+    if (track.theme === 'forest-hollow') this.scene.add(this.oaks(420), this.pines(190, false), this.rocks(90, 5, 1.2), this.grass(6200, ['#4f7a31', '#6c9440', '#86a84c', '#3f6a2c']))
+    if (track.theme === 'volcano-caldera') this.scene.add(this.volcanoes(), this.rocks(330, 5, 2.4), this.lavaPools(150))
     this.updateSun(0, 0)
     this.scene.traverse(object => {
       if (object === this.sun || object === this.sun.target) return
@@ -992,9 +1051,9 @@ export class World {
       }
     }
     const poleMaterial = new THREE.MeshStandardMaterial({ color: '#27313c', roughness: 0.68, metalness: 0.28 })
-    const glowColor = this.track.id === 'neon-jetty' ? '#43dfff'
-      : this.track.id === 'glacier-crown' ? '#d4f6ff'
-        : this.track.id === 'sunset-coast' ? '#ffb47c' : '#ffd47e'
+    const glowColor = this.look.lamp ?? (this.track.theme === 'neon-jetty' ? '#43dfff'
+      : this.track.theme === 'glacier-crown' ? '#d4f6ff'
+        : this.track.theme === 'sunset-coast' ? '#ffb47c' : '#ffd47e')
     const glowMaterial = new THREE.MeshBasicMaterial({ color: glowColor, toneMapped: false })
     const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.13, 0.22, 5.4, 6), poleMaterial, placements.length)
     const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.8, 0.28, 0.62), glowMaterial, placements.length)
@@ -1057,13 +1116,115 @@ export class World {
     const normalMap = waveNormalTexture()
     normalMap.repeat.set(150, 150)
     this.waves.push(normalMap)
-    const night = this.track.id === 'neon-jetty'
+    const night = this.track.theme === 'neon-jetty'
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: night ? '#0b1626' : this.track.id === 'sunset-coast' ? '#1d5262' : '#234d57', normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.16, metalness: 0.05, envMapIntensity: 1.5 }),
+      new THREE.MeshStandardMaterial({ color: night ? '#0b1626' : this.track.theme === 'sunset-coast' ? '#1d5262' : '#234d57', normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.16, metalness: 0.05, envMapIntensity: 1.5 }),
     )
     water.position.y = SEA_LEVEL
     return water
+  }
+
+  private lavaMaterial(repeat: number): THREE.MeshBasicMaterial {
+    const map = lavaTexture()
+    map.repeat.set(repeat, repeat)
+    this.waves.push(map)
+    // 멀리서도 빛나 보이게 안개를 받지 않는다.
+    return new THREE.MeshBasicMaterial({ map, color: new THREE.Color(1.6, 1.25, 1.1), toneMapped: false, fog: false })
+  }
+
+  /** 굳은 껍질 사이로 붉게 빛나며 천천히 흐르는 용암 바다. */
+  private lava(): THREE.Mesh {
+    const lava = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2), this.lavaMaterial(44))
+    lava.position.y = SEA_LEVEL
+    return lava
+  }
+
+  /** 길에서 떨어진 땅에 고인 용암. 가장자리에 굳은 바위를 두른다. */
+  private lavaPools(count: number): THREE.Group {
+    const group = new THREE.Group()
+    const random = seededRandom(count)
+    const spots = scatter(this.terrain, Math.round(count * this.spread), 16, 120, random, (x, _y, z) => slopeAt(this.terrain, x, z) < 0.3)
+    const pools = spots.flatMap(spot => {
+      const radius = Math.min(this.terrain.clearanceAt(spot.x, spot.z) - 9, 3 + spot.scale * 7)
+      return radius < 2 ? [] : [{ ...spot, radius }]
+    })
+    const pool = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2)
+    group.add(instances(pool, this.lavaMaterial(1), pools.map(spot => placed(spot.x, spot.y + 0.35 + spot.radius * 0.06, spot.z, spot.yaw, spot.radius)), false))
+    const { ground } = this.look
+    const rim = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.4, 0)
+    group.add(instances(boulderGeometry(2, 0.9), rim, pools.flatMap(spot => Array.from({ length: 11 }, (_, i) => {
+      const angle = i / 11 * Math.PI * 2 + random() * 0.3
+      const size = 0.5 + spot.radius * (0.05 + random() * 0.07)
+      return placed(spot.x + Math.cos(angle) * spot.radius, spot.y, spot.z + Math.sin(angle) * spot.radius, angle, size * 1.3, size, size)
+    })), true))
+    return group
+  }
+
+  /** 지평선의 화산. 분화구와 흘러내리는 용암이 빛난다. */
+  private volcanoes(): THREE.Group {
+    const group = new THREE.Group()
+    const { ground } = this.look
+    const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 2, 0.3)
+    const glow = this.lavaMaterial(3)
+    const random = seededRandom(77)
+    for (const [angle, distance, height] of [[SUN_AZIMUTH + 2.5, 740, 290], [SUN_AZIMUTH - 2.2, 780, 230], [SUN_AZIMUTH + 1.2, 800, 250]]) {
+      const cone = new THREE.CylinderGeometry(height * 0.2, height * 1.35, height, 40, 10, true)
+      const p = cone.getAttribute('position')
+      for (let i = 0; i < p.count; i += 1) {
+        const v = p.getY(i) / height + 0.5
+        // 아래로 갈수록 넓게 퍼지고, 능선을 따라 골이 진다.
+        const turn = Math.atan2(p.getZ(i), p.getX(i))
+        const ridge = (1 + 0.1 * Math.sin(turn * 7 + height) + 0.05 * Math.sin(turn * 17)) * (1 - 0.34 * Math.sin(v * Math.PI))
+        p.setXYZ(i, p.getX(i) * ridge, p.getY(i), p.getZ(i) * ridge)
+      }
+      cone.computeVertexNormals()
+      const mountain = new THREE.Mesh(cone, material)
+      const [x, z] = [Math.cos(angle) * distance, Math.sin(angle) * distance]
+      mountain.position.set(x, height / 2 - 12, z)
+      const crater = new THREE.Mesh(new THREE.CircleGeometry(height * 0.2, 32).rotateX(-Math.PI / 2), glow)
+      crater.position.set(x, height - 16, z)
+      group.add(mountain, crater)
+      // 코스 쪽으로 흘러내리는 용암 줄기.
+      for (let k = -1; k <= 1; k += 1) {
+        const facing = angle + Math.PI + k * 0.34 + (random() - 0.5) * 0.15
+        const points: number[] = []
+        const indices: number[] = []
+        const uvs: number[] = []
+        const reach = 0.42 + random() * 0.35
+        for (let i = 0; i <= 16; i += 1) {
+          const v = 1 - i / 16 * reach
+          const radius = (height * 0.2 + height * 1.15 * (1 - v)) * 1.13 * (1 - 0.3 * Math.sin(v * Math.PI)) + 2
+          const wide = (0.035 + 0.02 * Math.sin(i * 1.7 + k)) * (1 - i / 22)
+          for (const side of [-1, 1]) {
+            const at = facing + Math.sin(i * 0.8 + k) * 0.05 + side * wide
+            points.push(x + Math.cos(at) * radius, v * height - 11, z + Math.sin(at) * radius)
+            uvs.push((side + 1) * 0.1, i * 0.09)
+          }
+          if (i > 0) indices.push(i * 2 - 2, i * 2, i * 2 - 1, i * 2 - 1, i * 2, i * 2 + 1)
+        }
+        const flow = new THREE.BufferGeometry()
+        flow.setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+        flow.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+        flow.setIndex(indices)
+        const stream = glow.clone()
+        stream.side = THREE.DoubleSide
+        group.add(new THREE.Mesh(flow, stream))
+      }
+    }
+    return group
+  }
+
+  /** 잎이 둥글게 우거진 활엽수 숲. */
+  private oaks(count: number): THREE.Group {
+    const group = new THREE.Group()
+    const random = seededRandom(count)
+    const { trunk, leaves, leafMaterial } = oakGeometry(random)
+    const spots = scatter(this.terrain, Math.round(count * this.spread), 12, 130, random, (x, y, z) => y < 80 && fbm(x * 0.02 + 3, z * 0.02, 3) > 0.42 && slopeAt(this.terrain, x, z) < 0.7)
+    const matrices = spots.map(spot => placed(spot.x, spot.y - 0.3, spot.z, spot.yaw, 0.75 + spot.scale * 0.8, 0.8 + spot.roll * 0.7))
+    const tones = spots.map(spot => new THREE.Color().setHSL(0.24 + spot.roll * 0.07, 0.25 + spot.scale * 0.2, 0.78))
+    group.add(instances(trunk, new THREE.MeshStandardMaterial({ color: '#5f4631', roughness: 0.96 }), matrices, true), instances(leaves, leafMaterial, matrices, true, tones))
+    return group
   }
 
   /** 도로에서 떨어진 땅에 자연스럽게 흩어 놓은 바위. */
@@ -1071,7 +1232,7 @@ export class World {
     const group = new THREE.Group()
     const random = seededRandom(count)
     const { ground } = this.look
-    const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.45, ground.strata, this.track.id === 'glacier-crown' ? 1 : 0)
+    const material = rockMaterial(this.library, ground.rock, ground.rockColor, ground.rockScale * 0.45, ground.strata, this.track.theme === 'glacier-crown' ? 1 : 0)
     const spots = scatter(this.terrain, Math.round(count * this.spread), near + 4, 95, random)
     for (let shape = 0; shape < 3; shape += 1) {
       const matrices = spots.filter((_, i) => i % 3 === shape).map(spot => {
@@ -1337,10 +1498,10 @@ export class World {
     return group
   }
 
-  private pines(count: number): THREE.Group {
+  private pines(count: number, snow = true): THREE.Group {
     const group = new THREE.Group()
     const random = seededRandom(count)
-    const { trunk, leaves, leafMaterial } = pineGeometry(random, true)
+    const { trunk, leaves, leafMaterial } = pineGeometry(random, snow)
     const spots = scatter(this.terrain, Math.round(count * this.spread), 11, 150, random, (x, y, z) => y < 75 && fbm(x * 0.02 + 9, z * 0.02, 3) > 0.47 && slopeAt(this.terrain, x, z) < 0.75)
     const matrices = spots.map(spot => placed(spot.x, spot.y - 0.25, spot.z, spot.yaw, 0.65 + spot.scale * 0.85))
     group.add(instances(trunk, new THREE.MeshStandardMaterial({ color: '#4a3b30', roughness: 0.96 }), matrices, true), instances(leaves, leafMaterial, matrices, true))

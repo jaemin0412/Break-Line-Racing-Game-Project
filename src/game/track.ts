@@ -8,6 +8,8 @@ export type TrackData = {
   version: number
   id: string
   name: string
+  /** 배경 테마. 없으면 코스 id를 그대로 쓴다. */
+  theme?: string
   width: number
   laps: number
   checkpoints: number
@@ -260,6 +262,8 @@ function openSamples(points: readonly [number, number][], heights: readonly numb
  */
 export class Track {
   readonly id: string
+  /** 배경 테마. 적혀 있지 않으면 코스 id와 같다. */
+  readonly theme: string
   readonly name: string
   readonly width: number
   readonly halfWidth: number
@@ -273,6 +277,7 @@ export class Track {
 
   constructor(readonly data: TrackData) {
     this.id = data.id
+    this.theme = data.theme ?? data.id
     this.name = data.name
     this.width = data.width
     this.halfWidth = data.width / 2

@@ -20,7 +20,7 @@ export type Phase = 'waiting' | 'countdown' | 'live' | 'finished'
 /** `start`: race went live. `lap`: `seat` completed a lap. `finish`: `seat` finished. `race`: round ended. */
 export type EventKind = '' | 'start' | 'lap' | 'finish' | 'race'
 
-export type TrackRules = { id: string; name: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[]; /** 본선 점프대의 끝(출발선에서부터의 거리, m). */ jumps?: number[]; shortcuts?: TrackShortcutData[] }
+export type TrackRules = { id: string; name: string; /** 배경 테마. */ theme?: string; width: number; laps: number; checkpoints: number; points: [number, number][]; heights?: number[]; /** 본선 점프대의 끝(출발선에서부터의 거리, m). */ jumps?: number[]; shortcuts?: TrackShortcutData[] }
 export type CarRules = {
   accel: number
   brake: number
@@ -214,9 +214,10 @@ export function parseEnvelope(text: string): Raw | null {
 
 function validTrack(raw: unknown): raw is TrackRules {
   if (!isObject(raw)) return false
-  const { id, name, width, laps, checkpoints, points, heights, jumps, shortcuts } = raw
+  const { id, name, theme, width, laps, checkpoints, points, heights, jumps, shortcuts } = raw
   if (typeof id !== 'string' || id.length < 1 || id.length > 32) return false
   if (typeof name !== 'string' || name.length < 1 || name.length > 48) return false
+  if (theme !== undefined && (typeof theme !== 'string' || theme.length < 1 || theme.length > 32)) return false
   if (!within(width, 60) || width < 4) return false
   if (!isUint(laps) || laps < 1 || laps > 10) return false
   if (!isUint(checkpoints) || checkpoints < 2 || checkpoints > 32) return false

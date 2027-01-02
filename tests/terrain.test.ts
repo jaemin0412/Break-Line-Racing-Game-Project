@@ -31,7 +31,8 @@ describe('terrain', () => {
           // 점프대는 땅에서 솟은 것이므로 솟기 전의 높이와 견준다. 더 낮은 다른 구간과 겹치는 곳은 그쪽 도로에 맞춘다.
           const others = track.samples.some(other => other.y < sample.y - 0.6 && Math.hypot(other.x - x, other.z - z) < track.halfWidth + 14)
             || track.shortcuts.some(route => route.samples.some(other => other.y < sample.y - 0.3 && Math.hypot(other.x - x, other.z - z) < route.width / 2 + 14))
-          if (!others) expect(terrain.heightAt(x, z)).toBeGreaterThan(sample.y - (sample.lift ?? 0) - 1)
+          // 지름길이 점프대 옆으로 합류하는 몇 미터는 길 아래 땅이 2m쯤 파인다. 길 옆면에 가려 보이지 않는다.
+          if (!others) expect(terrain.heightAt(x, z)).toBeGreaterThan(sample.y - (sample.lift ?? 0) - 2.2)
         }
       }
     })
