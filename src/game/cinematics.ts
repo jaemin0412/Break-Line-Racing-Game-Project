@@ -70,7 +70,7 @@ export class CourseIntro {
     }
     const t = smooth((ms - AERIAL_MS - CORNER_MS) / GRID_MS)
     const { distance, height, lookAhead, lookHeight, fov } = this.chase
-    return around(this.car, Math.PI * 0.86 * (1 - t), mix(5.4, distance, t), mix(1.25, height, t), mix(0, lookAhead, t), mix(0.75, lookHeight, t), mix(44, fov, t))
+    return around(this.car, Math.PI * 0.86 * (1 - t), mix(3.5, distance, t), mix(0.8, height, t), mix(0, lookAhead, t), mix(0.47, lookHeight, t), mix(44, fov, t))
   }
 }
 
@@ -81,7 +81,7 @@ export const FINISH_SCENE_SECONDS = 3.6
 export function finishShot(car: CarPose, seconds: number, chase: ChaseFrame): Shot {
   const t = smooth(seconds / 2.6)
   const angle = Math.PI * 0.84 * t + Math.max(0, seconds - 2.6) * 0.1
-  return around(car, angle, mix(chase.distance, 5.8, t), mix(chase.height, 1.45, t), mix(chase.lookAhead, 0, t), mix(chase.lookHeight, 0.85, t), mix(chase.fov, 46, t))
+  return around(car, angle, mix(chase.distance, 3.8, t), mix(chase.height, 0.95, t), mix(chase.lookAhead, 0, t), mix(chase.lookHeight, 0.53, t), mix(chase.fov, 46, t))
 }
 
 /** 결승선을 지난 차가 벽에 박지 않고 길을 따라 천천히 굴러가게 하는 조향과 제동. */
@@ -122,9 +122,9 @@ export function replayShot(track: Track, car: CarPose, camera: ReplayCamera, gro
     const y = Math.max(post.y, ground(post.x, post.z)) + 3.9
     const distance = Math.hypot(car.x - post.x, car.y - y, car.z - post.z)
     // 멀리 있을 때는 당겨 찍고 다가오면 넓힌다.
-    const fov = Math.max(15, Math.min(58, 2 * Math.atan(4.6 / Math.max(1, distance)) * 180 / Math.PI))
+    const fov = Math.max(15, Math.min(58, 2 * Math.atan(3.2 / Math.max(1, distance)) * 180 / Math.PI))
     return { key: `trackside${index}`, shot: { x: post.x, y, z: post.z, lookX: car.x, lookY: car.y + 0.7, lookZ: car.z, fov } }
   }
-  if (kind === 'front') return { key: `front${index}`, shot: around({ ...car, yaw: along }, Math.PI * 0.93, 6.6, 1.5, 0, 0.8, 50) }
-  return { key: camera === 'air' ? 'air' : `air${index}`, shot: around({ ...car, yaw: along }, 0.35, 17, 12, 5, 0, 48) }
+  if (kind === 'front') return { key: `front${index}`, shot: around({ ...car, yaw: along }, Math.PI * 0.93, 4.4, 1, 0, 0.5, 50) }
+  return { key: camera === 'air' ? 'air' : `air${index}`, shot: around({ ...car, yaw: along }, 0.35, 12, 8.5, 4, 0, 48) }
 }

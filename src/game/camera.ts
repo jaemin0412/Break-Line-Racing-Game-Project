@@ -5,11 +5,11 @@ import { CONFIG } from './config'
 const C = CONFIG.camera
 
 const CLOSE = { distance: 0.74, height: 0.7, lookHeight: 1.05 }
-const HOOD = { ahead: 0.9, height: 1.12, look: 14, lookHeight: 0.75, fov: 6 }
-const BACK = { ahead: 6.4, height: 2.5, look: 9, lookHeight: 1.1 }
+const HOOD = { ahead: 0.56, height: 0.8, look: 14, lookHeight: 0.5, fov: 6 }
+const BACK = { ahead: 4.6, height: 1.8, look: 9, lookHeight: 0.75 }
 /** 빠를수록 카메라가 낮아지는 비율과, 부스터를 쓸 때 뒤로 밀리는 거리(m). */
 const SPEED_DROP = 0.16
-const BOOST_PULL = 1.1
+const BOOST_PULL = 0.9
 /** 드리프트로 비스듬해진 각도 중 카메라가 따라 돌지 않는 비율. 차체가 옆으로 선 모습과 나아갈 길이 함께 보인다. */
 const SLIP_HOLD = 0.6
 /** 이 각도(라디안)보다 얕으면 차를 그대로 따라간다. */

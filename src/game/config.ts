@@ -10,12 +10,12 @@ export const DEFAULT_CONFIG = {
     fovKick: 15,
     /** 부스터를 쓰는 동안 더 넓어지는 화각. */
     boostFov: 7,
-    height: 3.8,
-    distance: 8.2,
-    lookAhead: 6.6,
-    lookHeight: 1.15,
+    height: 2.75,
+    distance: 6.1,
+    lookAhead: 5.6,
+    lookHeight: 0.8,
     /** Exponential follow rate, per second. */
-    follow: 6.2,
+    follow: 7.5,
     /** 차가 움직인 거리 중 지연 없이 바로 따라가는 비율. 0이면 빠를수록 차가 멀어진다. */
     lead: 0.72,
     /** Camera leans away from the direction of a slide, in metres per m/s of lateral speed. */

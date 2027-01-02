@@ -1,17 +1,17 @@
 {
   "car": {
-    "accel": 26,
+    "accel": 30,
     "brake": 42,
     "reverseAccel": 12,
     "maxSpeed": 52,
     "maxReverse": 9,
     "drag": 0.06,
     "rolling": 2.2,
-    "grip": 7.5,
+    "grip": 9,
     "driftGrip": 2,
     "turnRate": 2.0,
     "driftTurn": 1.8,
-    "carRadius": 1.15
+    "carRadius": 0.72
   },
   "vehicles": {
     "kart": { "accel": 1, "brake": 1, "maxSpeed": 1, "grip": 1, "driftGrip": 1, "turnRate": 1, "driftTurn": 1, "driftCharge": 1, "mass": 1 },

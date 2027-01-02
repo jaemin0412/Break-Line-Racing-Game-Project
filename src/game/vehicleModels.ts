@@ -4,6 +4,9 @@ import type { VehicleId } from './vehicles'
 
 type Point = readonly [number, number, number]
 
+/** 달릴 때 차와 드라이버를 그리는 크기의 배율. 작을수록 길이 넓고 빠르게 느껴진다. 충돌 크기는 shared/rules.json의 carRadius다. */
+export const CAR_SCALE = 0.62
+
 /** 원본 텍스처에서 차체 색으로 바꿀 부분을 고르는 기준. */
 export type PaintKey = {
   /** 붉은 기가 이 범위를 지나면서 차체 색으로 바뀐다. (R - B) / R 기준. */

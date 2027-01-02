@@ -131,6 +131,8 @@ export class Garage {
   private load(vehicle: VehicleId): void {
     if (this.slots.has(vehicle)) return
     const view = new CarView(SEAT_COLORS.p1, vehicle, 1, this.driver)
+    // 차고에서는 줄이지 않은 크기로 보여 준다.
+    view.root.scale.setScalar(1)
     // 차에 달린 노면 조명을 끄면 어느 차를 올려도 조명 수가 같아 셰이더를 다시 만들지 않는다.
     view.root.traverse(object => { if (object instanceof THREE.PointLight) object.visible = false })
     const holder = new THREE.Group()

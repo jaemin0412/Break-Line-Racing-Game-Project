@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { Track, TrackNearest } from './track'
-import type { VehicleModelSpec } from './vehicleModels'
+import { CAR_SCALE, type VehicleModelSpec } from './vehicleModels'
 
 /** 코스마다 다른 흙먼지. `spray`는 포장도로에서도 날리는 양으로, 눈길에서만 쓴다. */
 export type DustLook = { color: string; amount: number; spray: number }
@@ -297,8 +297,8 @@ export class TrackEffects {
     const rz = -surface.tx
     sides.forEach((side, i) => {
       const wheel = wheels[i]
-      const ox = cos * spec.rear.track * side + sin * spec.rear.z
-      const oz = -sin * spec.rear.track * side + cos * spec.rear.z
+      const ox = (cos * spec.rear.track * side + sin * spec.rear.z) * CAR_SCALE
+      const oz = (-sin * spec.rear.track * side + cos * spec.rear.z) * CAR_SCALE
       const x = car.x + ox
       const z = car.z + oz
       const y = car.y + (ox * surface.tx + oz * surface.tz) * surface.grade
@@ -310,7 +310,7 @@ export class TrackEffects {
       }
       const mark = outside < -0.1 ? Math.max(strength, launch) : 0
       if (mark > 0.06) {
-        if (moved >= STEP_LENGTH || !wheel.marking) this.mark(wheel, x, y, z, car, spec.rear.tyre, mark, moved)
+        if (moved >= STEP_LENGTH || !wheel.marking) this.mark(wheel, x, y, z, car, spec.rear.tyre * CAR_SCALE, mark, moved)
       } else wheel.marking = false
 
       const smoking = outside < 0 ? Math.max(0, strength - 0.25) / 0.75 + launch * 0.8 : 0
@@ -372,8 +372,8 @@ export class TrackEffects {
     puff.vy = 0.5 + Math.random() * 0.9
     puff.age = 0
     puff.life = life
-    puff.size = size * (0.8 + Math.random() * 0.4)
-    puff.grow = grow * (0.75 + Math.random() * 0.5)
+    puff.size = size * CAR_SCALE * (0.8 + Math.random() * 0.4)
+    puff.grow = grow * CAR_SCALE * (0.75 + Math.random() * 0.5)
     puff.angle = Math.random() * Math.PI * 2
     puff.spin = (Math.random() - 0.5) * 1.6
     puff.alpha = alpha
