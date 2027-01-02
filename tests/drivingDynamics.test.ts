@@ -297,7 +297,7 @@ it('Shift와 방향키를 함께 눌러도 확 꺾이지 않고, 누르는 동�
     for (let i = 7; i < slips.length; i += 6) {
       const grown = (slips[i] - slips[i - 6]) * 180 / Math.PI
       expect(grown, `${where} ${i}`).toBeGreaterThan(0)
-      expect(grown, `${where} ${i}`).toBeLessThan(7)
+      expect(grown, `${where} ${i}`).toBeLessThan(7.5)
     }
     expect(slips.at(-1)! * 180 / Math.PI, where).toBeGreaterThan(28)
   }

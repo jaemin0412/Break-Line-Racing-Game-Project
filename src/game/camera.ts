@@ -10,6 +10,10 @@ const BACK = { ahead: 6.4, height: 2.5, look: 9, lookHeight: 1.1 }
 /** 빠를수록 카메라가 낮아지는 비율과, 부스터를 쓸 때 뒤로 밀리는 거리(m). */
 const SPEED_DROP = 0.16
 const BOOST_PULL = 1.1
+/** 드리프트로 비스듬해진 각도 중 카메라가 따라 돌지 않는 비율. 차체가 옆으로 선 모습과 나아갈 길이 함께 보인다. */
+const SLIP_HOLD = 0.6
+/** 이 각도(라디안)보다 얕으면 차를 그대로 따라간다. */
+const SLIP_FREE = 0.12
 
 /**
  * Chase camera behind the own car. It follows the chassis with a short lag, leans into a slide and
@@ -90,7 +94,7 @@ export class ChaseCamera {
    * Follows the car. `speedRatio` is 0..1 of top speed and `lateral` is the car's sideways speed,
    * used to lean the camera away from the slide.
    */
-  follow(car: { x: number; z: number; y?: number; yaw: number; lateral: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftStrength = 0, boosting = false): void {
+  follow(car: { x: number; z: number; y?: number; yaw: number; lateral: number; /** 차 머리 방향에서 실제로 나아가는 방향까지의 각도(라디안). */ slip?: number }, speedRatio: number, seconds: number, reducedMotion: boolean, driftStrength = 0, boosting = false): void {
     this.time += seconds
     if (!this.placed || (this.looking && !this.lookBack && this.view !== 'hood')) {
       this.snapTo(car)
@@ -111,11 +115,13 @@ export class ChaseCamera {
     const frame = this.frame()
     const drop = reducedMotion ? 1 : 1 - SPEED_DROP * ratio * ratio
     const distance = frame.distance + (reducedMotion ? 0 : BOOST_PULL * this.boostFov / C.boostFov)
-    const fx = Math.sin(car.yaw)
-    const fz = Math.cos(car.yaw)
+    const slip = car.slip ?? 0
+    const yaw = car.yaw + Math.sign(slip) * Math.min(1, Math.max(0, Math.abs(slip) - SLIP_FREE)) * SLIP_HOLD
+    const fx = Math.sin(yaw)
+    const fz = Math.cos(yaw)
     const y = car.y ?? 0
-    const rx = Math.cos(car.yaw)
-    const rz = -Math.sin(car.yaw)
+    const rx = Math.cos(yaw)
+    const rz = -Math.sin(yaw)
     const slide = Math.min(1, Math.max(Math.abs(car.lateral) / 7, driftStrength))
     const lean = reducedMotion ? 0 : Math.max(-2.1, Math.min(2.1, car.lateral * C.driftLean * 1.45))
     const targetX = car.x - fx * distance + rx * lean

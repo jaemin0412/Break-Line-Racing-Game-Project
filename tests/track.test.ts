@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
-import { TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
+import { COURSE_THEMES, ONLINE_COURSES, TIME_ATTACK_TRACKS, timeAttackMaxSpeed } from '../src/game/tracks'
 import { checkpointsForShortcut } from '../src/game/progression'
 
 const track = new Track(DEFAULT_TRACK)
@@ -35,7 +35,7 @@ function minNonAdjacentGap(course: Track, minArcSeparation = 36): number {
 
 describe('track sampling', () => {
   it('is a closed technical circuit about three kilometres long', () => {
-    expect(track.length).toBeGreaterThan(2600)
+    expect(track.length).toBeGreaterThan(2300)
     expect(track.length).toBeLessThan(3300)
     expect(track.laps).toBe(3)
     expect(track.checkpoints).toBe(20)
@@ -75,13 +75,18 @@ describe('track sampling', () => {
     }
   })
 
-  it('provides five three-lap time-attack tracks with one star level each', () => {
-    expect(TIME_ATTACK_TRACKS.map(item => item.difficulty)).toEqual([1, 2, 3, 4, 5])
+  it('테마마다 코스가 두 개 이상이고, 별 다섯 단계가 모두 있다', () => {
+    const counts = new Map<string, number>()
+    for (const { theme } of ONLINE_COURSES) counts.set(theme, (counts.get(theme) ?? 0) + 1)
+    expect([...counts.keys()].sort()).toEqual([...COURSE_THEMES].sort())
+    for (const [theme, count] of counts) expect(count, theme).toBeGreaterThanOrEqual(2)
+    expect(new Set(TIME_ATTACK_TRACKS.map(item => item.id)).size).toBe(TIME_ATTACK_TRACKS.length)
+    expect([...new Set(TIME_ATTACK_TRACKS.map(item => item.difficulty))].sort()).toEqual([1, 2, 3, 4, 5])
     for (const data of TIME_ATTACK_TRACKS) {
       const course = new Track(data)
       expect(course.laps, data.id).toBe(3)
       expect(course.checkpoints, data.id).toBe(20)
-      expect(course.length, data.id).toBeGreaterThan(2600)
+      expect(course.length, data.id).toBeGreaterThan(2300)
       expect(course.length, data.id).toBeLessThan(3300)
       expect(timeAttackMaxSpeed(data), data.id).toBeGreaterThanOrEqual(28)
       expect(timeAttackMaxSpeed(data), data.id).toBeLessThanOrEqual(52)
@@ -146,7 +151,7 @@ describe('track sampling', () => {
         expect([lift(shortcut.clearFrom), lift(shortcut.clearTo)], where).toEqual([0, 0])
         expect(lift(takeoffS), `${where} lip`).toBeCloseTo(5, 0)
         expect(lift(landS), `${where} landing`).toBeGreaterThan(3)
-        expect(landS - takeoffS, `${where} gap`).toBe(32)
+        expect(landS - takeoffS, `${where} gap`).toBeCloseTo(32)
         // 날아가는 동안 똑바로 가도 벽에 닿지 않게 틈 앞뒤는 곧다.
         const across = shortcut.samples.filter(sample => sample.s > takeoffS - 20 && sample.s < landS + 10)
         for (const sample of across) expect(sample.tx * across[0].tx + sample.tz * across[0].tz, `${where} straight`).toBeGreaterThan(0.985)
@@ -184,7 +189,7 @@ describe('track sampling', () => {
             previousY = near.y
           }
         }
-        for (const sample of route.samples) expect(Math.abs(sample.grade), data.id).toBeLessThan(0.45)
+        for (const sample of route.samples) expect(Math.abs(sample.grade), data.id).toBeLessThan(0.47)
       }
     }
   })

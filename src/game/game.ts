@@ -96,7 +96,7 @@ function timeAttackRules(data: TimeAttackTrack): Rules {
     ...(rulesJson as Omit<Rules, 'track'>),
     car: { ...rulesJson.car, maxSpeed: timeAttackMaxSpeed(data) },
     track: {
-      id: data.id, name: data.name, width: data.width, laps: data.laps,
+      id: data.id, name: data.name, theme: data.theme, width: data.width, laps: data.laps,
       checkpoints: data.checkpoints, points: data.points, heights: data.heights, jumps: data.jumps, shortcuts: data.shortcuts,
     },
   }
@@ -116,6 +116,9 @@ export function gridFor(track: Track): Record<Seat, GridPoint> {
     p4: track.pointAt(GRID_OFFSETS[3], GRID_LANES[3] * spread),
   }
 }
+
+/** 차 머리에서 나아가는 방향까지의 각도. 느리거나 뒤로 갈 때는 0이다. */
+const slipOf = (forward: number, lateral: number): number => (forward > 5 ? Math.atan2(lateral, forward) : 0)
 
 /**
  * One race on this client. It simulates the own car (`OwnCar`), draws the other car in present time
@@ -392,6 +395,8 @@ export class Game {
   get wrongWay(): boolean { return this.wrongWayDetector.active }
   /** 가속해도 나아가지 못하고 있다. 복귀 키를 알려 줄 때다. */
   get stuck(): boolean { return this.ownsLiveCar() && this.stuckDetector.active }
+  /** 이어 간 드리프트의 수. 두 번부터 링크 드리프트로 알린다. */
+  get links(): number { return this.own.links }
   /** 풀리자마자 드리프트를 다시 건 직후(투드립). */
   get redrift(): boolean { return this.own.drifting && this.own.redriftSeconds > 0 }
   /** 드리프트가 풀린 직후 반대로 꺾어 빨리 빠져나왔다(커팅). */
@@ -1091,7 +1096,7 @@ export class Game {
       // 보닛 시점에서는 내 차가 카메라를 가린다.
       if (!shot && this.cameraView === 'hood' && !this.cam.lookBack && this.role !== 'spectator') this.views[this.role].setVisible(false)
       if (shot) this.cam.place(shot)
-      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftStrength, this.role !== 'spectator' && this.surging)
+      else this.cam.follow({ x: focus.x, z: focus.z, y: focusY, yaw: focus.yaw, lateral: this.role === 'spectator' ? 0 : this.own.lateral, slip: this.role === 'spectator' ? 0 : slipOf(this.own.forward, this.own.lateral) }, this.speedRatio(), frameSeconds, this.reducedMotion, this.role === 'spectator' ? 0 : this.own.driftStrength, this.role !== 'spectator' && this.surging)
       if (this.role !== 'spectator' && !this.reducedMotion) boostView = this.own.boostRemaining > 0 ? 1 : Math.max(this.own.turboRemaining > 0 ? 0.75 : 0, this.draft * 0.6, Math.max(0, (this.speedRatio() - 0.7) / 0.3) * 0.35)
       this.world.updateOverpassOcclusion(this.cam.camera, preferredOwnPath, shot === null)
       if (this.intro) this.world.updateSun(this.cam.camera.position.x, this.cam.camera.position.z)
@@ -1215,7 +1220,7 @@ export class Game {
     if (shot) this.cam.place(shot)
     else {
       if (key !== this.replayScene) this.cam.snapTo(focus)
-      if (seconds > 0 || key !== this.replayScene) this.cam.follow({ ...focus, lateral }, ratio, seconds, this.reducedMotion, own.drift, own.boosting)
+      if (seconds > 0 || key !== this.replayScene) this.cam.follow({ ...focus, lateral, slip: slipOf(own.vx * Math.sin(own.yaw) + own.vz * Math.cos(own.yaw), lateral) }, ratio, seconds, this.reducedMotion, own.drift, own.boosting)
     }
     this.replayScene = key
     this.ghost?.hide()

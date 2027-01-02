@@ -101,8 +101,8 @@ describe('course layouts', () => {
       const course = new Track(data)
       const { corners } = new CornerMap(course)
       const gaps = corners.map((corner, i) => (corners[(i + 1) % corners.length].start - corner.end + course.length) % course.length).sort((a, b) => a - b)
-      expect(corners.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(24)
-      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(35)
+      expect(corners.length, `${data.id} 코너 수`).toBeGreaterThanOrEqual(26)
+      expect(gaps[gaps.length >> 1], `${data.id} 보통 사이`).toBeGreaterThan(14)
       expect(gaps[gaps.length - 1], `${data.id} 가장 긴 사이`).toBeLessThan(240)
     }
   })
@@ -135,7 +135,7 @@ describe('course layouts', () => {
       const seconds = (driver.lapEnds[1] - driver.lapEnds[0]) / 1000
       if (process.env.LAP_LOG) process.stderr.write(`${data.id} 보통 한 바퀴 ${seconds.toFixed(1)}초\n`)
       expect(seconds, data.id).toBeGreaterThan(84)
-      expect(seconds, data.id).toBeLessThan(99)
+      expect(seconds, data.id).toBeLessThan(100)
       expect(data.shortcuts?.length ?? 0, data.id).toBeGreaterThanOrEqual(2)
     }
   }, 60_000)

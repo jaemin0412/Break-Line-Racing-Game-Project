@@ -216,6 +216,45 @@ export function palmGeometry(random: () => number): { trunk: THREE.BufferGeometr
   return { trunk, leaves: mergeGeometries(fronds), leafMaterial: cardMaterial(map) }
 }
 
+/** 잎이 둥글게 뭉친 활엽수, 높이 약 8.5m. */
+export function oakGeometry(random: () => number): { trunk: THREE.BufferGeometry; leaves: THREE.BufferGeometry; leafMaterial: THREE.Material } {
+  const trunk = mergeGeometries([
+    new THREE.CylinderGeometry(0.2, 0.42, 4.4, 7).translate(0, 2.2, 0),
+    new THREE.CylinderGeometry(0.08, 0.17, 2.6, 5).translate(0, 1.3, 0).rotateZ(0.7).translate(0, 3.4, 0),
+    new THREE.CylinderGeometry(0.08, 0.17, 2.4, 5).translate(0, 1.2, 0).rotateZ(-0.6).rotateY(0.8).translate(0, 3.6, 0),
+  ])
+  const clumps = [[0, 6.5, 0, 2.3], [1.7, 5.4, 0.4, 1.7], [-1.6, 5.5, -0.5, 1.8], [0.3, 5.3, 1.7, 1.6], [-0.2, 5.2, -1.7, 1.7]]
+  const cards: THREE.BufferGeometry[] = []
+  for (const [cx, cy, cz, radius] of clumps) {
+    for (let i = 0; i < 9; i += 1) {
+      const up = 1 - 2 * (i + 0.5) / 9
+      const turn = i * 2.4 + random()
+      const flat = Math.sqrt(1 - up * up)
+      const out = new THREE.Vector3(Math.cos(turn) * flat, up, Math.sin(turn) * flat)
+      const card = new THREE.PlaneGeometry(radius * 1.55, radius * 1.55).rotateZ(random() * 6.28)
+      card.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), out)).translate(cx + out.x * radius * 0.6, cy + out.y * radius * 0.6, cz + out.z * radius * 0.6)
+      // 잎 한 장이 아니라 둥근 덩어리처럼 빛을 받게 한다.
+      const [position, normal] = [card.getAttribute('position'), card.getAttribute('normal')]
+      for (let k = 0; k < normal.count; k += 1) {
+        const n = new THREE.Vector3(position.getX(k), position.getY(k) - 5.2, position.getZ(k)).normalize()
+        normal.setXYZ(k, n.x, n.y, n.z)
+      }
+      cards.push(card)
+    }
+  }
+  const map = leafCanvas(128, 128, g => {
+    for (let i = 0; i < 210; i += 1) {
+      const angle = random() * 6.28
+      const reach = Math.sqrt(random()) * 54
+      g.fillStyle = ['#4f7f33', '#64963e', '#3f6c2c', '#7aa84a'][Math.floor(random() * 4)]
+      g.beginPath()
+      g.ellipse(64 + Math.cos(angle) * reach, 64 + Math.sin(angle) * reach, 7, 3.8, random() * 3.14, 0, 6.28)
+      g.fill()
+    }
+  })
+  return { trunk, leaves: mergeGeometries(cards), leafMaterial: cardMaterial(map) }
+}
+
 /** 층층이 처진 가지로 된 침엽수, 높이 8m. `snow`면 가지 위에 눈이 얹힌다. */
 export function pineGeometry(random: () => number, snow: boolean): { trunk: THREE.BufferGeometry; leaves: THREE.BufferGeometry; leafMaterial: THREE.Material } {
   const height = 8

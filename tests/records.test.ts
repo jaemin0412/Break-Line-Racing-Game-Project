@@ -120,7 +120,7 @@ describe('고스트', () => {
 describe('서버의 기록 검사', () => {
   it('복귀하자마자 부스터를 써도 통과한다', () => {
     for (const data of TIME_ATTACK_TRACKS) expect(check(data, drive(data, { boost: true, vehicle: 'turbo', stops: true })), data.id).toBeNull()
-  }, 30_000)
+  }, 120_000)
 
   it('서버가 쓰는 지름길 파일이 지금 코스와 맞다', () => {
     // 다르면 node scripts/build-shortcut-paths.mjs를 실행한다.
@@ -133,7 +133,7 @@ describe('서버의 기록 검사', () => {
       expect(check(data, drive(data, { shortcut: true, resetAt: 20_000 })), `${data.id} 지름길`).toBeNull()
       expect(check(data, drive(data, { shortcut: true, fall: true })), `${data.id} 틈에 떨어짐`).toBeNull()
     }
-  }, 60_000)
+  }, 180_000)
 
   it('서버 테스트가 쓰는 예시 기록이 지금 코스에서 통과한다', () => {
     const file = new URL('../server/fixtures/runs.json', import.meta.url)

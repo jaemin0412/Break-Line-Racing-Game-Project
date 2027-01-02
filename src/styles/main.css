@@ -194,7 +194,7 @@ kbd.x { background: #3f8cff; }
 .result-stars { color: var(--gold); letter-spacing: .16em; text-shadow: 0 2px 5px rgba(255,211,92,.3); }
 .track-record-board { width: 100%; padding: 10px 12px; border: 1px solid rgba(230,240,247,.12); border-radius: 12px; background: rgba(226,239,248,.045); }
 .track-record-board h2 { margin: 0 0 6px; color: rgba(234,243,250,.7); font: 800 10px var(--display); letter-spacing: .14em; text-transform: uppercase; }
-.track-record-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.track-record-list { display: grid; gap: 2px; max-height: 172px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .track-record-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 4px 7px; border-left: 2px solid transparent; border-radius: 5px; color: rgba(235,243,249,.72); font: 600 11px/1.25 var(--body); }
 .track-record-list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-record-list li b { flex: 0 0 auto; color: rgba(235,243,249,.58); font: 800 10px var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -866,7 +866,9 @@ input[type='range']:focus-visible, input[type='range']:focus { border-color: var
 .course-road { stroke: #eef6fb; stroke-width: 2.3; }
 .course-shortcut { stroke: var(--orange); stroke-width: 1.7; stroke-dasharray: 2.6 3; }
 .course-start-line { stroke: var(--gold); stroke-width: 2.6; stroke-linecap: butt; }
-.course-cards { display: grid; align-content: start; gap: 8px; }
+.course-cards { display: grid; align-content: start; gap: 8px; max-height: min(56vh, 560px); padding-right: 6px; overflow-y: auto; overscroll-behavior: contain; }
+.course-theme { margin: 8px 0 0; color: rgba(225,236,244,.72); font: 800 12px/1.3 var(--body); letter-spacing: .04em; }
+.course-theme:first-child { margin-top: 0; }
 .course-card { display: grid; grid-template-columns: 62px 1fr; align-items: center; gap: 14px; padding: 7px 14px 7px 9px; border: 1px solid rgba(226,239,248,.14); border-radius: 12px; background: rgba(226,239,248,.05); color: #edf4f9; text-align: left; cursor: pointer; outline: none; transition: border-color .15s, background .15s; }
 .course-card svg { width: 62px; height: 62px; }
 .course-card .course-road-edge { stroke: none; }

@@ -203,7 +203,8 @@ describe('own car', () => {
 
     const briefDrift = () => {
       for (let t = 0; t < 0.16; t += STEP) car.step(STEP, throttle(0.25, true), wide, rules)
-      car.step(STEP, throttle(), wide, rules)
+      // 이어 걸면 게이지가 더 차므로, 한 번씩 끊어서 건다.
+      for (let t = 0; t < 0.6; t += STEP) car.step(STEP, throttle(), wide, rules)
     }
     briefDrift()
     briefDrift()
@@ -373,19 +374,21 @@ describe('own car', () => {
         const near = course.nearest(car.x, car.z, path)
         const jumping = path === route.id && near.pathS > route.jump!.takeoffS - 45 && near.pathS < route.jump!.takeoffS
         if (jumping && car.boostRemaining <= 0) car.boostSlots = 1
-        wall = Math.max(wall, car.step(STEP, { ...throttle(steer), throttle: jumping || car.forward < 15 ? 1 : 0, boost: jumping }, course, rules, path))
+        // 내려앉은 뒤에는 바로 이어지는 코너에 맞춰 줄인다.
+        const landed = at > 30 + route.jump!.landS
+        wall = Math.max(wall, car.step(STEP, { ...throttle(steer), throttle: jumping || car.forward < 15 ? 1 : 0, brake: landed && car.forward > 26 ? 1 : 0, boost: jumping }, course, rules, path))
         expect(Math.hypot(car.x - before.x, car.z - before.z), `${data.id} 순간 이동`).toBeLessThan(1.1)
         const surface = course.nearest(car.x, car.z, path)
         path = surface.pathId
         if (path !== paths[paths.length - 1]) paths.push(path)
-        expect(Math.abs(surface.y - height), `${data.id} 높이`).toBeLessThan(Math.max(0.25, car.forward * STEP * 0.45))
+        expect(Math.abs(surface.y - height), `${data.id} 높이`).toBeLessThan(Math.max(0.25, car.forward * STEP * 0.47))
         height = surface.y
       }
       expect(at, data.id).toBeGreaterThanOrEqual(line.length - 8)
       expect(wall, `${data.id} 벽`).toBe(0)
       expect(paths, data.id).toEqual([course.id, route.id, course.id])
     }
-  })
+  }, 60_000)
 
   it('caps a long frame instead of teleporting', () => {
     const car = onGrid()

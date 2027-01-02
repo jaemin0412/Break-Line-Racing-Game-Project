@@ -87,12 +87,12 @@ const COURSES = new Map();
 const SHORTCUT_PATHS = JSON.parse(readFileSync(SHORTCUT_PATHS_FILE, 'utf8'));
 function addCourse(id, data, maxSpeed) {
   const sampled = sampleTrack(data);
-  const { name, width, laps, checkpoints, points, heights, jumps, shortcuts } = data;
+  const { name, theme, width, laps, checkpoints, points, heights, jumps, shortcuts } = data;
   // 좁은 코스에서는 바깥 줄이 갓길로 나가지 않도록 출발 줄을 안쪽으로 모은다. 클라이언트 gridFor와 같다.
   const spread = Math.min(1, (width / 2 - 1.8) / 7.2);
   COURSES.set(id, {
     id, sampled, checkpoints: checkpointPoints(sampled, checkpoints), shortcuts: shortcuts ? SHORTCUT_PATHS.filter(route => route.course === id) : [],
-    track: { id: data.id, name, width, laps, checkpoints, points, ...(heights ? { heights } : {}), ...(jumps ? { jumps } : {}), ...(shortcuts ? { shortcuts } : {}) },
+    track: { id: data.id, name, ...(theme ? { theme } : {}), width, laps, checkpoints, points, ...(heights ? { heights } : {}), ...(jumps ? { jumps } : {}), ...(shortcuts ? { shortcuts } : {}) },
     car: maxSpeed ? { ...CAR, maxSpeed: maxSpeed(sampled.length) } : CAR,
     grid: Object.fromEntries(SEATS.map((seat, index) => [seat, pointAt(sampled, GRID_OFFSETS[index], GRID_LANES[index] * spread)])),
   });

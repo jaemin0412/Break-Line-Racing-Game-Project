@@ -2,7 +2,7 @@ import type { I18n } from '../engine/i18n'
 import { AI_LEVELS } from '../game/aiLevels'
 import { CornerMap } from '../game/cornerPreview'
 import { Track } from '../game/track'
-import type { TimeAttackTrack } from '../game/tracks'
+import { themeOf, type TimeAttackTrack } from '../game/tracks'
 
 export type SoloMode = 'time-attack' | 'ai'
 
@@ -86,11 +86,13 @@ export class CoursePanel {
     q('.course-mode').textContent = this.i18n.t(ai ? 'course.mode.ai' : 'course.mode.timeAttack')
     q('.course-level').classList.toggle('is-hidden', !ai)
     const cards = q('.course-cards')
-    if (cards.children.length !== this.tracks.length) cards.innerHTML = this.tracks.map(track =>
-      `<button data-nav type="button" class="course-card" data-course="${track.id}"><svg viewBox="0 0 100 100" aria-hidden="true">${mapMarkup(this.shape(track), false)}</svg><span><b></b><em>${stars(track.difficulty)}</em><small></small></span></button>`).join('')
+    if (cards.children.length === 0) cards.innerHTML = this.tracks.map((track, i) =>
+      `${i === 0 || themeOf(track) !== themeOf(this.tracks[i - 1]) ? `<h3 class="course-theme">${this.i18n.t(`theme.${themeOf(track)}`)}</h3>` : ''}<button data-nav type="button" class="course-card" data-course="${track.id}"><svg viewBox="0 0 100 100" aria-hidden="true">${mapMarkup(this.shape(track), false)}</svg><span><b></b><em>${stars(track.difficulty)}</em><small></small></span></button>`).join('')
+    const buttons = cards.querySelectorAll<HTMLElement>('.course-card')
     this.tracks.forEach((track, i) => {
-      const card = cards.children[i] as HTMLElement
+      const card = buttons[i]
       card.setAttribute('aria-pressed', String(track.id === selected))
+      if (track.id === selected) card.scrollIntoView({ block: 'nearest' })
       card.querySelector('b')!.textContent = track.name
       card.querySelector('small')!.textContent = this.bestLabel(track.id)
     })

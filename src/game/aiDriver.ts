@@ -8,9 +8,9 @@ import type { VehicleCarRules } from './vehicles'
 /** `grip`은 코너에서 버티는 횡가속도, `pace`는 직선 최고 속도의 비율, `boostEvery`는 부스터를 다시 쓰기까지의 시간(초), `shortcuts`는 지름길 셋 중 타는 수. */
 type Skill = { grip: number; pace: number; brake: number; boostEvery: number; launch: boolean; shortcuts: number }
 const SKILLS: Record<AiLevel, Skill> = {
-  easy: { grip: 11, pace: 0.8, brake: 10, boostEvery: Infinity, launch: false, shortcuts: 0 },
-  normal: { grip: 17, pace: 0.92, brake: 14, boostEvery: 16, launch: false, shortcuts: 1 },
-  hard: { grip: 24, pace: 1, brake: 20, boostEvery: 8, launch: true, shortcuts: 2 },
+  easy: { grip: 13, pace: 0.8, brake: 10, boostEvery: Infinity, launch: false, shortcuts: 0 },
+  normal: { grip: 21, pace: 0.92, brake: 14, boostEvery: 16, launch: false, shortcuts: 1 },
+  hard: { grip: 31, pace: 1, brake: 20, boostEvery: 8, launch: true, shortcuts: 2 },
 }
 /** 같은 난이도의 세 대가 한 줄로 붙어 다니지 않게 하는 실력 차이. 첫 번째가 가장 빠르다. */
 const SPREAD = [1, 0.975, 0.95]
@@ -117,7 +117,6 @@ export class AiDriver {
   private readonly branches: Line[]
   /** 지금 따라가는 지름길과 그 위의 위치. */
   private branch: { line: Line; index: number } | null = null
-  private lastS = 0
   private readonly skill: Skill
   private readonly pace: number
   private lane: number
@@ -153,7 +152,6 @@ export class AiDriver {
     this.lane = near.lateral
     this.path = this.track.id
     this.branch = null
-    this.lastS = near.pathS
   }
 
   launch(): void {
@@ -183,13 +181,10 @@ export class AiDriver {
   private followBranch(near: TrackNearest): void {
     const { track, car } = this
     if (!this.branch && near.pathId === track.id) {
-      const moved = (near.pathS - this.lastS + track.length) % track.length
-      const entered = moved < 30 ? track.shortcuts.findIndex(route => {
-        const gap = (near.pathS - (route.fromS - BRANCH_LEAD) + track.length) % track.length
-        return gap < moved
-      }) : -1
-      this.lastS = near.pathS
-      if (entered >= 0 && this.finishMs === 0 && (this.laps * 2 + entered + this.index) % 3 < this.skill.shortcuts) this.branch = { line: this.branches[entered], index: 0 }
+      // 지름길이 잇달아 있으면 앞 지름길을 마쳤을 때 이미 다음 갈림목에 다가와 있으므로, 지나친 순간이 아니라 남은 거리로 본다.
+      const into = (route: TrackShortcut) => (near.pathS - (route.fromS - BRANCH_LEAD) + track.length) % track.length
+      const entered = track.shortcuts.findIndex(route => into(route) < BRANCH_LEAD - 25)
+      if (entered >= 0 && this.finishMs === 0 && (this.laps * 2 + entered + this.index) % 3 < this.skill.shortcuts) this.branch = { line: this.branches[entered], index: Math.round(into(track.shortcuts[entered])) }
     }
     if (!this.branch) return
     const { points } = this.branch.line
@@ -203,7 +198,6 @@ export class AiDriver {
     // 길에서 멀리 밀려났거나 합류를 마쳤으면 본선으로 돌아간다.
     if (best > 30 ** 2 || this.branch.index >= points.length - 30) {
       this.branch = null
-      this.lastS = near.pathS
     }
   }
 
@@ -291,7 +285,6 @@ export class AiDriver {
     if (this.car.fallen) {
       this.path = this.car.reset(this.track, this.path, 8)
       this.branch = null
-      this.lastS = this.track.nearest(this.car.x, this.car.z, this.path).pathS
       return
     }
     this.stuck = this.finishMs === 0 && Math.abs(this.car.forward) < 2 ? this.stuck + seconds : 0
