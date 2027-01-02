@@ -12,7 +12,7 @@ export type CornerPreview = {
 
 /** 곡률을 잴 앞뒤 구간(m). 짧으면 잔굴곡까지 코너로 잡힌다. */
 const WINDOW = 14
-const CORNER_CURVATURE = 1 / 70
+const CORNER_CURVATURE = 1 / 100
 const MEDIUM_TURN = 0.7
 const HARD_TURN = 1.35
 /** 제동 표지를 세우는 코너의 최소 각도(약 60도). */

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { IDLE_INPUT, OwnCar, type CarInput } from '../src/game/localCar'
 import { SteeringRamp } from '../src/game/steering'
 import { easeDraft, slipstream } from '../src/game/slipstream'
+import { CornerMap } from '../src/game/cornerPreview'
 import { DEFAULT_TRACK, Track } from '../src/game/track'
+import { TIME_ATTACK_TRACKS } from '../src/game/tracks'
 import { vehicleRules } from '../src/game/vehicles'
 import { StuckDetector } from '../src/game/wrongWay'
 import type { Rules } from '../src/net/protocol'
@@ -168,14 +170,39 @@ describe('ending and chaining drifts', () => {
     return car
   }
 
-  it('ends at any depth as soon as Shift is released, without counter-steering', () => {
+  it('Shift를 놓아도 저절로 조금 더 끌리다가, 아무 키를 누르지 않아도 풀린다', () => {
     for (const strength of [0.3, 1]) for (const steer of [0, -1]) {
       const car = slide(strength)
-      car.step(1 / 60, { ...gas, steer }, open, rules)
-      expect(car).toMatchObject({ drifting: false, driftStrength: 0, driftCharge: 0 })
-      run(car, 0.6, { ...gas, steer: 0 })
+      run(car, 0.3, { ...gas, steer })
+      expect(car.drifting).toBe(false)
+      expect(car.driftStrength).toBeGreaterThan(0)
+      run(car, 0.6, { ...gas, steer })
+      expect(car).toMatchObject({ driftStrength: 0, driftCharge: 0 })
+      run(car, 0.6)
       expect(Math.abs(Math.atan2(car.lateral, car.forward))).toBeLessThan(0.03)
     }
+  })
+
+  it('끌리는 동안 반대키를 누르면 바로 끊기고, 그때 차체는 아직 정면을 보지 않는다', () => {
+    const cut = (strength: number) => {
+      const car = slide(strength)
+      run(car, 0.1)
+      let seconds = 0
+      while (car.driftStrength > 0) { car.step(1 / 60, { ...gas, steer: 1 }, open, rules); seconds += 1 / 60 }
+      expect(Math.abs(Math.atan2(car.lateral, car.forward)) * 180 / Math.PI).toBeGreaterThan(9)
+      return seconds
+    }
+    expect(cut(0.3)).toBeLessThan(0.15)
+    expect(cut(1)).toBeLessThan(0.35)
+    // 얕은 드리프트일수록 빨리 끊긴다.
+    expect(cut(0.3)).toBeLessThan(cut(1))
+  })
+
+  it('Shift를 누른 채 반대키를 눌러도 반대쪽 드리프트로 넘어가지 않고 끊긴다', () => {
+    const car = slide(0.5)
+    for (let i = 0; i < 30; i += 1) drift(car, 1, 0.6)
+    expect(car.drifting).toBe(false)
+    expect(car.driftStrength).toBe(0)
   })
 
   it('carries the depth into a second drift pressed before the car straightens', () => {
@@ -199,16 +226,16 @@ describe('ending and chaining drifts', () => {
       return { seconds, car }
     }
     const [plain, cut] = [settle(0), settle(1)]
-    expect(plain.seconds).toBeLessThan(0.45)
+    expect(plain.seconds).toBeLessThan(1)
     expect(cut.seconds).toBeLessThan(plain.seconds * 0.65)
-    expect(cut.car.forward).toBeGreaterThan(plain.car.forward - 1)
+    expect(cut.car.forward).toBeGreaterThan(plain.car.forward - 3)
     expect(cut.car.cutSeconds).toBeGreaterThan(0)
     expect(plain.car.cutSeconds).toBe(0)
   })
 
   it('starts a fresh drift once the car has straightened', () => {
     const car = slide(1)
-    run(car, 0.6)
+    run(car, 1.5)
     drift(car, -1, 0.25)
     expect(car.driftStrength).toBe(0.25)
     expect(car.redriftSeconds).toBe(0)
@@ -217,16 +244,16 @@ describe('ending and chaining drifts', () => {
 
 describe('톡톡이와 숏드리프트', () => {
   const press = (steer: number, handbrake = false, strength = handbrake ? 1 : 0): CarInput => ({ ...gas, steer, steerIntent: steer, handbrake, handbrakeStrength: strength })
-  const deep = () => {
+  const deep = (strength = 1, seconds = 0.7) => {
     const car = carAt(45)
-    run(car, 0.7, press(1, true))
+    run(car, seconds, press(1, true, strength))
     return car
   }
 
   it('놓은 뒤 같은 방향키를 톡톡 치면 더 끌리며 게이지가 찬다', () => {
-    const plain = deep()
-    const tapped = deep()
-    for (let i = 0; i < 3; i += 1) {
+    const plain = deep(0.5, 0.25)
+    const tapped = deep(0.5, 0.25)
+    for (let i = 0; i < 5; i += 1) {
       run(plain, 0.2, press(0))
       run(tapped, 0.08, press(0))
       run(tapped, 0.12, press(1))
@@ -234,23 +261,25 @@ describe('톡톡이와 숏드리프트', () => {
     expect(tapped.technique.id).toBe('tap')
     expect(tapped.drifting).toBe(false)
     expect(Math.abs(tapped.lateral)).toBeGreaterThan(Math.abs(plain.lateral) + 3)
-    expect(tapped.boostSlots + tapped.boostCharge).toBeGreaterThan(plain.boostSlots + plain.boostCharge + 0.1)
+    const gauge = (car: OwnCar) => car.boostSlots + car.boostCharge + car.driftCharge
+    expect(gauge(tapped)).toBeGreaterThan(gauge(plain) + 0.1)
   })
 
-  it('계속 쳐도 점점 얕아져 끝나고, 반대로 꺾으면 바로 멎는다', () => {
+  it('계속 쳐도 점점 얕아져 끝나고, 반대로 꺾으면 바로 끊긴다', () => {
     const car = deep()
     for (let i = 0; i < 20; i += 1) { run(car, 0.06, press(0)); run(car, 0.08, press(1)) }
     expect(car.driftStrength).toBe(0)
     const cut = deep()
     run(cut, 0.06, press(0)); run(cut, 0.06, press(1))
     expect(cut.driftStrength).toBeGreaterThan(0)
-    run(cut, 0.06, press(-1))
+    run(cut, 0.3, press(-1))
     expect(cut.driftStrength).toBe(0)
   })
 
   it('방향키를 그대로 누르고 있으면 톡톡이가 걸리지 않는다', () => {
     const car = deep()
-    run(car, 0.1, press(1))
+    run(car, 0.9, press(1))
+    expect(car.technique.left).toBe(0)
     expect(car.driftStrength).toBe(0)
   })
 
@@ -305,5 +334,57 @@ it('Shift와 방향키를 함께 눌러도 확 꺾이지 않고, 누르는 동�
       expect(grown, `${where} ${i}`).toBeLessThan(7.5)
     }
     expect(slips.at(-1)! * 180 / Math.PI, where).toBeGreaterThan(28)
+    // 오래 눌러도 어느 순간 확 꺾이지 않는다. 0.1초마다 도는 각도가 크게 뛰지 않고 끝까지 일정한 범위에 머문다.
+    const turned = Array.from({ length: 12 }, (_, i) => (yaws[(i + 1) * 6] - yaws[i * 6]) * 180 / Math.PI)
+    for (let i = 3; i < turned.length; i += 1) expect(turned[i] - turned[i - 1], `${where} 회전 ${i}`).toBeLessThan(2.2)
+    expect(Math.max(...turned), where).toBeLessThan(18)
   }
+})
+
+describe('두개 먹기', () => {
+  /** 부스터를 켜고 얇게 드리프트, 저절로 끌기, 반대키로 끊기를 같은 쪽으로 두 번 잇는다. 벽에 닿으면 그만둔다. */
+  const attempt = (course: Track, s: number, side: number, lateral: number, hold: number, drag: number) => {
+    const car = new OwnCar()
+    const from = course.pointAt(s, lateral)
+    car.place(from.x, from.z, from.yaw)
+    Object.assign(car, { vx: Math.sin(from.yaw) * 58, vz: Math.cos(from.yaw) * 58, forward: 58, boostRemaining: 3.3 })
+    const ramp = new SteeringRamp()
+    let wall = 0
+    let straightest = Infinity
+    const go = (steer: number, handbrake: boolean, held = 0) => {
+      wall = Math.max(wall, car.step(1 / 60, { ...gas, steer: ramp.advance(steer, true, 1 / 60), steerIntent: steer, handbrake, handbrakeStrength: handbrake ? 0.25 + 0.75 * Math.min(1, held / 1.2) : 0 }, course, rules, course.id))
+    }
+    for (let round = 0; round < 2; round += 1) {
+      for (let t = 0; t < hold; t += 1 / 60) go(side, true, t)
+      for (let t = 0; t < drag; t += 1 / 60) go(0, false)
+      for (let i = 0; i < 40 && car.driftStrength > 0; i += 1) go(-side, false)
+      straightest = Math.min(straightest, Math.abs(Math.atan2(car.lateral, car.forward)) * 180 / Math.PI)
+    }
+    return { car, wall, straightest }
+  }
+
+  it('차체가 정면을 보기 전에 다음 드리프트를 걸어 부스터 두 개를 모은다', () => {
+    for (const vehicle of ['kart'] as const) for (const side of [-1, 1]) {
+      const flat = Object.assign(Object.create(open) as Track, { pointAt: () => ({ x: 0, z: 0, yaw: 0 }) })
+      const { car, straightest } = attempt(flat, 0, side, 0, 0.35, 0.4)
+      expect(car.boostSlots, vehicle).toBe(2)
+      expect(car.technique.id).toBe('double')
+      expect(straightest).toBeGreaterThan(8)
+    }
+  })
+
+  it('코스의 거의 모든 코너에서 벽에 닿지 않고 할 수 있다', () => {
+    for (const id of ['sunset-cliffs', 'canyon-rim']) {
+      const course = new Track({ ...TIME_ATTACK_TRACKS.find(item => item.id === id)!, shortcuts: undefined })
+      const { corners } = new CornerMap(course)
+      const possible = corners.filter(({ start, turn }) => {
+        for (const back of [10, -10, -30, -50]) for (const hold of [0.25, 0.35, 0.5]) for (const drag of [0.3, 0.45]) {
+          const { car, wall } = attempt(course, (start + back + course.length) % course.length, -Math.sign(turn), -Math.sign(turn) * course.halfWidth * 0.6, hold, drag)
+          if (wall === 0 && car.boostSlots === 2) return true
+        }
+        return false
+      })
+      expect(possible.length, id).toBeGreaterThanOrEqual(corners.length - 3)
+    }
+  }, 60_000)
 })

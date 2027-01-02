@@ -402,7 +402,7 @@ export class Game {
   /** 드리프트가 풀린 직후 반대로 꺾어 빨리 빠져나왔다(커팅). */
   get cut(): boolean { return this.own.cutSeconds > 0 }
   /** 방금 쓴 톡톡이나 숏드리프트. */
-  get technique(): 'tap' | 'short' | null { return this.own.technique.left > 0 ? this.own.technique.id : null }
+  get technique(): 'tap' | 'short' | 'double' | null { return this.own.technique.left > 0 ? this.own.technique.id : null }
   /** 점프 지름길을 건너려면 지금 부스터를 켜야 하는지. 부스터가 없으면 `empty`다. */
   get jumpCall(): 'boost' | 'empty' | null {
     if (!this.ownsLiveCar() || this.own.boostRemaining > 0 || this.own.forward < 8) return null

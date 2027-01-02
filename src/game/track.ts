@@ -526,13 +526,13 @@ export class Track {
     const jumpGap = shortcut.jumpGap ?? 0
     if (!id || !name || !Number.isInteger(fromCheckpoint) || fromCheckpoint < 0 || fromCheckpoint >= this.checkpoints
       || !Number.isInteger(toCheckpoint) || toCheckpoint < 0 || toCheckpoint >= this.checkpoints || toCheckpoint === fromCheckpoint || points.length > 4
-      || [handle, exitHandle].some(value => !Number.isFinite(value) || value < 0 || value > 110)
+      || [handle, exitHandle].some(value => !Number.isFinite(value) || value < 0 || value > 160)
       || [fromOffset, toOffset].some(offset => !Number.isFinite(offset) || Math.abs(offset) > spacing)
       || !Number.isFinite(width) || width < 6 || width > this.width
       || !Number.isFinite(bridgeLift) || bridgeLift < 0 || bridgeLift > 18
       || [jumpRise, jumpGap].some(value => !Number.isFinite(value) || value < 0) || jumpRise > 10 || jumpGap > 60
       || (shortcut.joinSide !== undefined && shortcut.joinSide !== -1 && shortcut.joinSide !== 1)
-      || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 500))) {
+      || points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value) || Math.abs(value) > 800))) {
       throw new Error(`Invalid shortcut ${id || '(unnamed)'} on track ${this.id}`)
     }
     const fromS = fromCheckpoint * spacing + fromOffset
