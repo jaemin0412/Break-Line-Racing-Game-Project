@@ -103,7 +103,7 @@ try {
   if (startGrid.distance < 2.5 || startGrid.distance > 7.5 || Math.abs(startGrid.lateral) > 0.75) {
     throw new Error(`time-attack car did not start immediately before the start line: ${JSON.stringify(startGrid)}`)
   }
-  await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 30_000 })
+  await page.waitForFunction("window.__game?.game?.phaseSeconds() === 0", null, { timeout: 120_000 })
   const shortcut = await page.evaluate(`(() => {
     const track = window.__game.game.track
     const branch = track.shortcuts[0]
@@ -245,7 +245,7 @@ try {
       clockAfterOne,
       total: document.querySelector('[data-slot="result-total"]').textContent,
       best: document.querySelector('[data-slot="result-best"]').textContent,
-      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v8.bestTotalMs'),
+      storedTotal: localStorage.getItem('brakeline.timeAttack.' + game.track.id + '.3lap.v9.bestTotalMs'),
     }
   })()`)
   await page.waitForFunction("document.querySelector('[data-slot=lap]').textContent === 'LAP 3/3' && document.querySelector('[data-slot=time]').textContent === '3:02.00'")

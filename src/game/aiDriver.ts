@@ -165,7 +165,9 @@ export class AiDriver {
     this.path = near.pathId
     this.lateral = near.lateral
     this.followBranch(near)
-    this.input = this.finishMs > 0 ? this.coast(near) : this.drive(near, seconds, traffic, playerLead)
+    // 본선을 달리다 합류점에서 지름길 노면에 걸쳐도 본선의 위치로 조종한다.
+    const on = this.branch || near.pathId === track.id ? near : track.nearestMain(car.x, car.z)
+    this.input = this.finishMs > 0 ? this.coast(on) : this.drive(on, seconds, traffic, playerLead)
     car.step(seconds, this.input, track, this.rules, this.path)
     const after = track.nearest(car.x, car.z, this.path)
     this.distance.update(raceDistance(track, after))
