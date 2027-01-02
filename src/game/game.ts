@@ -33,7 +33,7 @@ import { GhostRecorder, type Ghost } from './ghost'
 import { GhostCar } from './ghostCar'
 import { ReplayRecording, type ReplayFrame } from './replay'
 import { TrackEffects, type EffectCar } from './trackEffects'
-import { VEHICLE_MODELS } from './vehicleModels'
+import { CAR_SCALE, VEHICLE_MODELS } from './vehicleModels'
 import { DEFAULT_DRIVER_ID, DRIVERS, isDriverId, readDriverPreference, type DriverId } from './drivers'
 import { readPaints, type VehiclePaints } from './paint'
 import { DEFAULT_VEHICLE_ID, VEHICLES, vehicleRules, type VehicleCarRules } from './vehicles'
@@ -1140,7 +1140,7 @@ export class Game {
     const shot = this.cover.shot(this.reducedMotion)
     // 세로 화면은 좌우가 좁아 차가 잘리므로 화각을 넓힌다.
     const widen = Math.max(1, Math.min(1.7, 0.8 * window.innerHeight / window.innerWidth))
-    this.cam.place({ ...shot, fov: 2 * Math.atan(Math.tan(shot.fov * Math.PI / 360) * widen) * 180 / Math.PI })
+    this.cam.place({ ...shot, fov: 2 * Math.atan(Math.tan(shot.fov * Math.PI / 360) * widen * CAR_SCALE) * 180 / Math.PI })
     this.world.updateOverpassOcclusion(this.cam.camera, null, false)
     this.world.updateSun(own.x, own.z)
   }

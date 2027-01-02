@@ -5,7 +5,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { assetUrl } from '../engine/assets'
 import { DEFAULT_DRIVER_ID, type DriverId } from './drivers'
 import { Rider, isRiderResource } from './rider'
-import { VEHICLE_MODELS, driverFile, modelFiles, type PaintKey, type VehicleModelSpec } from './vehicleModels'
+import { CAR_SCALE, VEHICLE_MODELS, driverFile, modelFiles, type PaintKey, type VehicleModelSpec } from './vehicleModels'
 import type { VehicleId } from './vehicles'
 
 export const SEAT_COLORS = { p1: '#ff6b4a', p2: '#38d6ff', p3: '#ffd84a', p4: '#b68cff' } as const
@@ -348,6 +348,7 @@ export class CarView {
     const boxy = vehicleId !== 'bike' && vehicleId !== 'atv'
     this.vehicleId = vehicleId
     this.spec = VEHICLE_MODELS[vehicleId]
+    this.root.scale.setScalar(CAR_SCALE)
     this.paintHex = color
     this.paintColor = new THREE.Color(color)
     const body = paint(color)
@@ -1107,7 +1108,7 @@ export class CarView {
     const longitudinalAcceleration = rawDelta > 0 && rawDelta <= 0.05
       ? (forwardSpeed - this.previousForwardSpeed) / suspensionDt
       : 0
-    this.spin = (this.spin + (speed * seconds) / 0.36) % (Math.PI * 2)
+    this.spin = (this.spin + (speed * seconds) / (0.36 * CAR_SCALE)) % (Math.PI * 2)
     const impactDt = Math.min(rawDelta, 0.05)
     if (impactDt > 0) {
       const spring = -this.collisionRoll * 18 * 18 - this.collisionRollVelocity * 2 * 18
@@ -1126,7 +1127,7 @@ export class CarView {
       this.modelSteering += (steeringTarget - this.modelSteering) * Math.min(1, seconds * 12)
       for (const wheel of this.modelWheels) {
         if (wheel.front && !this.spec.steersWheel) wheel.pivot.rotation.y = this.modelSteering
-        wheel.rollPivot.rotation[wheel.rollAxis] += (forwardSpeed * seconds) / wheel.radius
+        wheel.rollPivot.rotation[wheel.rollAxis] += (forwardSpeed * seconds) / (wheel.radius * CAR_SCALE)
       }
     }
     // Lateral speed in the car's own frame tilts the body into the slide.
